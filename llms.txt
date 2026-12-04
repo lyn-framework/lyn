@@ -1,0 +1,83 @@
+# Lyn
+
+> Reclaiming Old Glory of PHP. Lyn is a PHP framework for interactive web apps: components are PHP functions that return JSX, in `.lyn` files. The server renders the HTML; the parts that change with state are compiled to small JavaScript; a PHP function called from an event handler runs on the server, with no API or routes to write. It works standalone or inside Laravel. Requires PHP 8.2+; Node.js is not needed to build or run apps.
+
+Install (not on Packagist yet):
+
+```bash
+composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
+composer require lyn/lyn:^0.3
+vendor/bin/lyn check   # every problem with file:line:column
+vendor/bin/lyn serve   # dev server with hot reloading, http://127.0.0.1:8080
+```
+
+A project has a `lyn.json`: `{"sources": {"ui": "App\\Ui"}, "cache": ".lyn-cache"}`. Optional keys: `"pages"` (folder or `false`), `"navigation"` (`"spa"` or `"ssr"`), `"bootstrap"` (a PHP file every entry point runs first, for `Context::define()` and `ServerRegistry::configure()`). The namespace follows the folder, like PSR-4.
+
+```php
+<?php
+// ui/Pages/Index.lyn: the page at /
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+
+function save_name(string $name): string   // lowercase + called from a handler = runs on the server
+{
+    return 'Saved ' . strtoupper($name);
+}
+
+function Index(): mixed                     // capitalized = component; in Pages/ = page
+{
+    Page::title('Hello');
+    $name = state('');                      // reactive state, declared at the top of the component
+    $status = state('');
+    return (
+        <main>
+            <h1>Hello, {$name === '' ? 'stranger' : $name}!</h1>
+            <input value={$name} onInput={(e) => $name = e.target.value} />
+            <button onClick={() => $status = save_name($name)}>Save</button>
+            <p>{$status}</p>
+        </main>
+    );
+}
+```
+
+Rules that matter when writing Lyn code:
+
+- A capitalized function is a component, rendered as `<Name prop={...} />`; never call it like a function. A lowercase function is plain PHP.
+- `$x = state(...)` and `$x = context('name', ...)` only at the top level of a component. State changes only in event handlers. A value computed from state must be a single assignment (`$total = $price * $qty;`) so the browser can recompute it.
+- Markup and expressions that depend on state run in the browser too, so they may use only the PHP functions Lyn compiles to JavaScript (see "PHP in the browser"). Your own functions qualify if their bodies only use those. Anything else in a handler (database, `date()`, classes) runs on the server.
+- In handlers, browser values use JavaScript dots (`e.target.value`, `document.getElementById('x').focus()`); your variables use PHP `->` (`$el->value`, `$el->focus()`). `$el.value` is PHP string concatenation.
+- Every function an event handler calls is a public HTTP endpoint: check permissions in it (or with `ServerRegistry::configure(guard: ...)`), declare parameter types, and throw `Lyn\Runtime\RpcError($message, $status)` for messages meant for the user.
+- `{$text}` is always escaped. For trusted HTML use `<div html={$trustedHtml}></div>` (no children allowed).
+- `onMount={(el) => ...}` runs when an element appears; a function it returns runs when the element is removed or the page is swapped out.
+- `navigate($url)` goes to another page from a handler; `navigate($url, reload: true)` reloads the whole page (after signing in or out).
+- Pages: `Pages/Products/Show.lyn` with `Show(string $sku)` answers `/products/show/{sku}`; `#[Route('/path/{param}')]` sets any URL. `Layout.lyn` wraps its folder; `NotFound.lyn` handles 404s. `Lyn\Page` sets the title, head, status and redirects.
+- `#[Route('/api/...')]` on a lowercase function makes a JSON endpoint; return arrays or `Lyn\Http\Response::json()/text()/make()`.
+- PHP function names ignore case: don't name a component after a PHP built-in or a function you import (`Time` vs `time()`, `Leaderboard` vs `use function ...\leaderboard`), and not after a reserved word (`New`, `List`, `Match`). `lyn check` reports these.
+- State and values captured by handlers must be JSON: scalars and arrays, no objects or closures.
+
+## Docs
+
+- [Getting started](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/getting-started.md): install, a first page, the examples
+- [Components, state and server functions](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/components.md): the rules, what runs where, trusted HTML, onMount
+- [PHP in the browser](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/php-in-the-browser.md): the PHP functions available in the browser, JavaScript interop, what a page downloads
+- [Pages and navigation](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/pages.md): file-based URLs, `#[Route]`, layouts, `Lyn\Page`, SPA navigation
+- [JSON endpoints](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/endpoints.md): `#[Route]` on a function, arguments, responses, errors
+- [Context](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/context.md): request-wide values, state shared across islands, the bootstrap file
+- [Limits](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/limits.md): what Lyn doesn't do yet; read before a big build
+
+## Running it
+
+- [Lyn in Laravel](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/laravel.md): Blade `@lyn(...)`, pages as routes, middleware, validation, configuration
+- [Running Lyn without a framework](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/standalone.md): `public/index.php`, keeping server functions safe
+- [The lyn command](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/cli.md): `check`, `list`, `serve`, `build`, `cache`, `make`, `compile`, `hmr`
+- [Projects](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/projects.md): `lyn.json`, namespaces, cross-file checks
+
+## Optional
+
+- [Lyn for large teams](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/teams.md): folder ownership, reviewing server functions, CI
+- [Hot reloading](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/hot-reloading.md): updates that keep state, the `lyn-hmr` binary
+- [Editor support](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/editors.md): the VS Code extension
+- [Benchmarks](https://raw.githubusercontent.com/lyn-framework/lyn/main/bench/README.md): the same page in Lyn, Blade and Livewire
+- [Example: coop](https://github.com/lyn-framework/lyn/tree/main/examples/coop): a large app with pages, server functions and a JSON API
+- [Example: site](https://github.com/lyn-framework/lyn/tree/main/examples/site): a small shop
