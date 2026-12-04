@@ -1,3 +1,3 @@
-module github.com/restimguay/lyn/hmr
+module github.com/lyn-framework/lyn/hmr
 
 go 1.24

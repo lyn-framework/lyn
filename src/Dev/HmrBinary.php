@@ -16,7 +16,7 @@ use RuntimeException;
  */
 final class HmrBinary
 {
-    public const RELEASES = 'https://github.com/restimguay/lyn/releases';
+    public const RELEASES = 'https://github.com/lyn-framework/lyn/releases';
 
     public const CHECKSUMS = 'lyn-hmr-checksums.txt';
 
