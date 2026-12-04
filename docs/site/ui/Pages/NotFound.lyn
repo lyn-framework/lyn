@@ -1,0 +1,15 @@
+<?php
+namespace Docs\Ui\Pages;
+
+use Lyn\Page;
+
+function NotFound(): mixed
+{
+    Page::title('Not found · Lyn');
+    return (
+        <div class="page"><article class="prose">
+            <h1>Not found</h1>
+            <p>There is no page at <code>{Page::path()}</code>. Pick one from the index, or start at <a href="/">the beginning</a>.</p>
+        </article></div>
+    );
+}

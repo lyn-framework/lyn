@@ -1,0 +1,37 @@
+<?php
+namespace Docs\Ui\Components;
+
+/**
+ * The documentation index, with a filter, and a menu button on narrow screens. The links come from
+ * docs/README.md; the page being read is marked by the navigation (aria-current).
+ */
+function Sidebar(array $sections): mixed
+{
+    $q = state('');
+    $open = state(false);
+    $needle = strtolower(trim($q));
+
+    return (
+        <div class={$open ? 'sidebar open' : 'sidebar'}>
+            <button class="menu" aria-expanded={$open ? 'true' : 'false'} onClick={() => $open = !$open}>
+                {$open ? 'Close' : 'Menu'}
+            </button>
+            <div class="sidebar-body">
+                <input class="filter" type="search" placeholder="Filter the docs" aria-label="Filter the docs"
+                    value={$q} onInput={(e) => $q = e.target.value} />
+                <nav aria-label="Documentation">
+                    {array_map(fn($s) => (
+                        <div class="nav-section">
+                            <h2>{$s['section']}</h2>
+                            <ul>
+                                {array_map(fn($l) => (
+                                    <li><a href={$l['href']} title={$l['hint']} onClick={() => $open = false}>{$l['label']}</a></li>
+                                ), array_values(array_filter($s['links'], fn($l) => $needle === '' || str_contains(strtolower($l['label'] . ' ' . $l['hint']), $needle))))}
+                            </ul>
+                        </div>
+                    ), $sections)}
+                </nav>
+            </div>
+        </div>
+    );
+}

@@ -1,0 +1,33 @@
+<?php
+namespace Docs\Ui\Pages;
+
+use function Docs\Ui\Components\Article;
+use Lyn\Page;
+use Lyn\Route;
+
+use function Docs\Ui\Lib\docsIndex;
+use function Docs\Ui\Lib\renderDoc;
+
+use const Docs\Ui\Lib\REPO;
+
+/** docs/{slug}.md */
+#[Route('/{slug}')]
+function Doc(string $slug): mixed
+{
+    if (!preg_match('/^[a-z0-9-]+$/', $slug)) {
+        Page::notFound();
+    }
+    $doc = renderDoc("docs/{$slug}.md") ?? Page::notFound();
+    Page::title("{$doc['title']} · Lyn");
+
+    // Previous and next, in the order of the index
+    $links = array_merge(...array_column(docsIndex(), 'links'));
+    $at = array_search("/{$slug}", array_column($links, 'href'), true);
+    $prev = $at === false ? null : ($at === 0 ? ['href' => '/', 'label' => 'Lyn'] : $links[$at - 1]);
+    $next = $at === false ? null : ($links[$at + 1] ?? null);
+    if ($next !== null && !str_starts_with($next['href'], '/')) {
+        $next = null; // the index's last links lead out of the docs
+    }
+
+    return <Article doc={$doc} prev={$prev} next={$next} source={REPO . "/blob/main/docs/{$slug}.md"} />;
+}

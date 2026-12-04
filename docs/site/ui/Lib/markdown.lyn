@@ -1,0 +1,337 @@
+<?php
+// Markdown to HTML, for the documentation: the parts of CommonMark and GitHub tables the docs use.
+// Runs on the server only (no handler calls it), so it is plain PHP.
+namespace Docs\Ui\Lib;
+
+const REPO = 'https://github.com/lyn-framework/lyn';
+
+/** The repository's root folder (docs/site/public is the document root). */
+function repoRoot(): string
+{
+    $public = $_SERVER['DOCUMENT_ROOT'] ?? '';
+    return dirname(realpath($public) ?: __DIR__, 3);
+}
+
+/**
+ * Renders a Markdown file of the repository.
+ *
+ * @return array{title: string, html: string, toc: list<array{id: string, text: string}>}|null
+ */
+function renderDoc(string $relPath): ?array
+{
+    $file = repoRoot() . '/' . $relPath;
+    if (!is_file($file)) {
+        return null;
+    }
+    $doc = new MarkdownDoc(dirname($relPath));
+    $html = $doc->blocks(explode("\n", str_replace("\r\n", "\n", (string) file_get_contents($file))));
+    return ['title' => $doc->title, 'html' => $html, 'toc' => $doc->toc];
+}
+
+/**
+ * The sidebar: the sections and links of docs/README.md.
+ *
+ * @return list<array{section: string, links: list<array{href: string, label: string, hint: string}>}>
+ */
+function docsIndex(): array
+{
+    $sections = [];
+    foreach (file(repoRoot() . '/docs/README.md', FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        if (preg_match('/^## (.+)$/', $line, $m)) {
+            $sections[] = ['section' => $m[1], 'links' => []];
+        } elseif (preg_match('/^- \[([^\]]+)\]\(([^)]+)\)(?::\s*(.*))?$/', $line, $m) && $sections !== []) {
+            $sections[count($sections) - 1]['links'][] = [
+                'href' => docHref($m[2], 'docs'),
+                'label' => str_replace('`', '', $m[1]),
+                'hint' => strip_tags(inline($m[3] ?? '', 'docs')),
+            ];
+        }
+    }
+    return $sections;
+}
+
+/** A link in a Markdown file of folder $dir: other docs become site URLs, other files GitHub URLs. */
+function docHref(string $url, string $dir): string
+{
+    if (preg_match('~^(?:[a-z]+:|#|/)~i', $url)) {
+        return $url;
+    }
+    [$path, $hash] = array_pad(explode('#', $url, 2), 2, null);
+    $parts = [];
+    foreach (explode('/', ($dir === '.' ? '' : $dir . '/') . $path) as $part) {
+        if ($part === '..') {
+            array_pop($parts);
+        } elseif ($part !== '' && $part !== '.') {
+            $parts[] = $part;
+        }
+    }
+    $resolved = implode('/', $parts);
+    $fragment = $hash !== null ? '#' . $hash : '';
+    if ($resolved === 'README.md' || $resolved === 'docs/README.md') {
+        return '/' . $fragment;
+    }
+    if (preg_match('~^docs/([a-z0-9-]+)\.md$~', $resolved, $m)) {
+        return '/' . $m[1] . $fragment;
+    }
+    return REPO . '/blob/main/' . $resolved . $fragment;
+}
+
+/** GitHub's heading anchors: "Where the arguments come from" => where-the-arguments-come-from */
+function slug(string $text): string
+{
+    $text = strtolower(trim(strip_tags($text)));
+    $text = (string) preg_replace('/[^\w\- ]+/u', '', html_entity_decode($text, ENT_QUOTES));
+    return str_replace(' ', '-', $text);
+}
+
+/**
+ * Escaped code with <span class="tok-..."> around comments, strings, variables, keywords, tags and numbers.
+ * A lightweight highlighter for the languages the docs show; unknown languages are only escaped.
+ */
+function highlight(string $code, string $lang): string
+{
+    $str = '\'(?:[^\'\\\\\\n]|\\\\.)*\'|"(?:[^"\\\\\\n]|\\\\.)*"'; // one line: apostrophes in JSX text
+    $num = '\b\d+(?:\.\d+)?\b';
+    $patterns = match ($lang) {
+        'php', 'js', 'blade', '' => [
+            'com' => '\/\/[^\n]*|\/\*.*?\*\/|#(?!\[)[^\n]*',
+            'attr' => '#\[[^\]\n]*\]',
+            'str' => $str,
+            'var' => '\$[A-Za-z_]\w*',
+            'tag' => '<\/?[A-Za-z][\w.\\\\-]*|(?<=[\w"\'}])>|\/>',
+            'kw' => '\b(?:function|fn|return|use|namespace|const|if|else|elseif|foreach|for|while|as|match|new|throw|try|catch|class|final|public|private|protected|static|readonly|echo|require|require_once|import|from|export|let|var|await|async|null|true|false|self)\b',
+            'type' => '\b(?:array|string|int|float|bool|mixed|void|callable|iterable|object)\b',
+            'num' => $num,
+        ],
+        'bash', 'sh' => [
+            'com' => '(?<![^\s])#[^\n]*',
+            'str' => $str,
+            'kw' => '(?<=^|\n|&& |\| )(?:php|composer|npm|node|git|cd|curl|vendor\/bin\/lyn|\.\/bin\/lyn|go|jq)\b',
+            'var' => '\s--?[\w-]+',
+        ],
+        'json' => ['key' => '"(?:[^"\\\\]|\\\\.)*"(?=\s*:)', 'str' => $str, 'kw' => '\b(?:true|false|null)\b', 'num' => $num],
+        'yaml' => ['com' => '(?<![^\s])#[^\n]*', 'key' => '[\w-]+(?=:\s)', 'str' => $str],
+        default => [],
+    };
+    if ($patterns === [] || $lang === '' && !str_contains($code, '<?php') && !str_contains($code, '$')) {
+        return htmlspecialchars($code, ENT_QUOTES);
+    }
+    $regex = '/' . implode('|', array_map(static fn (string $name, string $p): string => "(?<{$name}>{$p})", array_keys($patterns), $patterns)) . '/s';
+    preg_match_all($regex, $code, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+    $out = '';
+    $at = 0;
+    foreach ($matches as $match) {
+        [$text, $offset] = $match[0];
+        if ($text === '' || $offset < $at) {
+            continue;
+        }
+        $kind = '';
+        foreach (array_keys($patterns) as $name) {
+            if (isset($match[$name]) && $match[$name][1] !== -1 && $match[$name][0] !== '') {
+                $kind = $name;
+                break;
+            }
+        }
+        $out .= htmlspecialchars(substr($code, $at, $offset - $at), ENT_QUOTES)
+            . "<span class=\"tok-{$kind}\">" . htmlspecialchars($text, ENT_QUOTES) . '</span>';
+        $at = $offset + strlen($text);
+    }
+    return $out . htmlspecialchars(substr($code, $at), ENT_QUOTES);
+}
+
+/** Inline Markdown: `code`, **bold**, *emphasis*, [links](url), escaped HTML. */
+function inline(string $text, string $dir): string
+{
+    $codes = [];
+    $text = (string) preg_replace_callback('/(`+)(.+?)\1/s', static function (array $m) use (&$codes): string {
+        $codes[] = '<code>' . htmlspecialchars(trim($m[2]) === '' ? $m[2] : $m[2], ENT_QUOTES) . '</code>';
+        return "\x01" . (count($codes) - 1) . "\x01";
+    }, $text);
+    $text = htmlspecialchars($text, ENT_QUOTES);
+    $text = (string) preg_replace_callback('/\[([^\]]+)\]\(([^)\s]+)\)/', static function (array $m) use ($dir): string {
+        $href = docHref(html_entity_decode($m[2], ENT_QUOTES), $dir);
+        $external = str_starts_with($href, 'http') ? ' rel="noopener"' : '';
+        return '<a href="' . htmlspecialchars($href, ENT_QUOTES) . "\"{$external}>{$m[1]}</a>";
+    }, $text);
+    $text = (string) preg_replace('/\*\*(.+?)\*\*/s', '<strong>$1</strong>', $text);
+    $text = (string) preg_replace('/(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/s', '<em>$1</em>', $text);
+    return (string) preg_replace_callback("/\x01(\\d+)\x01/", static fn (array $m): string => $codes[(int) $m[1]], $text);
+}
+
+/** Block-level Markdown, one document at a time (it collects the title and the table of contents). */
+final class MarkdownDoc
+{
+    public string $title = '';
+
+    /** @var list<array{id: string, text: string}> */
+    public array $toc = [];
+
+    /** @var array<string, int> */
+    private array $ids = [];
+
+    public function __construct(private readonly string $dir)
+    {
+    }
+
+    /** @param list<string> $lines */
+    public function blocks(array $lines): string
+    {
+        $out = '';
+        $n = count($lines);
+        $i = 0;
+        while ($i < $n) {
+            $line = $lines[$i];
+            if (trim($line) === '') {
+                $i++;
+                continue;
+            }
+            if (preg_match('/^(\s*)```\s*([\w-]*)/', $line, $m)) {
+                $indent = strlen($m[1]);
+                $code = [];
+                for ($i++; $i < $n && !preg_match('/^\s*```\s*$/', $lines[$i]); $i++) {
+                    $code[] = substr($lines[$i], min($indent, strlen($lines[$i]) - strlen(ltrim($lines[$i]))));
+                }
+                $i++;
+                $lang = $m[2] !== '' ? ' class="language-' . htmlspecialchars($m[2]) . '" data-lang="' . htmlspecialchars($m[2]) . '"' : '';
+                $out .= "<pre><code{$lang}>" . highlight(implode("\n", $code), $m[2]) . "</code></pre>\n";
+                continue;
+            }
+            if (preg_match('/^(#{1,6})\s+(.*?)\s*#*$/', $line, $m)) {
+                $out .= $this->heading(strlen($m[1]), $m[2]);
+                $i++;
+                continue;
+            }
+            if (preg_match('/^\s*(?:-{3,}|\*{3,})\s*$/', $line)) {
+                $out .= "<hr>\n";
+                $i++;
+                continue;
+            }
+            if (str_starts_with(ltrim($line), '|') && isset($lines[$i + 1]) && preg_match('/^\s*\|?\s*:?-{2,}/', $lines[$i + 1])) {
+                $rows = [];
+                for (; $i < $n && str_starts_with(ltrim($lines[$i]), '|'); $i++) {
+                    $rows[] = $lines[$i];
+                }
+                $out .= $this->table($rows);
+                continue;
+            }
+            if (str_starts_with($line, '>')) {
+                $quote = [];
+                for (; $i < $n && str_starts_with($lines[$i], '>'); $i++) {
+                    $quote[] = (string) preg_replace('/^> ?/', '', $lines[$i]);
+                }
+                $out .= '<blockquote>' . $this->blocks($quote) . "</blockquote>\n";
+                continue;
+            }
+            if (preg_match('/^(- |\* |\d+\. )/', $line, $m)) {
+                $ordered = ctype_digit($m[1][0]);
+                $marker = $ordered ? '/^\d+\. /' : '/^[-*] /';
+                $items = [];
+                while ($i < $n && preg_match($marker, $lines[$i])) {
+                    $item = [(string) preg_replace($marker, '', $lines[$i])];
+                    for ($i++; $i < $n; $i++) {
+                        if (trim($lines[$i]) === '') {
+                            $next = $i + 1;
+                            while ($next < $n && trim($lines[$next]) === '') {
+                                $next++;
+                            }
+                            if ($next < $n && preg_match('/^ {2,}\S/', $lines[$next])) {
+                                $item[] = '';
+                                continue;
+                            }
+                            break;
+                        }
+                        if (preg_match('/^ {2,}/', $lines[$i])) {
+                            $item[] = (string) preg_replace('/^ {2,3}/', '', $lines[$i]);
+                            continue;
+                        }
+                        if (preg_match($marker, $lines[$i]) || preg_match('/^(#|```|\||>)/', $lines[$i])) {
+                            break;
+                        }
+                        $item[] = $lines[$i]; // a lazy continuation line
+                    }
+                    $items[] = $item;
+                    while ($i < $n && trim($lines[$i]) === '' && isset($lines[$i + 1]) && preg_match($marker, $lines[$i + 1])) {
+                        $i++;
+                    }
+                }
+                $tag = $ordered ? 'ol' : 'ul';
+                $out .= "<{$tag}>";
+                foreach ($items as $item) {
+                    $simple = !in_array('', $item, true) && !preg_grep('/^\s*```/', $item);
+                    $out .= '<li>' . ($simple ? inline(implode("\n", $item), $this->dir) : $this->blocks($item)) . '</li>';
+                }
+                $out .= "</{$tag}>\n";
+                continue;
+            }
+            if (preg_match('/^\s*</', $line) && preg_match('/^\s*<(\w+)/', $line)) {
+                $html = [];
+                for (; $i < $n && trim($lines[$i]) !== ''; $i++) {
+                    $html[] = $lines[$i];
+                }
+                $out .= implode("\n", $html) . "\n";
+                continue;
+            }
+            $para = [];
+            for (; $i < $n && trim($lines[$i]) !== '' && !preg_match('/^(#{1,6}\s|\s*```|>|- |\* |\d+\. |\s*\|)/', $lines[$i]); $i++) {
+                $para[] = trim($lines[$i]);
+            }
+            if ($para === []) {
+                $para[] = trim($lines[$i++]);
+            }
+            $out .= '<p>' . inline(implode("\n", $para), $this->dir) . "</p>\n";
+        }
+        return $out;
+    }
+
+    private function heading(int $level, string $text): string
+    {
+        $html = inline($text, $this->dir);
+        if ($level === 1 && $this->title === '') {
+            $this->title = trim(html_entity_decode(strip_tags($html), ENT_QUOTES));
+            return "<h1>{$html}</h1>\n";
+        }
+        $id = slug($html);
+        if (isset($this->ids[$id])) {
+            $id .= '-' . $this->ids[$id]++;
+        } else {
+            $this->ids[$id] = 1;
+        }
+        if ($level === 2) {
+            $this->toc[] = ['id' => $id, 'text' => trim(html_entity_decode(strip_tags($html), ENT_QUOTES))];
+        }
+        return "<h{$level} id=\"{$id}\"><a class=\"anchor\" href=\"#{$id}\" aria-hidden=\"true\">#</a>{$html}</h{$level}>\n";
+    }
+
+    /** @param list<string> $rows */
+    private function table(array $rows): string
+    {
+        $cells = static function (string $row): array {
+            $row = trim($row);
+            $row = substr($row, 1, str_ends_with($row, '|') ? -1 : null);
+            // split on | that isn't inside `code` or escaped
+            $parts = preg_split('/(?<!\\\\)\|(?=(?:[^`]*`[^`]*`)*[^`]*$)/', $row) ?: [];
+            return array_map(static fn (string $c): string => str_replace('\|', '|', trim($c)), $parts);
+        };
+        $aligns = array_map(
+            static fn (string $c): string => str_starts_with($c, ':') && str_ends_with($c, ':') ? 'center' : (str_ends_with($c, ':') ? 'right' : ''),
+            $cells($rows[1]),
+        );
+        $cell = function (string $tag, string $text, int $col) use ($aligns): string {
+            $align = ($aligns[$col] ?? '') !== '' ? " style=\"text-align:{$aligns[$col]}\"" : '';
+            return "<{$tag}{$align}>" . inline($text, $this->dir) . "</{$tag}>";
+        };
+        $html = '<div class="table"><table><thead><tr>';
+        foreach ($cells($rows[0]) as $c => $text) {
+            $html .= $cell('th', $text, $c);
+        }
+        $html .= '</tr></thead><tbody>';
+        foreach (array_slice($rows, 2) as $row) {
+            $html .= '<tr>';
+            foreach ($cells($row) as $c => $text) {
+                $html .= $cell('td', $text, $c);
+            }
+            $html .= '</tr>';
+        }
+        return $html . "</tbody></table></div>\n";
+    }
+}

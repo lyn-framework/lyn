@@ -1,0 +1,19 @@
+<?php
+namespace Docs\Ui\Pages;
+
+use function Docs\Ui\Components\Article;
+use Lyn\Page;
+
+use function Docs\Ui\Lib\docsIndex;
+use function Docs\Ui\Lib\renderDoc;
+
+use const Docs\Ui\Lib\REPO;
+
+/** The home page: the repository's README. */
+function Index(): mixed
+{
+    $doc = renderDoc('README.md') ?? Page::notFound();
+    Page::title('Lyn: interactive web apps in plain PHP');
+    $first = docsIndex()[0]['links'][0] ?? null;
+    return <Article doc={$doc} next={$first} source={REPO . '/blob/main/README.md'} />;
+}

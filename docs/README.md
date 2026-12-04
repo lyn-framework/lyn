@@ -1,5 +1,7 @@
 # Lyn documentation
 
+To read them as a site, run `php bin/lyn serve docs/site` and open http://127.0.0.1:8080.
+
 ## Start here
 
 - [Getting started](getting-started.md): try the examples, then build a first page.

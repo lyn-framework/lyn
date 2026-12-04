@@ -1,0 +1,27 @@
+<?php
+namespace Docs\Ui\Components;
+
+use Lyn\Runtime\RawHtml;
+
+/** A rendered Markdown document, its "On this page" list, and links to the previous and next ones. */
+function Article(array $doc, ?array $prev = null, ?array $next = null, string $source = ''): mixed
+{
+    return (
+        <div class="page">
+            <article class="prose">
+                {new RawHtml($doc['html'])}
+                <footer class="pager">
+                    {$prev !== null ? <a class="prev" href={$prev['href']}><small>Previous</small>{$prev['label']}</a> : <span></span>}
+                    {$next !== null ? <a class="next" href={$next['href']}><small>Next</small>{$next['label']}</a> : <span></span>}
+                </footer>
+                {$source !== '' ? <p class="edit"><a href={$source} rel="noopener">Edit this page on GitHub</a></p> : null}
+            </article>
+            {count($doc['toc']) > 1 ? (
+                <nav class="toc" aria-label="On this page">
+                    <h2>On this page</h2>
+                    <ul>{array_map(fn($h) => <li><a href={'#' . $h['id']}>{$h['text']}</a></li>, $doc['toc'])}</ul>
+                </nav>
+            ) : null}
+        </div>
+    );
+}
