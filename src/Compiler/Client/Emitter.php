@@ -29,7 +29,11 @@ final class Emitter
 {
     private const SUPERGLOBALS = ['GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV'];
 
-    /** @var list<stdClass> frames: mode, allowAssign, async, lets (array<string,string>), letScope */
+    /**
+     * @var list<stdClass> frames: mode, allowAssign, async, lets (array<string,string>), letScope, and live: for each
+     * statement being emitted, the variables that may still be read after it (by later statements, a loop's next
+     * pass, or a closure), so a local array nothing reads afterwards is handed over without a copy
+     */
     private array $frames = [];
 
     /** @var list<array<int, JsxElementNode>> */
@@ -209,6 +213,7 @@ final class Emitter
         $frame->async = false;
         $frame->lets = [];
         $frame->letScope = null;
+        $frame->live = [];
         $this->frames[] = $frame;
         return $frame;
     }
@@ -258,13 +263,66 @@ final class Emitter
      */
     private function statements(array $stmts, Scope $scope, int $indent): array
     {
+        $stmts = array_values($stmts);
+        $frame = $this->frame();
+        // Outermost statements of a function: what its closures read counts as read later
+        $after = $frame->live === [] ? self::varNames($stmts, true) : $frame->live[count($frame->live) - 1];
+        $liveAfter = [];
+        for ($i = count($stmts) - 1; $i >= 0; $i--) {
+            $liveAfter[$i] = $after;
+            $after += self::varNames($stmts[$i]);
+        }
         $lines = [];
-        foreach ($stmts as $stmt) {
-            foreach ($this->statement($stmt, $scope, $indent) as $line) {
-                $lines[] = $line;
+        foreach ($stmts as $i => $stmt) {
+            // A loop runs its body again, a switch falls through, a catch follows any statement of its try
+            $repeats = in_array($stmt['k'], ['foreach', 'for', 'while', 'dowhile', 'switch', 'try'], true);
+            $frame->live[] = $repeats ? $liveAfter[$i] + self::varNames($stmt) : $liveAfter[$i];
+            try {
+                foreach ($this->statement($stmt, $scope, $indent) as $line) {
+                    $lines[] = $line;
+                }
+            } finally {
+                array_pop($frame->live);
             }
         }
         return $lines;
+    }
+
+    /**
+     * The variable names a piece of code reads or writes; with $closures, only those inside closures.
+     *
+     * @return array<string, true>
+     */
+    private static function varNames(mixed $node, bool $closures = false, bool $inClosure = false, array &$out = []): array
+    {
+        if (!is_array($node)) {
+            return $out;
+        }
+        $inClosure = $inClosure || ($node['k'] ?? null) === 'lambda';
+        if (($node['k'] ?? null) === 'var' && is_string($node['name'] ?? null) && (!$closures || $inClosure)) {
+            $out[$node['name']] = true;
+        }
+        foreach ($node as $child) {
+            if (is_array($child)) {
+                self::varNames($child, $closures, $inClosure, $out);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Whether $value = <node> can hand the array over as it is: node is a local variable of this function (which
+     * owns its array, since assignments copy) that nothing reads after this statement.
+     *
+     * @param array<string, mixed> $node
+     */
+    private function lastUse(array $node, Scope $scope): bool
+    {
+        $frame = $this->frame();
+        if ($node['k'] !== 'var' || $frame->live === [] || !isset($frame->lets[$node['name']])) {
+            return false;
+        }
+        return ($scope->lookup($node['name'])['kind'] ?? null) === 'php' && !isset($frame->live[count($frame->live) - 1][$node['name']]);
     }
 
     /**
@@ -825,7 +883,12 @@ final class Emitter
             }
             $base = $this->target($targetNode['obj'], $scope, 'append to');
             [$value, $vType] = $this->expr($n['value'], $scope);
-            $js = "{$base} = __pe.php.append({$base}, " . $this->copied($value, $vType, $n['value'], $scope) . ')';
+            // A local variable owns its array (assignments copy), so it can grow in place: a loop of appends
+            // stays linear. State and props get a new array, which is how they notice the change.
+            $local = $targetNode['obj']['k'] === 'var' && ($scope->lookup($targetNode['obj']['name'])['kind'] ?? null) === 'php';
+            $fn = $local ? 'push' : 'append';
+            $item = $stmt && $this->lastUse($n['value'], $scope) ? $value : $this->copied($value, $vType, $n['value'], $scope);
+            $js = "{$base} = __pe.php.{$fn}({$base}, {$item})";
             return [$stmt ? $js : '(' . $js . ')', 'arr'];
         }
 
@@ -833,7 +896,7 @@ final class Emitter
         $target = $this->target($targetNode, $scope, 'assign to');
 
         $js = match ($op) {
-            '=' => "{$target} = " . $this->copied($value, $vType, $n['value'], $scope),
+            '=' => "{$target} = " . ($stmt && $this->lastUse($n['value'], $scope) ? $value : $this->copied($value, $vType, $n['value'], $scope)),
             '.=' => "{$target} = (__pe.php.strval({$target}) + " . $this->toStr($value, $vType) . ')',
             '+=' => "{$target} = __pe.php.add({$target}, {$value})",
             '??=' => "{$target} ??= {$value}",
@@ -1400,6 +1463,11 @@ final class Emitter
             );
         }
 
+        $template = $node->isFragment ? null : $this->jsxTemplate($node, $scope);
+        if ($template !== null) {
+            return $template;
+        }
+
         $children = [];
         foreach ($node->children as $child) {
             if ($child instanceof JsxTextNode) {
@@ -1431,5 +1499,99 @@ final class Emitter
         $attrsJs = $attrs === [] ? 'null' : '{ ' . implode(', ', $attrs) . ' }';
 
         return '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+    }
+
+    /** Attributes a template can't hold: they are set after the children, compared with the DOM, or run once. */
+    private const NOT_IN_TEMPLATES = ['html', 'value', 'checked', 'selected', 'onMount', 'contenteditable'];
+
+    /**
+     * Elements templates leave out: what the user types, picks or plays is kept by updating the element the server
+     * made, while a template's first render replaces it with its own copy.
+     */
+    private const NOT_TEMPLATE_TAGS = ['input', 'textarea', 'select', 'option', 'iframe', 'video', 'audio', 'details', 'dialog', 'canvas', 'object', 'embed'];
+
+    /**
+     * An element whose shape never changes (plain elements, text and {...} holes) as a template: the browser
+     * builds it once and clones it, and a re-render compares only its values (__pe.t(template, key, values)).
+     * Null when the element doesn't qualify, or is too small to gain from it.
+     */
+    private function jsxTemplate(JsxElementNode $node, Scope $scope): ?string
+    {
+        $elements = 0;
+        if (!self::templatable($node, true, $elements) || $elements < 2) {
+            return null;
+        }
+        $parts = [];
+        $values = [];
+        $key = 'null';
+        $tree = $this->templateTree($node, [], $parts, $values, $key, $scope);
+        $src = json_encode(['tree' => $tree, 'parts' => $parts], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return '__pe.t(' . self::json($src) . ", {$key}, [" . implode(', ', $values) . '])';
+    }
+
+    private static function templatable(JsxElementNode $node, bool $root, int &$elements): bool
+    {
+        if ($node->isComponent || $node->isFragment || in_array(strtolower($node->tag), self::NOT_TEMPLATE_TAGS, true)) {
+            return false;
+        }
+        $elements++;
+        foreach ($node->attributes as $attr) {
+            if (in_array($attr->name, self::NOT_IN_TEMPLATES, true) || ($attr->name === 'key' && !$root)) {
+                return false;
+            }
+        }
+        foreach ($node->children as $child) {
+            if ($child instanceof JsxElementNode && !self::templatable($child, false, $elements)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The template's element: [tag, {static attributes}, ...children], a child being a text, an element, or 0 for
+     * a hole (an empty text node: a value's text, or the place its markup goes before). Each part is
+     * [path, kind, name], kind 0 an attribute, 1 an event handler, 2 a hole; values gets its JavaScript.
+     *
+     * @param list<int> $path
+     * @param list<array{0: list<int>, 1: int, 2: string}> $parts
+     * @param list<string> $values
+     * @return list<mixed>
+     */
+    private function templateTree(JsxElementNode $node, array $path, array &$parts, array &$values, string &$key, Scope $scope): array
+    {
+        $static = [];
+        foreach ($node->attributes as $attr) {
+            if ($attr->name === 'key') {
+                $key = $attr->kind === JsxAttributeNode::KIND_STRING ? self::json($attr->value) : $this->renderExpr($attr->expr, $scope);
+            } elseif ($attr->kind === JsxAttributeNode::KIND_BOOL) {
+                $static[$attr->name] = true;
+            } elseif ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                $static[$attr->name] = $attr->value;
+            } elseif ($attr->isEventHandler()) {
+                $parts[] = [$path, 1, $attr->name];
+                $values[] = $this->handler($attr->expr, $scope, $attr->name);
+            } else {
+                $parts[] = [$path, 0, $attr->name];
+                $values[] = $this->renderExpr($attr->expr, $scope);
+            }
+        }
+        $out = [$node->tag, (object) $static];
+        $i = 0;
+        foreach ($node->children as $child) {
+            if ($child instanceof JsxTextNode) {
+                $out[] = $child->text;
+            } elseif ($child instanceof JsxExprNode) {
+                $parts[] = [[...$path, $i], 2, ''];
+                $values[] = $this->renderExpr($child, $scope);
+                $out[] = 0;
+            } elseif ($child instanceof JsxElementNode) {
+                $out[] = $this->templateTree($child, [...$path, $i], $parts, $values, $key, $scope);
+            } else {
+                continue;
+            }
+            $i++;
+        }
+        return $out;
     }
 }

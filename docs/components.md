@@ -64,6 +64,24 @@ What happens to each piece:
 
 Functions used only in server-rendered markup are never sent to the browser and can't be called over HTTP.
 
+## Lists: `key={...}`
+
+A list the browser re-renders (`array_map` or `foreach` over state) is patched in place: rows are matched by
+position. Give each row a `key` that identifies it, and rows are matched by key instead: when rows are added,
+removed or reordered, each keeps its elements (and their focus, caret and anything typed into them) and only
+the rows out of place are moved.
+
+```php
+<ul>{array_map(fn($todo) => <li key={$todo['id']}>{$todo['title']}</li>, $todos)}</ul>
+```
+
+Keys must be unique in the list; if two rows share one, the list falls back to matching by position.
+
+Rows whose markup has a fixed shape (plain elements with `{...}` values) are built once as a template and
+cloned, and a re-render compares only their values. Rows with form fields (`<input>`, `<select>`,
+`<textarea>`) are built element by element, so the first re-render keeps what was typed into the page the
+server sent.
+
 ## Trusted HTML: `html={...}`
 
 `{$text}` is always escaped. To show HTML you made or cleaned on the server (rendered Markdown, a sanitized

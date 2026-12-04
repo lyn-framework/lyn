@@ -4,7 +4,7 @@
 // dist/php.json, where Lyn\Runtime\BrowserFunctions picks them from, so keep this file's shape: helpers as
 // `function name(...)` blocks, then one `name(...) { ... },` entry per function in the returned object, at the
 // indentation used here.
-(({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, toNumber, typeName, utf8Length, valuesOf }) => {
+(({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, toNumber, typeName, utf8Length, valuesOf }) => {
   function phpRound(value, precision) {
     const p = precision || 0;
     const m = Math.pow(10, p);
@@ -263,7 +263,7 @@
       if (!isArrayLike(v)) {
         throw new TypeError('count(): Argument #1 ($value) must be of type Countable|array, ' + typeName(v) + ' given');
       }
-      const n = Array.isArray(v) && v.length === Object.keys(v).length ? v.length : Object.keys(v).length;
+      const n = Object.keys(raw(v)).length; // raw: a state list's keys without going through its proxy
       if (mode === 1) return valuesOf(v).reduce((acc, item) => acc + (isArrayLike(item) ? php.count(item, 1) : 0), n);
       return n;
     },
@@ -280,7 +280,7 @@
         return out;
       }
       if (cb === null) return valuesOf(arr);
-      if (Array.isArray(arr) && arr.length === Object.keys(arr).length) return arr.map((v) => cb(v));
+      if (Array.isArray(arr) && arr.length === Object.keys(raw(arr)).length) return arr.map((v) => cb(v));
       return fromEntries(entriesOf(arr).map(([k, v]) => [k, cb(v)]), true);
     },
     array_filter(arr, cb) {

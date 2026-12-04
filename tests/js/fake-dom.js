@@ -48,6 +48,21 @@ class FakeNode {
     }
     return node;
   }
+  cloneNode(deep) {
+    let copy;
+    if (this.nodeType === 3) copy = new FakeText(this.nodeValue);
+    else if (this.nodeType === 8) copy = new FakeComment(this.nodeValue);
+    else if (this.nodeType === 11) copy = new FakeFragment();
+    else {
+      copy = new FakeElement(this.tagName);
+      for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+      copy.value = this.value;
+      copy.disabled = this.disabled;
+      copy.checked = this.checked;
+    }
+    if (deep) for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+    return copy;
+  }
   get textContent() {
     return this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : (c.nodeType === 1 || c.nodeType === 11 ? c.textContent : ''))).join('');
   }

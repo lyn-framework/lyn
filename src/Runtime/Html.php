@@ -75,6 +75,7 @@ final class Html
     public static function element(string $tag, array $attrs = [], mixed ...$children): RawHtml
     {
         $lowerTag = strtolower($tag);
+        unset($attrs['key']); // key={...} identifies list rows in the browser; it is not an attribute
         // html={...}: trusted HTML as the element's content, not escaped
         if (array_key_exists('html', $attrs)) {
             $html = $attrs['html'];

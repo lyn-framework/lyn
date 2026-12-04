@@ -168,10 +168,64 @@ function IslandPicker(array $options, string $initial): mixed
         <button class="reset" onClick={() => $picked = $initial}>reset</button>
     </div>;
 }
+
+function IslandRows(): mixed
+{
+    $rows = state([['id' => 1, 'name' => 'a', 'done' => false], ['id' => 2, 'name' => 'b', 'done' => false]]);
+    $log = state([]);
+    return <div>
+        <ul>{array_map(fn($r) => <li key={$r['id']} class={$r['done'] ? 'done' : ''}><span>Item {$r['name']}!</span><em>{$r['done'] ? <b>finished</b> : $r['name']}</em><button onClick={() => { foreach ($rows as $k => $x) { if ($x['id'] === $r['id']) { $rows[$k]['done'] = !$x['done']; } } }}>toggle</button></li>, $rows)}</ul>
+        <button class="add" onClick={() => {
+            $list = $rows;
+            $list[] = ['id' => count($list) + 1, 'name' => 'n' . count($list), 'done' => false];
+            $rows = $list;
+            $list[] = ['id' => 99, 'name' => 'ghost', 'done' => false];
+            $log = $list;
+        }}>add</button>
+        <button class="reverse" onClick={() => $rows = array_reverse($rows)}>reverse</button>
+        <button class="empty" onClick={() => $rows = []}>empty</button>
+        <p class="counts">{count($rows)}/{count($log)}</p>
+    </div>;
+}
 PHP;
 
     /** component => [props, scenario JS (async body; has $, $$, errors, settle, assert, fetchCalls, nextFetch)] */
     private const SCENARIOS = [
+        'IslandRows' => [[], <<<'JS'
+            const ems = () => $('ul').querySelectorAll('em');
+            const spans = () => $('ul').querySelectorAll('span');
+            assert.strictEqual(ems()[0].textContent, 'a');
+            $('ul').querySelectorAll('button')[0].click();
+            await settle();
+            assert.strictEqual($$('li').length, 2);
+            assert.strictEqual(ems()[0].querySelectorAll('b').length, 1, 'a hole turns from text into markup');
+            assert.strictEqual(ems()[0].textContent, 'finished');
+            assert.strictEqual($$('li')[0].getAttribute('class'), 'done');
+            assert.strictEqual(spans()[0].textContent, 'Item a!', 'a hole between static text');
+            assert.strictEqual(ems()[1].textContent, 'b');
+            $('ul').querySelectorAll('button')[0].click();
+            await settle();
+            assert.strictEqual(ems()[0].querySelectorAll('b').length, 0, 'and back into text');
+            assert.strictEqual(ems()[0].textContent, 'a');
+            assert.strictEqual($$('li')[0].getAttribute('class'), null, 'an empty class goes away');
+            $('button[class="add"]').click();
+            await settle();
+            assert.strictEqual($('p[class="counts"]').textContent, '3/4', 'a local array assigned to state, then changed, is copied');
+            assert.strictEqual(spans()[2].textContent, 'Item n2!');
+            const first = $$('li')[0];
+            const firstButton = $('ul').querySelectorAll('button')[0];
+            $('button[class="reverse"]').click();
+            await settle();
+            assert.strictEqual(spans()[0].textContent, 'Item n2!');
+            assert.strictEqual($$('li')[2], first, 'keyed rows keep their elements when they move');
+            firstButton.click();
+            await settle();
+            assert.strictEqual(ems()[2].textContent, 'finished', "a moved row's handler acts on its own row");
+            $('button[class="empty"]').click();
+            await settle();
+            assert.strictEqual($$('li').length, 0);
+            assert.strictEqual($('p[class="counts"]').textContent, '0/4');
+        JS],
         'IslandNestedForm' => [[], <<<'JS'
             assert.strictEqual($('p[class="name"]').textContent, 'Ann');
             $('button[class="rename"]').click();

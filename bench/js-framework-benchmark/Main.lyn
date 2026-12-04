@@ -1,0 +1,94 @@
+<?php
+// The js-framework-benchmark app (https://github.com/krausest/js-framework-benchmark): a table of rows
+// built, updated, swapped and removed in the browser. Rows are made in event handlers, so it is all
+// browser work; the server renders the empty page once, at build time.
+
+function Main(): mixed
+{
+    $rows = state([]);
+    $selected = state(0);
+    $nextId = state(1);
+
+    $adjectives = ['pretty', 'large', 'big', 'small', 'tall', 'short', 'long', 'handsome', 'plain', 'quaint', 'clean',
+        'elegant', 'easy', 'angry', 'crazy', 'helpful', 'mushy', 'odd', 'unsightly', 'adorable', 'important',
+        'inexpensive', 'cheap', 'expensive', 'fancy'];
+    $colours = ['red', 'yellow', 'blue', 'green', 'pink', 'brown', 'purple', 'brown', 'white', 'black', 'orange'];
+    $nouns = ['table', 'chair', 'house', 'bbq', 'desk', 'car', 'pony', 'cookie', 'sandwich', 'burger', 'pizza', 'mouse',
+        'keyboard'];
+
+    return (
+        <div class="container">
+            <div class="jumbotron">
+                <div class="row">
+                    <div class="col-md-6"><h1>Lyn-"keyed"</h1></div>
+                    <div class="col-md-6">
+                        <div class="row">
+                            <div class="col-sm-6 smallpad">
+                                <button type="button" class="btn btn-primary btn-block" id="run" onClick={() => {
+                                    $data = [];
+                                    for ($i = 0; $i < 1000; $i++) {
+                                        $data[] = ['id' => $nextId + $i, 'label' => $adjectives[mt_rand(0, 24)] . ' ' . $colours[mt_rand(0, 10)] . ' ' . $nouns[mt_rand(0, 12)]];
+                                    }
+                                    $nextId += 1000;
+                                    $rows = $data;
+                                    $selected = 0;
+                                }}>Create 1,000 rows</button>
+                            </div>
+                            <div class="col-sm-6 smallpad">
+                                <button type="button" class="btn btn-primary btn-block" id="runlots" onClick={() => {
+                                    $data = [];
+                                    for ($i = 0; $i < 10000; $i++) {
+                                        $data[] = ['id' => $nextId + $i, 'label' => $adjectives[mt_rand(0, 24)] . ' ' . $colours[mt_rand(0, 10)] . ' ' . $nouns[mt_rand(0, 12)]];
+                                    }
+                                    $nextId += 10000;
+                                    $rows = $data;
+                                    $selected = 0;
+                                }}>Create 10,000 rows</button>
+                            </div>
+                            <div class="col-sm-6 smallpad">
+                                <button type="button" class="btn btn-primary btn-block" id="add" onClick={() => {
+                                    $data = $rows;
+                                    for ($i = 0; $i < 1000; $i++) {
+                                        $data[] = ['id' => $nextId + $i, 'label' => $adjectives[mt_rand(0, 24)] . ' ' . $colours[mt_rand(0, 10)] . ' ' . $nouns[mt_rand(0, 12)]];
+                                    }
+                                    $nextId += 1000;
+                                    $rows = $data;
+                                }}>Append 1,000 rows</button>
+                            </div>
+                            <div class="col-sm-6 smallpad">
+                                <button type="button" class="btn btn-primary btn-block" id="update" onClick={() => {
+                                    for ($i = 0; $i < count($rows); $i += 10) {
+                                        $rows[$i]['label'] .= ' !!!';
+                                    }
+                                }}>Update every 10th row</button>
+                            </div>
+                            <div class="col-sm-6 smallpad">
+                                <button type="button" class="btn btn-primary btn-block" id="clear" onClick={() => { $rows = []; $selected = 0; }}>Clear</button>
+                            </div>
+                            <div class="col-sm-6 smallpad">
+                                <button type="button" class="btn btn-primary btn-block" id="swaprows" onClick={() => {
+                                    if (count($rows) > 998) {
+                                        $a = $rows[1];
+                                        $rows[1] = $rows[998];
+                                        $rows[998] = $a;
+                                    }
+                                }}>Swap Rows</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <table class="table table-hover table-striped test-data">
+                <tbody>{array_map(fn($row) => (
+                    <tr key={$row['id']} class={$row['id'] === $selected ? 'danger' : ''}>
+                        <td class="col-md-1">{$row['id']}</td>
+                        <td class="col-md-4"><a onClick={() => $selected = $row['id']}>{$row['label']}</a></td>
+                        <td class="col-md-1"><a onClick={() => $rows = array_values(array_filter($rows, fn($r) => $r['id'] !== $row['id']))}><span class="glyphicon glyphicon-remove" aria-hidden="true"></span></a></td>
+                        <td class="col-md-6"></td>
+                    </tr>
+                ), $rows)}</tbody>
+            </table>
+            <span class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span>
+        </div>
+    );
+}

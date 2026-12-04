@@ -71,6 +71,7 @@
 
   /** Runs the cleanups of root and the elements inside it (removed by a re-render or a page swap). */
   function unmount(root) {
+    if (mounted.size === 0) return;
     for (const el of Array.from(mounted)) {
       let n = el;
       while (n && n !== root) n = n.parentNode;
@@ -209,7 +210,7 @@
   function valuesOf(v) {
     if (v === null || v === undefined) return [];
     if (Array.isArray(v)) {
-      return v.length === Object.keys(v).length ? v.slice() : Object.values(v);
+      return v.length === Object.keys(raw(v)).length ? v.slice() : Object.values(v);
     }
     if (isPlainObject(v)) return Object.values(v);
     return [];
@@ -280,8 +281,11 @@
       if (v === true) return true;
       if (typeof v === 'number') return v !== 0;
       if (typeof v === 'string') return v !== '' && v !== '0';
-      if (Array.isArray(v)) return Object.keys(v).length > 0;
-      if (isPlainObject(v)) return Object.keys(v).length > 0;
+      if (Array.isArray(v)) return v.length > 0 || Object.keys(raw(v)).length > 0;
+      if (isPlainObject(v)) {
+        for (const k in raw(v)) return true;
+        return false;
+      }
       return true;
     },
     strval(v) {
@@ -412,13 +416,27 @@
     elvis(a, fallback) { return php.bool(a) ? a : fallback(); },
     // PHP arrays are values: assigning one copies it, so changing the copy leaves the original alone
     copy(v) {
-      if (Array.isArray(v)) return v.map(php.copy);
+      if (v === null || typeof v !== 'object') return v;
+      v = raw(v); // copy state's own objects, without wrapping each one in a proxy on the way
+      if (Array.isArray(v)) {
+        const out = new Array(v.length);
+        for (let i = 0; i < v.length; i++) out[i] = php.copy(v[i]);
+        return out;
+      }
       if (isPlainObject(v)) {
         const out = {};
-        for (const k of Object.keys(v)) out[k] = php.copy(v[k]);
+        for (const k in v) out[k] = php.copy(v[k]);
         return out;
       }
       return v;
+    },
+    // $local[] = $value: in place when the array is a list (the compiler uses it only for a function's own variables)
+    push(arr, value) {
+      if (Array.isArray(arr)) {
+        arr.push(value);
+        return arr;
+      }
+      return php.append(arr, value);
     },
     append(arr, value) {
       if (arr === null || arr === undefined) return [value];
@@ -459,7 +477,7 @@
   // from runtime/php.js, by calling php.extend() before its components (see Lyn\Runtime\BrowserFunctions).
   // Functions already defined are kept, so pages, hot reloads and navigations can bring them again.
   php.extend = (factory) => {
-    const defs = factory({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, toNumber, typeName, utf8Length, valuesOf });
+    const defs = factory({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, toNumber, typeName, utf8Length, valuesOf });
     for (const name of Object.keys(defs)) if (!(name in php)) php[name] = defs[name];
   };
 
@@ -469,7 +487,10 @@
   /** Wraps state so any change, however deeply nested, schedules one re-render. */
   // Every proxy reactive() made: another island's (or a context's) proxy is used as it is, so changes made
   // through it notify its owner
-  const allProxies = new WeakSet();
+  // (proxy => the raw object it wraps)
+  const allProxies = new WeakMap();
+  /** The object a state proxy wraps (anything else as it is): read it without the proxy's bookkeeping. */
+  const raw = (v) => (v !== null && typeof v === 'object' && allProxies.get(v)) || v;
 
   // A PHP array is a list or a map; JSON gives the browser an Array for a list (and for []), so the first
   // non-numeric key turns it into an object, as PHP's $a['name'] = ... on a list would keep both
@@ -494,10 +515,10 @@
           return wrap(value);
         },
         set(t, key, value, receiver) {
-          const raw = raws.get(value) || value;
+          const rawValue = raws.get(value) || value;
           if (Array.isArray(t) && typeof key === 'string' && key !== 'length' && !INDEX.test(key)) {
             const map = Object.assign({}, t);
-            map[key] = raw;
+            map[key] = rawValue;
             const parent = parents.get(t);
             if (parent) {
               parent.obj[parent.key] = map;
@@ -509,8 +530,8 @@
               return true;
             }
           }
-          if (t[key] === raw && key !== 'length') return true;
-          const ok = Reflect.set(t, key, raw);
+          if (t[key] === rawValue && key !== 'length') return true;
+          const ok = Reflect.set(t, key, rawValue);
           onChange();
           return ok;
         },
@@ -523,7 +544,7 @@
       });
       proxies.set(obj, proxy);
       raws.set(proxy, obj);
-      allProxies.add(proxy);
+      allProxies.set(proxy, obj);
       return proxy;
     };
     return wrap(target);
@@ -672,7 +693,7 @@
 
     const blocks = def.blocks && Object.keys(def.blocks).length > 0 ? need('blocks', compName) : null;
     function updateBlocks() {
-      if (blocks) blocks.update(def.blocks, blockSlots, state, props, compName);
+      if (blocks) blocks.update(def.blocks, blockSlots, state, props, compName, target);
     }
 
     function update() {

@@ -17,6 +17,8 @@ final class CompilerTest
         $this->testNamesThatClashWithPhp();
         $this->testNavigateOptions();
         $this->testBrowserValuesInHandlers();
+        $this->testLocalArraysHandedOverWithoutCopy();
+        $this->testFixedMarkupBecomesTemplates();
         $this->testReactiveStateAndEventsCompilation();
         $this->testStaticComponentProducesZeroJs();
         $this->testReactiveBlockAndArrayHelpers();
@@ -186,6 +188,46 @@ PHP;
             fn () => Lyn::compileSource(str_replace('$el->selectionStart', '$el.selectionStart', $src)),
             'In PHP, $el.selectionStart joins strings; to use a property or method of a browser value write $el->selectionStart',
         );
+    }
+
+    private function testLocalArraysHandedOverWithoutCopy(): void
+    {
+        $src = <<<'PHP'
+<?php
+function Lists(): mixed {
+    $rows = state([]);
+    $other = state([]);
+    return <div>
+        <button onClick={() => { $fresh = []; for ($i = 0; $i < 3; $i++) { $fresh[] = $i; } $rows = $fresh; }}>last</button>
+        <button onClick={() => { $kept = [1]; $rows = $kept; $kept[] = 2; $other = $kept; }}>kept</button>
+        <button onClick={() => { $loop = [1]; for ($i = 0; $i < 2; $i++) { $rows = $loop; $loop[] = $i; } }}>loop</button>
+        <button onClick={() => { $seen = [1]; $f = fn() => count($seen); $rows = $seen; $other = [$f()]; }}>closure</button>
+        <p>{count($rows)} {count($other)}</p>
+    </div>;
+}
+PHP;
+        $js = Lyn::compileSource($src)->jsCode;
+        Assert::contains('s.rows = $fresh;', $js, 'A local array nothing reads afterwards is handed over as it is');
+        Assert::contains('s.rows = __pe.php.copy($kept);', $js, 'A local array changed afterwards is copied');
+        Assert::contains('s.other = $kept;', $js);
+        Assert::contains('s.rows = __pe.php.copy($loop);', $js, "A loop's next pass reads it again");
+        Assert::contains('s.rows = __pe.php.copy($seen);', $js, 'A closure may read it later');
+    }
+
+    private function testFixedMarkupBecomesTemplates(): void
+    {
+        $src = <<<'PHP'
+<?php
+function Rows(): mixed {
+    $rows = state([]);
+    return <table><tbody>{array_map(fn($r) => <tr key={$r['id']}><td class="id">{$r['id']}</td><td><a onClick={() => $rows = []}>{$r['label']}</a></td></tr>, $rows)}</tbody>
+        <ul>{array_map(fn($r) => <li><input value={$r['label']} /></li>, $rows)}</ul></table>;
+}
+PHP;
+        $js = Lyn::compileSource($src)->jsCode;
+        Assert::contains('__pe.t("{\"tree\":[\"tr\",{},[\"td\",{\"class\":\"id\"},0],[\"td\",{},[\"a\",{},0]]]', $js, 'A row of fixed shape is built once and cloned');
+        Assert::contains('[[0,0],2,\"\"],[[1,0],1,\"onClick\"],[[1,0,0],2,\"\"]]}", $r["id"], [', $js, 'Its values: holes and handlers, by path');
+        Assert::contains('__pe.h("li", null, __pe.h("input"', $js, 'Form fields stay out of templates, so the first render keeps what the user typed');
     }
 
     private function testReactiveStateAndEventsCompilation(): void
