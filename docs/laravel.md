@@ -145,6 +145,19 @@ stylesheets in `public/`. Lyn pages update in place and keep their islands' stat
 reload. Set `LYN_HMR=false` to turn it off, or `LYN_HMR=true` to force it on. It works with
 `php artisan serve` and Herd/Valet.
 
+Pages poll for changes twice a second. To have changes pushed the moment you save, install the `lyn-hmr`
+binary (`php vendor/bin/lyn hmr install`, for macOS, Linux or Windows) and serve with:
+
+```bash
+php artisan lyn:serve                                  # php artisan serve, with pushed updates, on :8000
+php artisan lyn:serve --port=8080 --host=0.0.0.0
+php artisan lyn:serve --upstream=http://myapp.test     # in front of Herd, Valet, nginx or Sail
+```
+
+The binary takes the port, streams changes to open pages, and passes every other request to Laravel with the
+original `Host` header. Browse to the `lyn:serve` address. Without the binary, `lyn:serve` runs
+`php artisan serve` and pages poll.
+
 ## Server functions
 
 Every function a handler calls is a public endpoint: anyone who can load your pages can call it with any

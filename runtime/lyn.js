@@ -1337,6 +1337,7 @@
     return {
       url: res.url || href,
       status: res.status,
+      timing: (res.headers && typeof res.headers.get === 'function' ? res.headers.get('server-timing') : null) || '',
       html: type.indexOf('text/html') >= 0 ? await res.text() : null
     };
   }
@@ -1617,16 +1618,67 @@
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Hot reloading (development): `lyn serve` and Laravel in local mode turn it on. The browser polls the
-  // server for a fingerprint of the sources; when .lyn files change it fetches the page again and swaps the
-  // body in place: islands keep their state (matched by component and position), context values and the
-  // scroll position stay. When only stylesheets change, just those reload.
+  // Hot reloading (development): `lyn serve` and Laravel in local mode turn it on. The server keeps a
+  // fingerprint of the sources; when .lyn files change the page is fetched again and its body swapped in
+  // place: islands keep their state (matched by component and position), context values and the scroll
+  // position stay. When only stylesheets change, just those reload.
+  //
+  // Push first: the lyn-hmr binary (in front of the dev server) streams each new fingerprint the moment a
+  // file is saved (Server-Sent Events). A server without it answers the same URL with plain JSON, which
+  // ends the stream at once; the browser then polls that URL twice a second instead.
 
-  const hmr = { url: null, last: null, busy: false, overlay: null, timer: null };
+  const hmr = { url: null, last: null, busy: false, pending: null, overlay: null, timer: null, source: null, mode: null };
 
   function hot(url) {
     if (!url || hmr.url || typeof fetch !== 'function') return;
     hmr.url = url;
+    if (typeof global.EventSource === 'function' && !lyn.hmrPoll) hmrStream();
+    else hmrPoll();
+  }
+
+  function hmrStream() {
+    hmr.mode = 'push';
+    const source = new global.EventSource(hmr.url);
+    hmr.source = source;
+    source.onmessage = (event) => {
+      let fp;
+      try {
+        fp = JSON.parse(event.data);
+      } catch (_) {
+        return;
+      }
+      hmrReceive(fp);
+    };
+    source.onerror = () => {
+      // CONNECTING: the dev server restarts and the browser reconnects by itself. CLOSED: the URL isn't a
+      // stream (no lyn-hmr in front of this server), so poll it.
+      if (source.readyState !== 2 || hmr.source !== source) return;
+      hmr.source = null;
+      hmr.last = null;
+      hmrPoll();
+    };
+  }
+
+  /** A pushed fingerprint: applied now, or after the update in progress (only the newest is kept). */
+  async function hmrReceive(fp) {
+    if (hmr.busy) {
+      hmr.pending = fp;
+      return;
+    }
+    let next = fp;
+    while (next) {
+      hmr.pending = null;
+      try {
+        await hmrApply(next);
+      } catch (_) {
+        // the page couldn't be fetched: the next change tries again
+      }
+      next = hmr.pending;
+    }
+  }
+
+  function hmrPoll() {
+    hmr.mode = 'poll';
     hmrTick();
   }
 
@@ -1650,14 +1702,17 @@
   async function hmrCheck() {
     const res = await fetch(hmr.url, { cache: 'no-store', credentials: 'same-origin' });
     if (!res.ok) return null;
-    const now = await res.json();
+    return hmrApply(await res.json());
+  }
+
+  async function hmrApply(now) {
     const before = hmr.last;
     hmr.last = now;
     if (!before) return null;
     if (now.code !== before.code) {
       hmr.busy = true;
       try {
-        await hotSwap();
+        await hotSwap(now.changed, now.timing);
       } finally {
         hmr.busy = false;
       }
@@ -1699,14 +1754,31 @@
     return typeof a === typeof b || a === null || b === null;
   }
 
-  async function hotSwap() {
+  function clock() {
+    return global.performance && typeof global.performance.now === 'function' ? global.performance.now() : Date.now();
+  }
+
+  /** Milliseconds by name from a Server-Timing header ("lyn-compile;dur=1.2, lyn-render;dur=0.4"). */
+  function serverTiming(header) {
+    const out = {};
+    for (const part of String(header || '').split(',')) {
+      const m = /^\s*lyn-([a-z]+).*?;\s*dur=([\d.]+)/.exec(part);
+      if (m) out[m[1]] = +m[2];
+    }
+    return out;
+  }
+
+  async function hotSwap(changed, pushed) {
+    const t0 = clock();
     let page;
     try {
       page = await fetchPage(global.location.href);
     } catch (_) {
       return;
     }
+    const t1 = clock();
     const next = page.html !== null ? lyn.parseHtml(page.html) : null;
+    const t2 = clock();
     if (page.status >= 500 || !next) {
       showOverlay(next ? errorText(next) : 'HTTP ' + page.status);
       return;
@@ -1773,6 +1845,7 @@
       }
       body.insertBefore(node, runtimeTag && runtimeTag.parentNode === body ? runtimeTag : null);
     }
+    const t3 = clock();
     if (components) runScript(components.textContent);
     hydrateAll();
     for (const id of restored) {
@@ -1781,7 +1854,21 @@
     }
     markActiveLinks();
     if (typeof global.scrollTo === 'function') global.scrollTo(x, y);
-    emit('lyn:hot', { url: global.location.href });
+    const t4 = clock();
+    // Where the time went, in milliseconds: the binary's part (push only), the server's, then this page's
+    const round = (n) => Math.round(n * 10) / 10;
+    const server = serverTiming(page.timing);
+    const timing = {
+      detect: pushed ? round(pushed.lag) : null,
+      fetch: round(t1 - t0),
+      compile: server.compile !== undefined ? server.compile : null,
+      render: server.render !== undefined ? server.render : null,
+      parse: round(t2 - t1),
+      swap: round(t3 - t2),
+      hydrate: round(t4 - t3),
+      total: round(t4 - t0 + (pushed ? pushed.lag : 0)),
+    };
+    emit('lyn:hot', { url: global.location.href, mode: hmr.mode, changed: changed || [], timing });
   }
 
   function errorText(doc) {
@@ -1877,6 +1964,8 @@
     // Development: hot reloading from the URL given; check() runs one poll now (tests)
     hot,
     hmrCheck,
+    // 'push' or 'poll': how this page hears about changes (null when hot reloading is off)
+    hmrMode: () => hmr.mode,
     // How fetched pages are parsed; replaceable for tests
     parseHtml(html) {
       return new DOMParser().parseFromString(html, 'text/html');

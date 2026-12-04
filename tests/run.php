@@ -18,6 +18,7 @@ require_once __DIR__ . '/ProjectTest.php';
 require_once __DIR__ . '/IntegrationTest.php';
 require_once __DIR__ . '/RoutingTest.php';
 require_once __DIR__ . '/HmrTest.php';
+require_once __DIR__ . '/HmrPushTest.php';
 
 use Lyn\Tests\Assert;
 use Lyn\Tests\BuildCliTest;
@@ -26,6 +27,7 @@ use Lyn\Tests\DiagnosticsTest;
 use Lyn\Tests\IntegrationTest;
 use Lyn\Tests\RoutingTest;
 use Lyn\Tests\HmrTest;
+use Lyn\Tests\HmrPushTest;
 use Lyn\Tests\JsIslandTest;
 use Lyn\Tests\JsRuntimeTest;
 use Lyn\Tests\ParityTest;
@@ -46,6 +48,7 @@ $suites = [
     new IntegrationTest(),
     new RoutingTest(),
     new HmrTest(),
+    new HmrPushTest(),
 ];
 
 $failed = 0;

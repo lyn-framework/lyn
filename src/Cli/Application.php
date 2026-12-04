@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Lyn\Cli;
 
 use Lyn\Compiler\CompileError;
+use Lyn\Dev\Hmr;
+use Lyn\Dev\HmrBinary;
 use Lyn\Lyn;
 use Lyn\Project;
 use RuntimeException;
@@ -28,6 +30,7 @@ final class Application
                 'cache' => $this->handleCache($rest),
                 'clear' => $this->handleClear($rest),
                 'make' => $this->handleMake($rest),
+                'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
                 default => $this->handleUnknown($command),
             };
@@ -241,24 +244,37 @@ final class Application
         file_put_contents($routerPath, $routerCode);
         register_shutdown_function(static fn () => @unlink($routerPath));
 
+        // Pushed hot reloading: the lyn-hmr binary takes the port and runs PHP behind it
+        $binary = $hot && !isset($flags['poll']) ? HmrBinary::find() : null;
+        $reload = !$hot ? '' : ($binary !== null ? ', hot reloading: push' : ', hot reloading: polling');
+
         echo "Lyn dev server running at http://{$host}:{$port} ({$label}"
-            . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . ($hot ? ', hot reloading' : '') . ")\n";
+            . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . $reload . ")\n";
+        if ($hot && $binary === null && !isset($flags['poll'])) {
+            echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
+        }
         echo "Press Ctrl+C to stop.\n";
 
-        $cmd = sprintf(
-            '%s -S %s%s %s',
-            escapeshellarg(PHP_BINARY),
-            escapeshellarg("{$host}:{$port}"),
-            $docRoot !== null ? ' -t ' . escapeshellarg($docRoot) : '',
-            escapeshellarg($routerPath),
-        );
-
-        // Ctrl+C reaches the server too; let this process outlive it so the router file is removed.
-        if (function_exists('pcntl_signal') && function_exists('pcntl_async_signals')) {
-            pcntl_async_signals(true);
-            pcntl_signal(SIGINT, static function (): void {});
+        if ($binary !== null) {
+            $internal = '127.0.0.1:' . HmrBinary::freePort();
+            $server = [PHP_BINARY, '-S', $internal];
+            if ($docRoot !== null) {
+                array_push($server, '-t', $docRoot);
+            }
+            $server[] = $routerPath;
+            $hmr = new Hmr($project ?? (string) realpath((string) $file), $docRoot);
+            $exitCode = HmrBinary::run(HmrBinary::command($binary, $hmr, "{$host}:{$port}", $internal, $server));
+            @unlink($routerPath);
+            return $exitCode;
         }
-        passthru($cmd, $exitCode);
+
+        $server = [PHP_BINARY, '-S', "{$host}:{$port}"];
+        if ($docRoot !== null) {
+            array_push($server, '-t', $docRoot);
+        }
+        $server[] = $routerPath;
+        // Waits so the router file is removed after Ctrl+C, and passes a SIGTERM on to the server
+        $exitCode = HmrBinary::run($server);
         @unlink($routerPath);
 
         return $exitCode;
@@ -424,6 +440,39 @@ PHP,
         return [Project::fromConfigFile($config), null, '\Lyn\Project::fromConfigFile(' . var_export($config, true) . ')'];
     }
 
+    private function handleHmr(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $action = $positional[0] ?? 'status';
+        if ($action === 'install') {
+            $release = $flags['release'] ?? null;
+            $name = HmrBinary::fileName($flags['os'] ?? null, $flags['arch'] ?? null);
+            echo 'Downloading ' . $name . ' from ' . HmrBinary::RELEASES . ($release !== null ? " ({$release})" : ' (latest)') . "...\n";
+            $path = HmrBinary::install($release, $flags['to'] ?? null, $flags['os'] ?? null, $flags['arch'] ?? null);
+            $version = HmrBinary::version($path);
+            echo "Installed {$path}" . ($version !== null ? " ({$version})" : '') . "\n";
+            echo "`lyn serve` now pushes changes to the browser.\n";
+            return 0;
+        }
+        if ($action !== 'status') {
+            fwrite(STDERR, "Usage: lyn hmr [status] | lyn hmr install [--release=v1.0.0] [--to=dir]\n");
+            return 1;
+        }
+        $binary = HmrBinary::find();
+        if ($binary === null) {
+            echo 'No lyn-hmr binary for this machine (' . HmrBinary::fileName() . "): pages poll for changes.\n";
+            echo "Install it with `lyn hmr install`, or set LYN_HMR_BIN to its path.\n";
+            return 1;
+        }
+        $version = HmrBinary::version($binary);
+        if ($version === null) {
+            echo "{$binary} doesn't run on this machine. Run `lyn hmr install` for this machine's build.\n";
+            return 1;
+        }
+        echo "{$binary}\n{$version}\n";
+        return 0;
+    }
+
     private function handleHelp(): int
     {
         echo <<<TEXT
@@ -440,10 +489,14 @@ Usage:
       List pages and their URLs, components, and the server functions the browser can call with the
       handlers that call them.
 
-  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--root=App] [--no-hot]
+  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--root=App] [--no-hot] [--poll]
       Development server; recompiles changed files on each request. A project with pages is served
       whole (static files from its public/ folder); otherwise the --root component is rendered at /.
       Saving a file updates open pages in place and keeps their state (--no-hot to turn that off).
+      With the lyn-hmr binary installed, changes are pushed the moment you save (--poll: don't).
+
+  lyn hmr [install] [--release=v1.0.0] [--to=dir]
+      Show the lyn-hmr binary in use, or download this machine's build (macOS, Linux, Windows).
 
   lyn build [target] [--out=dist] [--root=App] [--title="My App"]
       Static HTML + JS output (index.html, app.js, lyn.js).

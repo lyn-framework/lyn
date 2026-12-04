@@ -88,7 +88,22 @@ final class App
                 'X-Content-Type-Options' => 'nosniff',
             ], Islands::runtimeSource());
         }
-        return $this->pages->handle($method, $uri);
+        if ($this->hmr === null) {
+            return $this->pages->handle($method, $uri);
+        }
+        // Development: say where the time went (bringing the cache up to date, then rendering), in a
+        // Server-Timing header the browser's dev tools and the hot reloader read
+        $start = hrtime(true);
+        $this->project->refresh();
+        $compiled = count($this->project->recompiled());
+        $refreshed = hrtime(true);
+        $response = $this->pages->handle($method, $uri);
+        $done = hrtime(true);
+        $ms = static fn (int $ns): string => number_format($ns / 1e6, 1, '.', '');
+        return new Response($response->status, $response->headers + [
+            'Server-Timing' => sprintf('lyn-compile;dur=%s;desc="%d file%s", lyn-render;dur=%s',
+                $ms($refreshed - $start), $compiled, $compiled === 1 ? '' : 's', $ms($done - $refreshed)),
+        ], $response->body);
     }
 
     private function rpc(RpcRequest $request): Response

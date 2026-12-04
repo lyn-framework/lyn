@@ -1,0 +1,220 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Dev;
+
+use RuntimeException;
+
+/**
+ * The lyn-hmr binary: pushed hot reloading. It runs in front of the dev server on the browser's port, streams
+ * each change to open pages the moment a file is saved, and passes every other request to PHP. Builds exist
+ * for macOS, Linux and Windows (x64 and ARM); without one, pages poll PHP for changes instead.
+ *
+ * Looked up in order: the LYN_HMR_BIN environment variable, bin/hmr/ in this package (where
+ * `lyn hmr install` puts it), then lyn-hmr on the PATH.
+ */
+final class HmrBinary
+{
+    public const RELEASES = 'https://github.com/restimguay/lyn/releases';
+
+    public const CHECKSUMS = 'lyn-hmr-checksums.txt';
+
+    /** @var list<string> */
+    public const PLATFORMS = ['darwin-arm64', 'darwin-amd64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64'];
+
+    /** This machine's build, such as lyn-hmr-darwin-arm64 or lyn-hmr-windows-amd64.exe. */
+    public static function fileName(?string $os = null, ?string $arch = null): string
+    {
+        $os ??= self::os();
+        $arch ??= self::arch();
+        return "lyn-hmr-{$os}-{$arch}" . ($os === 'windows' ? '.exe' : '');
+    }
+
+    public static function os(): string
+    {
+        return match (PHP_OS_FAMILY) {
+            'Darwin' => 'darwin',
+            'Windows' => 'windows',
+            default => 'linux',
+        };
+    }
+
+    public static function arch(): string
+    {
+        $machine = strtolower(php_uname('m'));
+        return in_array($machine, ['arm64', 'aarch64', 'armv8', 'armv8l'], true) ? 'arm64' : 'amd64';
+    }
+
+    /** Where `lyn hmr install` puts the binary. */
+    public static function installDir(): string
+    {
+        return dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'hmr';
+    }
+
+    public static function find(): ?string
+    {
+        $env = getenv('LYN_HMR_BIN');
+        if (is_string($env) && $env !== '') {
+            return is_file($env) ? $env : null;
+        }
+        $bundled = self::installDir() . DIRECTORY_SEPARATOR . self::fileName();
+        if (is_file($bundled)) {
+            return $bundled;
+        }
+        $name = self::os() === 'windows' ? 'lyn-hmr.exe' : 'lyn-hmr';
+        foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
+            if ($dir !== '' && is_file($dir . DIRECTORY_SEPARATOR . $name)) {
+                return $dir . DIRECTORY_SEPARATOR . $name;
+            }
+        }
+        return null;
+    }
+
+    /** The binary's version line ("lyn-hmr v1.2.0 (protocol 1)"), or null if it doesn't run here. */
+    public static function version(string $binary): ?string
+    {
+        $out = [];
+        @exec(escapeshellarg($binary) . ' -version 2>&1', $out, $code);
+        return $code === 0 && isset($out[0]) ? trim($out[0]) : null;
+    }
+
+    /**
+     * The command that serves the browser at $listen, pushes changes to what $hmr watches, and passes other
+     * requests to $upstream, after starting $server (the PHP server command) if given.
+     *
+     * @param list<string> $server
+     * @return list<string>
+     */
+    public static function command(string $binary, Hmr $hmr, string $listen, ?string $upstream, array $server = [], bool $quiet = true): array
+    {
+        $command = [$binary, '-listen', $listen];
+        if ($upstream !== null) {
+            array_push($command, '-upstream', $upstream);
+        }
+        if ($quiet) {
+            $command[] = '-quiet';
+        }
+        foreach ($hmr->watchList() as $kind => $paths) {
+            foreach ($paths as $path) {
+                array_push($command, '-' . $kind, $path);
+            }
+        }
+        if ($server !== []) {
+            $command[] = '--';
+            array_push($command, ...$server);
+        }
+        return $command;
+    }
+
+    /** A free TCP port on 127.0.0.1, for the PHP server behind the binary. */
+    public static function freePort(): int
+    {
+        $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        if ($socket === false) {
+            throw new RuntimeException("No free port for the PHP server: {$error}");
+        }
+        $name = (string) stream_socket_get_name($socket, false);
+        fclose($socket);
+        return (int) substr($name, strrpos($name, ':') + 1);
+    }
+
+    /**
+     * Runs a command in the foreground with this terminal, and returns its exit code. Ctrl+C reaches the
+     * command (which stops its own server); this process waits for it rather than dying first.
+     *
+     * @param list<string> $command
+     */
+    public static function run(array $command): int
+    {
+        $process = null;
+        if (function_exists('pcntl_signal') && function_exists('pcntl_async_signals')) {
+            // Ctrl+C (SIGINT) already reaches the whole terminal group; a SIGTERM to this process alone (a
+            // process manager) is passed on, so the binary stops the PHP server it started.
+            pcntl_async_signals(true);
+            pcntl_signal(SIGINT, static function (): void {});
+            pcntl_signal(SIGTERM, static function () use (&$process): void {
+                if (is_resource($process)) {
+                    proc_terminate($process, SIGTERM);
+                }
+            });
+        } elseif (function_exists('sapi_windows_set_ctrl_handler')) {
+            @sapi_windows_set_ctrl_handler(static function (): void {}, true);
+        }
+        // No descriptors given: the command inherits this terminal's (passing STDOUT would rewind a log file)
+        $process = proc_open($command, [], $pipes);
+        if (!is_resource($process)) {
+            throw new RuntimeException('Could not start ' . $command[0]);
+        }
+        // Wait in steps rather than in proc_close(), which blocks signal handlers until the command exits
+        do {
+            $status = proc_get_status($process);
+            if ($status['running']) {
+                usleep(100_000);
+            }
+        } while ($status['running']);
+        proc_close($process);
+        return $status['exitcode'];
+    }
+
+    /**
+     * Downloads this machine's build from the project's GitHub releases (or the mirror in LYN_HMR_RELEASES,
+     * laid out the same way) and checks it against the release's SHA-256 checksums.
+     *
+     * @param string|null $release a tag such as v1.2.0; the latest release when null
+     * @return string the installed path
+     */
+    public static function install(?string $release = null, ?string $dir = null, ?string $os = null, ?string $arch = null): string
+    {
+        $name = self::fileName($os, $arch);
+        $releases = rtrim((string) (getenv('LYN_HMR_RELEASES') ?: self::RELEASES), '/'); // a mirror, if set
+        $base = $releases . ($release === null ? '/latest/download/' : '/download/' . rawurlencode($release) . '/');
+        $sums = self::download($base . self::CHECKSUMS);
+        $binary = self::download($base . $name);
+
+        $expected = null;
+        foreach (preg_split('/\R/', $sums) ?: [] as $line) {
+            if (preg_match('/^([0-9a-f]{64})\s+\*?(\S+)$/i', trim($line), $m) && $m[2] === $name) {
+                $expected = strtolower($m[1]);
+            }
+        }
+        if ($expected === null) {
+            throw new RuntimeException("The release has no checksum for {$name}");
+        }
+        if (!hash_equals($expected, hash('sha256', $binary))) {
+            throw new RuntimeException("{$name} doesn't match its checksum; not installed");
+        }
+
+        $dir ??= self::installDir();
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new RuntimeException("Can't create {$dir}");
+        }
+        $path = $dir . DIRECTORY_SEPARATOR . $name;
+        $tmp = $path . '.download';
+        if (file_put_contents($tmp, $binary) === false || !rename($tmp, $path)) {
+            @unlink($tmp);
+            throw new RuntimeException("Can't write {$path}");
+        }
+        @chmod($path, 0755);
+        return $path;
+    }
+
+    private static function download(string $url): string
+    {
+        $context = stream_context_create([
+            'http' => ['follow_location' => 1, 'max_redirects' => 5, 'timeout' => 60, 'user_agent' => 'lyn-hmr-installer', 'ignore_errors' => true],
+        ]);
+        $body = @file_get_contents($url, false, $context);
+        $status = 0;
+        $headers = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? []);
+        foreach ($headers ?? [] as $header) {
+            if (preg_match('#^HTTP/\S+\s+(\d{3})#', $header, $m)) {
+                $status = (int) $m[1]; // the last one, after redirects
+            }
+        }
+        if ($body === false || $status !== 200) {
+            throw new RuntimeException("Download failed ({$url}" . ($status ? ": HTTP {$status}" : '') . ')');
+        }
+        return $body;
+    }
+}

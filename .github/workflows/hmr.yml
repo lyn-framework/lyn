@@ -1,0 +1,69 @@
+name: lyn-hmr
+
+# Tests the hot reload binary on macOS, Linux and Windows. A version tag (v1.2.0) also builds it for every
+# platform and attaches the builds and their checksums to that tag's GitHub release, where
+# `lyn hmr install` downloads them.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['hmr/**', 'runtime/**', 'src/**', 'tests/**', '.github/workflows/hmr.yml']
+  pull_request:
+    paths: ['hmr/**', 'runtime/**', 'src/**', 'tests/**', '.github/workflows/hmr.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hmr/go.mod
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Go tests
+        working-directory: hmr
+        run: go test ./...
+      - name: Build for this machine
+        shell: bash
+        run: |
+          mkdir -p bin/hmr
+          cd hmr && go build -o "../bin/hmr/lyn-hmr-$(go env GOOS)-$(go env GOARCH)$(go env GOEXE)" .
+      - name: Lyn finds and runs it
+        run: php bin/lyn hmr
+      - name: Lyn tests, with the binary in front of php -S
+        if: runner.os != 'Windows'
+        run: php tests/run.php
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hmr/go.mod
+      - name: Build every platform
+        run: hmr/build.sh "${GITHUB_REF_NAME}"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" bin/hmr/lyn-hmr-* --clobber

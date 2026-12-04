@@ -6,3 +6,4 @@
 *.vsix
 /bench/laravel-app/
 /bench/lyn-app/cache/
+/bin/hmr/

@@ -92,6 +92,7 @@ final class HmrTest
             Assert::true($fp($stages[3])['css'] !== $fp($stages[4])['css']);
 
             $this->browser($stages);
+            $this->browser($stages, push: true);
         } finally {
             Loader::use(null);
             self::rmdir($this->dir);
@@ -133,7 +134,7 @@ final class HmrTest
     }
 
     /** @param list<array<string, mixed>> $stages */
-    private function browser(array $stages): void
+    private function browser(array $stages, bool $push = false): void
     {
         $node = trim((string) shell_exec('which node 2>/dev/null'));
         if ($node === '') {
@@ -144,7 +145,7 @@ final class HmrTest
         $browser = var_export(__DIR__ . '/js/fake-browser.js', true);
         $runtime = var_export(dirname(__DIR__) . '/runtime/lyn.js', true);
         $stagesJson = var_export($this->dir . '/stages.json', true);
-        $script = <<<JS
+        $script = $push ? $this->pushScenario($browser, $runtime, $stagesJson) : <<<JS
             const assert = require('assert');
             const { installBrowser, settle } = require({$browser});
             const stages = JSON.parse(require('fs').readFileSync({$stagesJson}, 'utf8'));
@@ -212,6 +213,79 @@ final class HmrTest
         exec(escapeshellarg($node) . ' ' . escapeshellarg($this->dir . '/scenario.js') . ' 2>&1', $out, $rc);
         Assert::same(0, $rc, "hot reload scenario failed:\n" . implode("\n", $out));
         Assert::same(['ok'], $out);
+    }
+
+    /**
+     * The same edits pushed over an event stream (what the lyn-hmr binary sends), then the stream closing at
+     * once, as on a server without the binary: the page falls back to polling.
+     */
+    private function pushScenario(string $browser, string $runtime, string $stagesJson): string
+    {
+        return <<<JS
+            const assert = require('assert');
+            const { installBrowser, settle } = require({$browser});
+            const stages = JSON.parse(require('fs').readFileSync({$stagesJson}, 'utf8'));
+            const pages = Object.assign({}, stages[0]);
+            const b = installBrowser(pages, '/');
+            console.error = () => {};
+            class FakeEventSource {
+              constructor(url) { this.url = url; this.readyState = 1; FakeEventSource.all.push(this); }
+              push(stage, changed) {
+                const fp = JSON.parse(stage['/_lyn/hmr'].body);
+                if (changed) fp.changed = changed;
+                this.onmessage({ data: JSON.stringify(fp) });
+              }
+              close() { this.readyState = 2; }
+            }
+            FakeEventSource.all = [];
+            global.EventSource = FakeEventSource;
+            b.start({$runtime});
+            window.__lyn.hmrInterval = 1e9;
+            const hot = [];
+            document.addEventListener('lyn:hot', (e) => hot.push(e.detail));
+            const text = (sel) => b.\$(sel) && b.\$(sel).textContent;
+
+            (async () => {
+              assert.strictEqual(FakeEventSource.all.length, 1, 'the page opens one stream');
+              const es = FakeEventSource.all[0];
+              assert.strictEqual(es.url, '/_lyn/hmr');
+              assert.strictEqual(window.__lyn.hmrMode(), 'push');
+              es.push(stages[0]); // sent when the stream opens
+              for (let i = 0; i < 2; i++) b.\$('button[class="inc"]').click();
+              await settle();
+
+              Object.assign(pages, stages[1]);
+              es.push(stages[1], ['ui/Pages/Index.lyn']);
+              await settle();
+              assert.strictEqual(text('h1'), 'Version two', 'a pushed change updates the page');
+              assert.strictEqual(text('button[class="inc"]'), 'Clicks: 2', 'keeping its state');
+              const { timing, ...detail } = hot[0];
+              assert.deepStrictEqual(detail, { url: 'https://app.test/', mode: 'push', changed: ['ui/Pages/Index.lyn'] });
+              assert.deepStrictEqual(Object.keys(timing), ['detect', 'fetch', 'compile', 'render', 'parse', 'swap', 'hydrate', 'total'], 'the event says where the time went');
+              assert.ok(timing.total >= timing.fetch && timing.fetch >= 0);
+
+              // Two saves in quick succession: the second waits for the first update, and wins
+              Object.assign(pages, stages[2]);
+              es.push(stages[2]);
+              Object.assign(pages, stages[3]);
+              es.push(stages[3]);
+              for (let i = 0; i < 300 && text('h1') !== 'Version three'; i++) await settle(10);
+              assert.strictEqual(text('h1'), 'Version three');
+              assert.strictEqual(b.\$('div[data-lyn-hmr-overlay]'), null);
+              assert.strictEqual(text('button[class="inc"]'), 'Clicks: 2');
+
+              // A server without the binary answers with JSON: the stream closes, and the page polls instead
+              es.readyState = 2;
+              es.onerror();
+              assert.strictEqual(window.__lyn.hmrMode(), 'poll');
+              await settle(10);
+              Object.assign(pages, stages[4]);
+              assert.strictEqual(await window.__lyn.hmrCheck(), 'css', 'polling picks up the next change');
+              assert.strictEqual(FakeEventSource.all.length, 1);
+              assert.deepStrictEqual(b.fullLoads, []);
+              assert.deepStrictEqual(b.errors, []);
+            })().then(() => console.log('ok'), (e) => { console.log(e && e.stack || String(e)); process.exit(1); });
+            JS;
     }
 
     private function write(string $path, string $contents, int $age): void

@@ -17,6 +17,9 @@ use RecursiveIteratorIterator;
  * island's state, the page's context values and the scroll position. When only stylesheets change, it reloads
  * them alone. Polling (rather than a socket) works with PHP's single-threaded built-in server.
  *
+ * The lyn-hmr binary (see HmrBinary) pushes instead: in front of the server, it answers the same URL with an
+ * event stream, from the files watchList() names.
+ *
  * Never enable it in production: the fingerprint costs a directory scan per request.
  */
 final class Hmr
@@ -40,9 +43,26 @@ final class Hmr
     ) {
     }
 
+    /**
+     * Content hashes of the files seen, by path: [mtime, size, hash]. File times have whole seconds here,
+     * so two saves within a second that keep a file's size would look the same; a file saved in the last
+     * RECENT seconds is hashed again, and the hashes are kept between requests in a file in the temp folder.
+     *
+     * @var array<string, array{0: int, 1: int, 2: string}>
+     */
+    private array $hashes = [];
+
+    private bool $hashesChanged = false;
+
+    private const RECENT = 2;
+
     /** @return array{code: string, css: string} */
     public function fingerprint(): array
     {
+        $cacheFile = $this->hashCacheFile();
+        $cached = is_file($cacheFile) ? json_decode((string) @file_get_contents($cacheFile), true) : null;
+        $this->hashes = is_array($cached) ? $cached : [];
+        $this->hashesChanged = false;
         $code = [];
         if ($this->source instanceof Project) {
             foreach (array_keys($this->source->sources()) as $root) {
@@ -63,7 +83,28 @@ final class Hmr
             $this->scan($this->publicDir, ['css'], $css);
         }
 
+        if ($this->hashesChanged) {
+            $this->saveHashes($cacheFile);
+        }
+
         return ['code' => self::hash($code), 'css' => self::hash($css)];
+    }
+
+    /**
+     * What the fingerprint covers, for the lyn-hmr binary to watch: source directories (or the single file)
+     * and the runtime, template directories, and the stylesheet directory.
+     *
+     * @return array{code: list<string>, views: list<string>, css: list<string>}
+     */
+    public function watchList(): array
+    {
+        $code = $this->source instanceof Project ? array_keys($this->source->sources()) : [$this->source];
+        $code[] = Islands::runtimePath();
+        return [
+            'code' => array_values(array_map('strval', $code)),
+            'views' => array_values(array_filter($this->templateDirs, 'is_dir')),
+            'css' => $this->publicDir !== null && is_dir($this->publicDir) ? [$this->publicDir] : [],
+        ];
     }
 
     public function response(): Response
@@ -93,7 +134,7 @@ final class Hmr
             }
             /** @var \SplFileInfo $file */
             if ($file->isFile() && in_array(strtolower($file->getExtension()), $extensions, true)) {
-                $out[] = $file->getPathname() . ':' . $file->getMTime() . ':' . $file->getSize();
+                $out[] = $this->entry($file->getPathname(), (int) $file->getMTime(), (int) $file->getSize());
             }
         }
     }
@@ -102,7 +143,40 @@ final class Hmr
     private function stat(string $path, array &$out): void
     {
         clearstatcache(true, $path);
-        $out[] = is_file($path) ? $path . ':' . filemtime($path) . ':' . filesize($path) : $path . ':missing';
+        $out[] = is_file($path) ? $this->entry($path, (int) filemtime($path), (int) filesize($path)) : $path . ':missing';
+    }
+
+    /** A file's entry: path, time and size, and its content hash (computed again only when it may differ). */
+    private function entry(string $path, int $mtime, int $size): string
+    {
+        $cached = $this->hashes[$path] ?? null;
+        if ($cached === null || $cached[0] !== $mtime || $cached[1] !== $size || time() - $mtime <= self::RECENT) {
+            $hash = (string) @hash_file('xxh3', $path);
+            if ($cached === null || $cached !== [$mtime, $size, $hash]) {
+                $this->hashes[$path] = [$mtime, $size, $hash];
+                $this->hashesChanged = true;
+            }
+        } else {
+            $hash = $cached[2];
+        }
+        return "{$path}:{$mtime}:{$size}:{$hash}";
+    }
+
+    private function hashCacheFile(): string
+    {
+        $roots = $this->source instanceof Project ? array_keys($this->source->sources()) : [$this->source];
+        $key = hash('xxh3', implode("\n", [...$roots, ...$this->templateDirs, (string) $this->publicDir]));
+        return sys_get_temp_dir() . DIRECTORY_SEPARATOR . "lyn-hmr-{$key}.json";
+    }
+
+    private function saveHashes(string $file): void
+    {
+        // Files no longer there: drop them, so the cache doesn't grow without end
+        $this->hashes = array_filter($this->hashes, static fn (string $path): bool => is_file($path), ARRAY_FILTER_USE_KEY);
+        $tmp = $file . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, json_encode($this->hashes)) !== false && !@rename($tmp, $file)) {
+            @unlink($tmp);
+        }
     }
 
     /** @param list<string> $entries */

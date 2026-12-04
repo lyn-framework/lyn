@@ -19,7 +19,7 @@ use Throwable;
  *  - scripts added to pages automatically (or with @lynScripts);
  *  - server functions behind the `web` middleware, so they have the session, auth() and CSRF protection,
  *    and Laravel's validation/authorization exceptions reach the browser as messages;
- *  - lyn:cache / lyn:clear (part of `php artisan optimize`), lyn:check, lyn:list, make:lyn.
+ *  - lyn:cache / lyn:clear (part of `php artisan optimize`), lyn:check, lyn:list, lyn:serve, make:lyn.
  */
 final class LynServiceProvider extends ServiceProvider
 {
@@ -93,6 +93,7 @@ final class LynServiceProvider extends ServiceProvider
                 Console\CheckCommand::class,
                 Console\ListCommand::class,
                 Console\MakeComponentCommand::class,
+                Console\ServeCommand::class,
             ]);
             if (method_exists($this, 'optimizes')) {
                 $this->optimizes(optimize: 'lyn:cache', clear: 'lyn:clear', key: 'lyn');
