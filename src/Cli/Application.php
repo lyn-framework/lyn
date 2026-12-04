@@ -337,8 +337,13 @@ $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $source = %s;
 
 if ($uri === '/lyn.js') {
+    $part = isset($_GET['part']) && is_string($_GET['part']) ? $_GET['part'] : null;
+    if (!\Lyn\Runtime\BrowserRuntime::isPart($part)) {
+        http_response_code(404);
+        return true;
+    }
     header('Content-Type: application/javascript; charset=utf-8');
-    readfile(%s);
+    echo \Lyn\Runtime\BrowserRuntime::source($part);
     return true;
 }
 
@@ -364,6 +369,7 @@ if ($uri === '/' || $uri === '/index.html') {
             title: %s,
             runtimePath: '/lyn.js',
             headExtra: $hot ? '<meta name="lyn-hmr" content="' . \Lyn\Dev\Hmr::PATH . '">' : '',
+            runtimeParts: \Lyn\Runtime\BrowserRuntime::parts(false, $hot),
         );
     } catch (\Throwable $e) {
         http_response_code(500);
@@ -382,7 +388,6 @@ return true;
 PHP,
             var_export($frameworkRoot . '/src/Autoloader.php', true),
             $sourceCode,
-            var_export($frameworkRoot . '/runtime/lyn.js', true),
             $hot ? 'true' : 'false',
             var_export($rootComponent, true),
             var_export($title, true),

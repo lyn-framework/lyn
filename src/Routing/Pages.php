@@ -133,7 +133,7 @@ final class Pages
         $nonceAttr = $nonce !== null ? ' nonce="' . Html::escape($nonce) . '"' : '';
         // The runtime is needed on every page when the browser navigates, even pages without islands
         $hmr = $this->islands->hmrUrl();
-        $scripts = $this->islands->scripts(null, $navigation === 'spa' || $hmr !== null);
+        $scripts = $this->islands->scripts(null, $navigation === 'spa' || $hmr !== null, $navigation === 'spa');
 
         $head = [
             '<meta charset="utf-8">',

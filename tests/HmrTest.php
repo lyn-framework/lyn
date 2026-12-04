@@ -181,7 +181,7 @@ final class HmrTest
               await settle();
               assert.strictEqual(text('button[class="inc"]'), 'Clicks: 4', 'the new handlers work');
               assert.strictEqual(b.\$\$('[data-pe-id]').length, 2, 'the old islands are gone');
-              assert.strictEqual(b.\$\$('script[data-lyn-runtime]').length, 1, 'the runtime is not loaded twice');
+              assert.strictEqual(b.\$\$('script[data-lyn-runtime]').length, 3, 'the runtime (core, nav, hmr) is not loaded twice');
 
               // Break it
               Object.assign(pages, stages[2]);

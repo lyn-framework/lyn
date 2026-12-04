@@ -14,17 +14,25 @@ final class PageRenderer
         bool $inlineRuntime = false,
         string $headExtra = '',
         string $rpcPath = '/_lyn/rpc',
+        array $runtimeParts = [],
     ): string {
         $bodyHtml = $body instanceof RawHtml ? $body->html : $body;
         $componentJs = ComponentRegistry::collectScripts();
 
         $scripts = '';
+        // The core, then its parts ('nav', 'hmr'), served at $runtimePath?part=...
         if ($inlineRuntime) {
-            $runtimeFile = dirname(__DIR__, 2) . '/runtime/lyn.js';
-            $runtimeCode = is_file($runtimeFile) ? file_get_contents($runtimeFile) : '';
+            $runtimeCode = BrowserRuntime::source();
+            foreach ($runtimeParts as $part) {
+                $runtimeCode .= "\n" . BrowserRuntime::source($part);
+            }
             $scripts .= "<script data-lyn-runtime>\n{$runtimeCode}\n</script>\n";
         } else {
-            $scripts .= '<script data-lyn-runtime src="' . Html::escape($runtimePath) . "\"></script>\n";
+            $separator = str_contains($runtimePath, '?') ? '&' : '?';
+            foreach ([null, ...$runtimeParts] as $part) {
+                $src = $part === null ? $runtimePath : $runtimePath . $separator . 'part=' . $part;
+                $scripts .= '<script data-lyn-runtime src="' . Html::escape($src) . "\"></script>\n";
+            }
         }
 
         if ($compiledBundlePath !== null) {

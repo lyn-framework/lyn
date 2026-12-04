@@ -143,6 +143,7 @@ final class Lyn
         bool $inlineRuntime = false,
         string $headExtra = '',
         string $rpcPath = self::DEFAULT_RPC_PATH,
+        array $runtimeParts = [],
     ): string {
         if ($sourcePath instanceof Project) {
             $sourcePath->boot();
@@ -161,6 +162,7 @@ final class Lyn
             inlineRuntime: $inlineRuntime,
             headExtra: $headExtra,
             rpcPath: $rpcPath,
+            runtimeParts: $runtimeParts,
         );
     }
 

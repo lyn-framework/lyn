@@ -282,6 +282,7 @@ global.fetch = async (url, opts) => {
 };
 const reply = (status, body) => () => ({ ok: status >= 200 && status < 300, status, text: async () => body });
 require(__RUNTIME_JS__);
+require(__SERVER_JS__);
 (async () => {
   next = reply(200, '{"ok":true,"result":"pong: hello"}');
   assert.strictEqual(await window.__lyn.callServer('pingServer', ['hello']), 'pong: hello');
@@ -309,7 +310,7 @@ require(__RUNTIME_JS__);
   assert.strictEqual(captured.url, '/custom', 'window.__lyn.rpcUrl overrides the meta tag');
 })().catch((e) => { console.error(e); process.exit(1); });
 JS;
-        $script = str_replace('__RUNTIME_JS__', json_encode(dirname(__DIR__) . '/runtime/lyn.js'), $script);
+        $script = str_replace(['__RUNTIME_JS__', '__SERVER_JS__'], [json_encode(dirname(__DIR__) . '/runtime/lyn.js'), json_encode(dirname(__DIR__) . '/runtime/server.js')], $script);
         $tmpJs = tempnam(sys_get_temp_dir(), 'lyn_rpc_js_') . '.js';
         file_put_contents($tmpJs, $script);
         try {

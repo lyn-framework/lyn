@@ -6,7 +6,7 @@ namespace Lyn\Compiler\Client;
 
 /**
  * PHP functions that Lyn can run in the browser. Each one is implemented with PHP semantics in
- * runtime/lyn.js as __pe.php.<name>.
+ * runtime/php.js as __pe.php.<name>, and a page gets only the ones its components call (BrowserFunctions).
  *
  * Entry: [min args, max args (-1 = any), return type, callable-arg positions, mutates first arg]
  * Return types: num, str, bool, arr, any.

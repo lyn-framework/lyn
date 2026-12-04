@@ -6,7 +6,6 @@ namespace Lyn\Dev;
 
 use FilesystemIterator;
 use Lyn\Http\Response;
-use Lyn\Integration\Islands;
 use Lyn\Project;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -76,7 +75,9 @@ final class Hmr
                 $this->scan($dir, ['php'], $code);
             }
         }
-        $this->stat(Islands::runtimePath(), $code);
+        foreach (\Lyn\Runtime\BrowserRuntime::files() as $file) {
+            $this->stat($file, $code);
+        }
 
         $css = [];
         if ($this->publicDir !== null && is_dir($this->publicDir)) {
@@ -99,7 +100,9 @@ final class Hmr
     public function watchList(): array
     {
         $code = $this->source instanceof Project ? array_keys($this->source->sources()) : [$this->source];
-        $code[] = Islands::runtimePath();
+        foreach (\Lyn\Runtime\BrowserRuntime::files() as $file) {
+            $code[] = $file;
+        }
         return [
             'code' => array_values(array_map('strval', $code)),
             'views' => array_values(array_filter($this->templateDirs, 'is_dir')),

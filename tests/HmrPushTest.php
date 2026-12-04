@@ -83,7 +83,7 @@ final class HmrPushTest
         $command = HmrBinary::command('/bin/lyn-hmr', $hmr, '0.0.0.0:8080', '127.0.0.1:9000', ['php', '-S', '127.0.0.1:9000', 'router.php']);
         Assert::same([
             '/bin/lyn-hmr', '-listen', '0.0.0.0:8080', '-upstream', '127.0.0.1:9000', '-quiet',
-            '-code', $file, '-code', \Lyn\Integration\Islands::runtimePath(),
+            '-code', $file, ...array_merge(...array_map(static fn (string $f): array => ['-code', $f], \Lyn\Runtime\BrowserRuntime::files())),
             '-css', __DIR__,
             '--', 'php', '-S', '127.0.0.1:9000', 'router.php',
         ], $command, 'the binary watches what the fingerprint covers; missing view folders are left out');

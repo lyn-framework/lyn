@@ -6,6 +6,7 @@ namespace Lyn\Http;
 
 use Lyn\Dev\Hmr;
 use Lyn\Integration\Islands;
+use Lyn\Runtime\BrowserRuntime;
 use Lyn\Project;
 use Lyn\Routing\Pages;
 use Lyn\Runtime\RpcRequest;
@@ -81,12 +82,16 @@ final class App
         }
         if ($path === $this->runtimePath) {
             parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
+            $part = isset($query['part']) && is_string($query['part']) ? $query['part'] : null;
+            if (!BrowserRuntime::isPart($part)) {
+                return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'Not Found');
+            }
             $current = ($query['v'] ?? null) === Islands::runtimeVersion($this->project->cacheDir());
             return new Response(200, [
                 'Content-Type' => 'application/javascript; charset=utf-8',
                 'Cache-Control' => $current ? 'public, max-age=31536000, immutable' : 'no-cache',
                 'X-Content-Type-Options' => 'nosniff',
-            ], Islands::runtimeSource());
+            ], Islands::runtimeSource($part));
         }
         if ($this->hmr === null) {
             return $this->pages->handle($method, $uri);

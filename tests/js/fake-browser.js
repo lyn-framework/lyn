@@ -209,8 +209,15 @@ function installBrowser(pages, startUrl, origin) {
     history: global.history,
     $: (sel) => global.document.querySelector(sel),
     $$: (sel) => global.document.querySelectorAll(sel),
+    // Runs the page's runtime scripts (the core, then ?part=nav, ?part=hmr) from the folder runtimePath is in
     start(runtimePath) {
-      require(runtimePath);
+      const dir = require('path').dirname(runtimePath);
+      const tags = doc.querySelectorAll('script[data-lyn-runtime]');
+      if (tags.length === 0) require(runtimePath);
+      for (const tag of tags) {
+        const part = /[?&]part=([a-z]+)/.exec(tag.getAttribute('src') || '');
+        require(dir + '/' + (part ? part[1] : 'lyn') + '.js');
+      }
       global.__lyn.parseHtml = (html) => new FakeDocument(html);
       global.__lyn.evalScript = (code) => (0, eval)(code);
       runComponents(doc);

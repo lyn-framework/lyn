@@ -158,7 +158,8 @@ final class ComponentRegistry
             }
         }
 
-        return implode("\n\n", $chunks);
+        // What this code uses from the runtime comes first (modules, PHP functions): lyn.js doesn't carry it
+        return BrowserRuntime::withComponents(implode("\n\n", $chunks));
     }
 
     /** @return array<string, string> */
