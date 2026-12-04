@@ -7,19 +7,15 @@ validation, Gates and Eloquent available.
 
 ## Install
 
-```bash
-composer require lyn/lyn
-```
-
-Until the package is on Packagist, point Composer at a checkout:
-
-```json
-"repositories": [{ "type": "path", "url": "../lyn" }]
-```
+Lyn isn't on Packagist yet, so tell Composer where it is first:
 
 ```bash
-composer require lyn/lyn:@dev
+composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
+composer require lyn/lyn:^0.2
 ```
+
+To work against a local checkout instead, use a path repository:
+`composer config repositories.lyn path ../lyn` and `composer require lyn/lyn:@dev`.
 
 Laravel discovers the service provider. To change the defaults, publish the config:
 
@@ -86,7 +82,7 @@ CSP nonce from `Vite::useCspNonce()` if you use one.
 Components in `resources/lyn/Pages` are pages, with URLs from their files (`Pages/Index.lyn` is `/`,
 `Pages/Blog/Post.lyn` with `Post(string $slug)` is `/blog/post/{slug}`) or from `#[Route('/blog/{slug}')]`.
 `Layout.lyn` wraps the pages of its folder, and `NotFound.lyn` handles unknown URLs. The rules are in the
-[README](../README.md#pages-and-navigation).
+[Pages and navigation](pages.md).
 
 ```php
 <?php
@@ -281,6 +277,6 @@ With a `lyn.json`, its `pages` and `navigation` are used instead of the `pages.f
 | `rpc.path` | `/_lyn/rpc` | Where handlers call server functions |
 | `rpc.middleware` | `['web']` | Middleware for server function calls |
 | `rpc.debug` | `LYN_DEBUG`, else `APP_DEBUG` | Send exception messages to the browser |
-| `assets.path` | `/_lyn/lyn.js` | Where the browser runtime is served (versioned, cached for a year) |
+| `assets.path` | `/_lyn/lyn.js` | Where the browser runtime is served, with `?part=nav` and `?part=hmr` (versioned, cached for a year) |
 | `assets.inline` | `false` | Inline the runtime in the page instead |
 | `assets.inject` | `true` | Add the scripts to HTML responses automatically |

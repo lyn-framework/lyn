@@ -1,0 +1,65 @@
+# Components, state and server functions
+
+## The rules
+
+- **A capitalized function is a component.** `function Counter(...)` returns JSX; `<Counter initial={3} />` renders it.
+- **A lowercase function is plain PHP.** `function pluralize(...)` stays a normal function.
+- **`state()` makes a value reactive.** `$count = state(0)` renders `0` on the server; event handlers change it in
+  the browser and everything that reads it updates.
+- **A function an event handler calls runs on the server.** If `onClick` calls `saveNote($text)` and `saveNote`
+  is a `.lyn` function (in this file or another file of the project), the browser sends the arguments to PHP
+  and waits for the result. There is no attribute or keyword to add.
+- **Components with no state and no event handlers ship no JavaScript.**
+- **`context()` is state every island shares.** `$cart = context('cart', [])` in two components gives both the
+  same value: when one changes it, the other updates. See [Context](context.md).
+- **A component in the `Pages` folder is a page.** `Pages/Blog/Post.lyn` with `Post(string $slug)` answers
+  `/blog/post/{slug}`. The server renders the first visit; after that, links swap pages in place. See
+  [Pages and navigation](pages.md).
+
+## Example
+
+```php
+<?php
+
+function saveNote(string $text): string
+{
+    file_put_contents(__DIR__ . '/note.txt', $text);
+    return 'Saved at ' . date('H:i:s');
+}
+
+function pluralize(int $n, string $word): string
+{
+    return $n === 1 ? "1 {$word}" : "{$n} {$word}s";
+}
+
+function Notes(int $initial = 0): mixed
+{
+    $count = state($initial);
+    $text = state('');
+    $status = state('');
+
+    return (
+        <div class="notes">
+            <p>{pluralize($count, 'click')}</p>
+            <button onClick={() => $count++}>+</button>
+            <button onClick={() => $count = $initial}>Reset</button>
+
+            <input value={$text} onInput={(e) => $text = e.target.value} />
+            <button onClick={() => $status = saveNote($text)} disabled={trim($text) === ''}>Save</button>
+            <p>{$status}</p>
+        </div>
+    );
+}
+```
+
+What happens to each piece:
+
+| Code | Where it runs |
+| --- | --- |
+| The body of `Notes` | Once, on the server, to produce the HTML |
+| `{pluralize($count, 'click')}` | On the server for the first render, then compiled to JavaScript and re-run in the browser when `$count` changes |
+| `onClick={() => $count++}` | In the browser |
+| `saveNote($text)` inside a handler | On the server; the handler waits for the result |
+| `$initial` inside a handler | Its server value is sent with the page, because the handler reads it |
+
+Functions used only in server-rendered markup are never sent to the browser and can't be called over HTTP.

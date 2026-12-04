@@ -1,0 +1,56 @@
+# Projects: many files, many people
+
+A real app is a folder of `.lyn` files, usually one folder per feature or team. A `lyn.json` at the root
+says where they are:
+
+```json
+{
+    "sources": { "ui": "App\\Ui" },
+    "cache": ".lyn-cache"
+}
+```
+
+Files use PHP's own namespaces and `use function`, and the namespace follows the folder, the way PSR-4 works
+for classes (`ui/Cart/Cart.lyn` declares `namespace App\Ui\Cart;`):
+
+```php
+<?php
+// ui/Cart/Cart.lyn
+namespace App\Ui\Cart;
+
+use function App\Ui\Design\{Card, Badge};   // components from the design-system team's folder
+use function App\Ui\format_money;          // compiled to JavaScript too, because reactive markup uses it
+
+function Cart(array $products): mixed
+{
+    $message = state('');
+    return (
+        <Card title="Your cart">
+            ...
+            <button onClick={() => $message = place_order($quantities)}>Place order</button>
+        </Card>
+    );
+}
+```
+
+`place_order()` lives in `ui/Cart/actions.lyn` and runs on the server because a handler calls it.
+[examples/team-app](../examples/team-app) is the full example.
+
+What the compiler checks across files, with `file:line:column` and a suggested fix:
+
+- **Props**: `<Card titel="x">` is "`<Card>` has no prop 'titel'. Did you mean 'title'?"; a missing prop without
+  a default, and children passed to a component that takes none, are errors too. When the design-system team
+  renames a prop, `lyn check` lists every call site that breaks.
+- **Names**: an unknown component or function suggests the `use function` line, or a near spelling.
+- **Duplicates**: two files declaring the same name, and a file whose namespace doesn't match its folder.
+- **Server functions**: a parameter the browser can't send (an object type) is reported where it's declared,
+  with the handler that calls it.
+
+Handlers can be passed down: `<Button onClick={() => $count++} />` works whether `Button` is static or
+interactive; `Button` puts `onClick={$onClick}` on its `<button>`.
+
+Only changed files and the files that use what changed are recompiled. Compiled files load each other on
+demand, so a page pays only for the components it renders. `lyn cache` freezes everything for production:
+the source files aren't even checked for changes.
+
+[Lyn for large teams](teams.md) covers folder conventions, reviewing server functions, and CI.
