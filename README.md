@@ -260,8 +260,9 @@ box or a container. When it's missing, or with `--poll`, pages poll as before.
 
 - **Platforms:** macOS (Apple silicon and Intel), Linux and Windows (x64 and ARM64). It is one self-contained
   Go program with no dependencies, in [`hmr/`](hmr/).
-- **Build it yourself:** `hmr/build.sh v1.0.0` builds every platform into `bin/hmr/` with Go 1.22 or later; a
-  version tag on GitHub does the same and attaches the builds to the release.
+- **Build it yourself:** `hmr/build.sh v1.0.0` builds every platform into `bin/hmr/`. It needs Go 1.24 or
+  later: older Go makes macOS builds that recent macOS refuses to run. A version tag on GitHub does the same
+  and attaches the builds to the release.
 - **Point at a binary:** set `LYN_HMR_BIN=/path/to/lyn-hmr`. Lyn also looks for `lyn-hmr` on the `PATH`.
 - **In Laravel:** `php artisan lyn:serve` (see [docs/laravel.md](docs/laravel.md)).
 - **By hand,** in front of any server:
