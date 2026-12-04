@@ -227,6 +227,15 @@ final class ComponentAnalyzer
                 continue; // closure
             }
             $fnName = $tokens[$nameIdx][1];
+            $imported = $functionImports[strtolower($fnName)] ?? null;
+            if ($imported !== null) {
+                $short = substr($imported, (int) strrpos('\\' . $imported, '\\'));
+                throw new CompileError(
+                    "{$fnName}() can't be declared in this file: it imports {$imported}() with `use function`, and PHP function names ignore case. "
+                    . "Import it under another name (`use function {$imported} as {$short}Data;`) or rename one of them",
+                    ($this->toSource)($offsets[$nameIdx]),
+                );
+            }
             $route = $pendingRoute;
             $pendingRoute = null;
             if ($route !== null && ctype_upper($fnName[0]) && $route['method'] !== null && $route['method'] !== 'GET') {

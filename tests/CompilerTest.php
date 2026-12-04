@@ -116,6 +116,12 @@ PHP;
             "'list' is a reserved word in PHP",
         );
 
+        $board = "<?php\nnamespace App\\Pages;\n\nuse function App\\Data\\leaderboard;\n\nfunction Leaderboard(): mixed {\n    return <p>{count(leaderboard())}</p>;\n}\n";
+        Assert::throws(fn () => Lyn::compileSource($board), "Leaderboard() can't be declared in this file: it imports App\\Data\\leaderboard()");
+        Assert::throws(fn () => Lyn::compileSource($board), 'Line 6, column 10', 'The error points at the declaration');
+        $aliased = str_replace(['leaderboard;', 'count(leaderboard())'], ['leaderboard as leaderboardData;', 'count(leaderboardData())'], $board);
+        Assert::contains('App\\Data\\leaderboard', Lyn::compileSource($aliased)->phpCode, 'An aliased import is fine');
+
         $clock = <<<'PHP'
 <?php
 namespace App;
