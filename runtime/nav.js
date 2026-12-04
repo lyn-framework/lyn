@@ -20,13 +20,12 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   const PREFETCH_MS = 10000;
 
   function metaContent(doc, name) {
-    const el = doc && typeof doc.querySelector === 'function' ? doc.querySelector('meta[name="' + name + '"]') : null;
+    const el = doc.querySelector('meta[name="' + name + '"]');
     return el ? el.getAttribute('content') : null;
   }
 
   function spaEnabled() {
-    return typeof document !== 'undefined' && metaContent(document, 'lyn-navigation') === 'spa'
-      && global.history && typeof global.history.pushState === 'function' && typeof global.fetch === 'function';
+    return metaContent(document, 'lyn-navigation') === 'spa';
   }
 
   function pageKey(url) {
@@ -49,7 +48,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       return null;
     }
     if (url.origin !== global.location.origin) return null;
-    if (url.pathname === lyn.rpcUrl || url.pathname === rpcUrl()) return null;
+    if (url.pathname === rpcUrl()) return null;
     // Same page, different #fragment: the browser scrolls
     if (pageKey(url) === pageKey(new URL(global.location.href)) && url.hash) return null;
     return url;
@@ -62,11 +61,11 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       headers: { 'Accept': 'text/html', 'X-Lyn-Navigate': '1' },
       signal
     });
-    const type = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '') || '';
+    const type = res.headers.get('content-type') || '';
     return {
-      url: res.url || href,
+      url: res.url, // the final URL, after redirects
       status: res.status,
-      timing: (res.headers && typeof res.headers.get === 'function' ? res.headers.get('server-timing') : null) || '',
+      timing: res.headers.get('server-timing') || '',
       html: type.indexOf('text/html') >= 0 ? await res.text() : null
     };
   }
@@ -90,7 +89,6 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   }
 
   function emit(name, detail, cancelable) {
-    if (typeof CustomEvent !== 'function' || typeof document.dispatchEvent !== 'function') return true;
     const ev = new CustomEvent(name, { detail, cancelable: !!cancelable });
     document.dispatchEvent(ev);
     return !ev.defaultPrevented;
@@ -130,13 +128,8 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   /** Adds the new page's <head> elements this document doesn't have yet (stylesheets, meta tags). */
   function mergeHead(next) {
     const head = document.head;
-    if (!head || !next.head) return;
-    const have = new Set();
-    for (const el of Array.from(head.children || head.childNodes)) {
-      if (el.nodeType === 1) have.add(el.outerHTML);
-    }
-    for (const el of Array.from(next.head.children || next.head.childNodes)) {
-      if (el.nodeType !== 1) continue;
+    const have = new Set(Array.from(head.children).map((el) => el.outerHTML));
+    for (const el of Array.from(next.head.children)) {
       const tag = el.tagName.toLowerCase();
       const name = el.getAttribute('name') || '';
       if (tag === 'title' || name.indexOf('lyn-') === 0 || have.has(el.outerHTML)) continue;
@@ -150,13 +143,13 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       }
       if (tag === 'script') {
         const s = document.createElement('script');
-        for (const attr of Array.from(el.attributes || [])) s.setAttribute(attr.name, attr.value);
+        for (const attr of Array.from(el.attributes)) s.setAttribute(attr.name, attr.value);
         const nonce = scriptNonce();
         if (nonce) s.setAttribute('nonce', nonce);
         s.textContent = el.textContent;
         head.appendChild(s);
       } else {
-        head.appendChild(el.cloneNode ? el.cloneNode(true) : el);
+        head.appendChild(el.cloneNode(true));
       }
     }
   }
@@ -177,7 +170,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     const newSlot = slotOf(next, layout);
     if (!oldSlot || !newSlot) return null;
 
-    document.title = next.title || (next.querySelector('title') ? next.querySelector('title').textContent : '');
+    document.title = next.title;
     setMeta('lyn-layouts', after.join(','));
     mergeHead(next);
 
@@ -193,7 +186,6 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   }
 
   function markActiveLinks() {
-    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function' || !global.location) return;
     const here = new URL(global.location.href);
     for (const a of nav.active) {
       if (a.getAttribute('aria-current') === 'page') a.removeAttribute('aria-current');
@@ -219,7 +211,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
 
   /** Tells screen readers the page changed, and moves focus to its heading. */
   function announce(slot) {
-    if (!nav.announcer && document.body) {
+    if (!nav.announcer) {
       const el = document.createElement('div');
       el.setAttribute('aria-live', 'assertive');
       el.setAttribute('aria-atomic', 'true');
@@ -228,9 +220,9 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       document.body.appendChild(el);
       nav.announcer = el;
     }
-    if (nav.announcer) nav.announcer.textContent = document.title;
-    const heading = slot && typeof slot.querySelector === 'function' ? slot.querySelector('h1') : null;
-    if (heading && typeof heading.focus === 'function') {
+    nav.announcer.textContent = document.title;
+    const heading = slot.querySelector('h1');
+    if (heading) {
       if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
       heading.focus({ preventScroll: true });
     }
@@ -257,19 +249,19 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
 
     const seq = ++nav.seq;
     if (nav.controller) nav.controller.abort();
-    nav.controller = typeof AbortController === 'function' ? new AbortController() : null;
+    nav.controller = new AbortController();
     const root = document.documentElement;
-    if (root && root.setAttribute) root.setAttribute('data-lyn-loading', '');
+    root.setAttribute('data-lyn-loading', '');
 
     let page = null;
     try {
       const pending = !opts.pop ? takePrefetched(url.href) : null;
-      page = pending ? await pending : await fetchPage(url.href, nav.controller ? nav.controller.signal : undefined);
+      page = pending ? await pending : await fetchPage(url.href, nav.controller.signal);
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       page = null;
     } finally {
-      if (seq === nav.seq && root && root.removeAttribute) root.removeAttribute('data-lyn-loading');
+      if (seq === nav.seq) root.removeAttribute('data-lyn-loading');
     }
     if (seq !== nav.seq) return; // a newer navigation started
 
@@ -301,8 +293,8 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     if (opts.pop && opts.state) {
       global.scrollTo(opts.state.scrollX || 0, opts.state.scrollY || 0);
     } else if (finalUrl.hash) {
-      const target = document.getElementById ? document.getElementById(decodeURIComponent(finalUrl.hash.slice(1))) : null;
-      if (target && target.scrollIntoView) target.scrollIntoView(); else global.scrollTo(0, 0);
+      const target = document.getElementById(decodeURIComponent(finalUrl.hash.slice(1)));
+      if (target) target.scrollIntoView(); else global.scrollTo(0, 0);
     } else {
       global.scrollTo(0, 0);
     }
@@ -312,16 +304,14 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   }
 
   function startNavigation() {
-    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
     markActiveLinks();
-    if (!spaEnabled() || nav.started) return;
-    nav.started = true;
+    if (!spaEnabled()) return;
     nav.current = pageKey(new URL(global.location.href));
     if ('scrollRestoration' in global.history) global.history.scrollRestoration = 'manual';
     global.history.replaceState(Object.assign({}, global.history.state || {}, { lyn: true }), '');
 
     document.addEventListener('click', (event) => {
-      const a = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+      const a = event.target.closest ? event.target.closest('a[href]') : null; // not on the document itself
       const url = linkTarget(a, event);
       if (!url) return;
       event.preventDefault();
@@ -330,7 +320,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
 
     let hoverTimer = null;
     const onHover = (event, delay) => {
-      const a = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+      const a = event.target.closest ? event.target.closest('a[href]') : null; // not on the document itself
       const url = linkTarget(a, null);
       if (!url || a.hasAttribute('data-no-prefetch')) return;
       clearTimeout(hoverTimer);

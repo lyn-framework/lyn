@@ -207,7 +207,7 @@ final class RoutingTest
 
         $runtime = $app->handle('GET', '/_lyn/lyn.js');
         Assert::true(!str_contains($runtime->body, 'function startNavigation'), 'the core runtime has no navigation');
-        Assert::contains('__lyn.extend("nav"', $app->handle('GET', '/_lyn/lyn.js?part=nav')->body, 'navigation is a part of its own');
+        Assert::true(preg_match('/__lyn\.extend\(["\']nav["\']/', $app->handle('GET', '/_lyn/lyn.js?part=nav')->body) === 1, 'navigation is a part of its own');
         Assert::same(404, $app->handle('GET', '/_lyn/lyn.js?part=nope')->status);
         $rpc = $app->handle('POST', '/_lyn/rpc', ['content-type' => 'application/json', 'x-lyn-rpc' => '1'], '{"fn":"nope","args":[]}');
         Assert::same(404, $rpc->status, 'server function calls go to the RPC endpoint');

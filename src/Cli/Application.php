@@ -260,7 +260,7 @@ final class Application
 
         if ($binary !== null) {
             $internal = '127.0.0.1:' . HmrBinary::freePort();
-            $server = [PHP_BINARY, '-S', $internal];
+            $server = [self::php(), '-S', $internal];
             if ($docRoot !== null) {
                 array_push($server, '-t', $docRoot);
             }
@@ -271,7 +271,7 @@ final class Application
             return $exitCode;
         }
 
-        $server = [PHP_BINARY, '-S', "{$host}:{$port}"];
+        $server = [self::php(), '-S', "{$host}:{$port}"];
         if ($docRoot !== null) {
             array_push($server, '-t', $docRoot);
         }
@@ -281,6 +281,16 @@ final class Application
         @unlink($routerPath);
 
         return $exitCode;
+    }
+
+    /**
+     * The php binary that runs the dev server: the one running lyn, unless that is phpdbg (`phpdbg bin/lyn serve`),
+     * whose -S sets the SAPI name instead of starting a server; then the php CLI installed next to it.
+     */
+    private static function php(): string
+    {
+        $cli = PHP_BINDIR . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php');
+        return PHP_SAPI === 'phpdbg' && is_file($cli) ? $cli : PHP_BINARY;
     }
 
     /** The dev server's router for a project with pages: every URL goes to \Lyn\Http\App. */

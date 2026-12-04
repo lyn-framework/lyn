@@ -43,7 +43,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       for (let i = 0; i < vnodes.length; i++) out.push(vnodes[i]);
     } else if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++) add(out, value[i]);
-    } else if (typeof Node !== 'undefined' && value instanceof Node) {
+    } else if (value instanceof Node) { // an element a handler kept in state
       const v = new VNode('#node', null, null, undefined, null, null);
       v.el = value;
       out.push(v);
@@ -71,7 +71,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   // Templates: markup of a fixed shape, built once and cloned; a re-render compares only its values
 
   const templates = new Map();
+  const svgTemplates = new Map(); // the same markup, built for a place inside an <svg>
   let nextTplId = 0;
+
+  // SVG: elements made for a place inside an <svg> (not inside its <foreignObject>) must be made as SVG
+  // elements, or the browser doesn't draw them. svgNs says whether create() is building for such a place.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  let svgNs = false;
+
+  /** Whether elements put in parent must be SVG elements. */
+  function inSvg(parent) {
+    return parent.namespaceURI === SVG_NS && parent.nodeName !== 'foreignObject';
+  }
 
   function stepGet(idx) {
     if (idx === 0) return (n) => n.firstChild;
@@ -111,16 +122,25 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     };
   }
 
-  function Template(src) {
+  function Template(src, svg) {
     const d = JSON.parse(src);
     this.id = nextTplId++;
-    this.root = build(d.tree);
-    this.tagUpper = this.root.tagName;
+    this.src = src;
+    this.svg = svg;
+    this.root = build(d.tree, svg);
     this.parts = d.parts; // [path, kind (0 attribute, 1 handler, 2 hole), name]
     this.gets = d.parts.map((p) => compilePath(p[0]));
-    this.pKinds = d.parts.map((p) => (p[1] === 0 ? (p[2] === 'class' || p[2] === 'className' ? 0 : 1) : (p[1] === 1 ? 3 : 2)));
+    // A class on an HTML element is set through className (kind 0); an SVG element's className can't be
+    // assigned, so there it's an attribute like any other (kind 1)
+    this.pKinds = d.parts.map((p, i) => (p[1] === 0
+      ? ((p[2] === 'class' || p[2] === 'className') && this.gets[i](this.root).namespaceURI !== SVG_NS ? 0 : 1)
+      : (p[1] === 1 ? 3 : 2)));
     this.pNames = d.parts.map((p) => p[2]);
     this.holes = d.parts.some((p) => p[1] === 2);
+    // A hole's markup goes in before its placeholder, moving the nodes after it: when parts sit after a hole under
+    // the same parent, their paths only hold in the bare template, so a row keeps its nodes from when it was made
+    this.shifts = d.parts.some((h) => h[1] === 2 && d.parts.some((p) => p !== h && p[0].length >= h[0].length
+      && h[0].every((x, i) => i === h[0].length - 1 ? p[0][i] > x : p[0][i] === x)));
     this.tmp = new Array(d.parts.length);
     this.events = d.events || null; // [[path, eventName], ...]
     this.evGets = this.events ? this.events.map((ev) => compilePath(ev[0])) : null;
@@ -140,19 +160,23 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
   }
 
-  function getTpl(src) {
-    let tpl = templates.get(src);
-    if (tpl === undefined) templates.set(src, (tpl = new Template(src)));
+  /** The template of src, built for a place inside an <svg> or not. */
+  function getTpl(src, svg) {
+    const map = svg ? svgTemplates : templates;
+    let tpl = map.get(src);
+    if (tpl === undefined) map.set(src, (tpl = new Template(src, svg)));
     return tpl;
   }
 
-  function build(node) {
+  function build(node, svg) {
     if (typeof node === 'string') return document.createTextNode(node);
     if (node === 0) return document.createTextNode(''); // a hole
-    const el = document.createElement(node[0]);
+    const tag = node[0];
+    const ns = svg || tag === 'svg';
+    const el = ns ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
     const attrs = node[1];
     for (const name in attrs) applyAttr(el, name, attrs[name]);
-    for (let i = 2; i < node.length; i++) el.appendChild(build(node[i]));
+    for (let i = 2; i < node.length; i++) el.appendChild(build(node[i], ns && tag !== 'foreignObject'));
     return el;
   }
 
@@ -169,28 +193,29 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (val === null || val === undefined || typeof val === 'boolean') return '';
     if (typeof val === 'string') return val;
     if (typeof val === 'number') return Number.isInteger(val) && Math.abs(val) < 1e15 ? '' + val : php.strval(val);
-    if (typeof val === 'object' || typeof val === 'function') return null;
-    return php.strval(val);
+    return null;
   }
 
   function createTpl(v, mounts) {
-    const tpl = v.tpl;
+    let tpl = v.tpl;
+    if (tpl.svg !== svgNs) v.tpl = tpl = getTpl(tpl.src, svgNs);
     const el = (v.el = tpl.root.cloneNode(true));
     const parts = tpl.parts;
     const gets = tpl.gets;
     const vals = v.vals;
     const nodes = (v.nodes = new Array(parts.length));
     const holes = (v.holes = tpl.holes ? new Array(parts.length) : null);
+    for (let i = 0; i < parts.length; i++) nodes[i] = gets[i](el); // before any hole's markup moves them
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
-      const node = (nodes[i] = gets[i](el));
+      const node = nodes[i];
       const val = vals[i];
       if (part[1] === 0) {
         // A new element has none of these attributes yet
         if (val === null || val === undefined || val === false || (val === '' && part[2] === 'class')) continue;
         applyAttr(node, part[2], val);
       } else if (part[1] === 1) {
-        if (typeof val === 'function') setHandler(node, part[2], val, v.ctx);
+        setHandler(node, part[2], val, v.ctx); // handlers in markup are always arrow functions
       } else {
         const text = holeText(val);
         if (text !== null) {
@@ -209,6 +234,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
   function patchTpl(old, v, mounts) {
     v.el = old.el;
+    v.tpl = old.tpl; // built for where it is: inside an <svg> or not
     const parts = v.tpl.parts;
     const nodes = (v.nodes = old.nodes);
     const holes = (v.holes = old.holes);
@@ -221,8 +247,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       if (part[1] === 0) {
         if (val !== prev || (val !== null && typeof val === 'object')) applyAttr(nodes[i], part[2], val);
       } else if (part[1] === 1) {
-        if (typeof val === 'function') setHandler(nodes[i], part[2], val, v.ctx);
-        else if (typeof prev === 'function') dropHandler(nodes[i], part[2]);
+        setHandler(nodes[i], part[2], val, v.ctx);
       } else if (val !== prev || (val !== null && typeof val === 'object')) {
         const node = nodes[i];
         const text = holeText(val);
@@ -266,16 +291,15 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return ev;
   }
 
+  // Markup is only built while an island renders its blocks, so every handler has that island's context
   function call(el, fn, arg, where) {
     const ctx = el.__lynCtx;
-    return ctx
-      ? runHandler(fn, [ctx.state, ctx.props, arg], ctx.component, where)
-      : runHandler(fn, [{}, {}, arg], null, where);
+    return runHandler(fn, [ctx.state, ctx.props, arg], ctx.component, where);
   }
 
   function dispatch(e) {
     const el = e.currentTarget;
-    const fn = el && el.__lynOn && el.__lynOn[e.type];
+    const fn = el.__lynOn[e.type]; // null once a re-render took the handler away
     return fn ? call(el, fn, e, e.type + ' handler') : undefined;
   }
 
@@ -293,7 +317,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
   function dropHandler(el, name) {
     if (name === 'onMount') return;
-    if (el.__lynOn) el.__lynOn[eventName(name)] = null;
+    el.__lynOn[eventName(name)] = null;
   }
 
   function runMounts(mounts) {
@@ -314,7 +338,9 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (v.tag === null) return (v.el = document.createTextNode(v.text));
     if (v.tag === '#tpl') return createTpl(v, mounts);
     if (v.tag === '#node') return v.el;
-    const el = (v.el = document.createElement(v.tag));
+    const tag = v.tag;
+    const svg = svgNs || tag === 'svg';
+    const el = (v.el = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag));
     const attrs = v.attrs;
     let selectValue;
     if (attrs) {
@@ -328,25 +354,37 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       }
     }
     const children = v.children;
-    if (children.length > 0 && !VOID_TAGS.has(v.tag.toLowerCase())) {
+    if (children.length > 0 && !VOID_TAGS.has(tag.toLowerCase())) {
+      const outer = svgNs;
+      svgNs = svg && tag !== 'foreignObject';
       for (let i = 0; i < children.length; i++) el.appendChild(create(children[i], mounts));
+      svgNs = outer;
     }
     if (selectValue !== undefined) applyAttr(el, 'value', selectValue);
     if (el.__lynMount) mounts.push(el);
     return el;
   }
 
+  /** create(v), for a place in parent. */
+  function createIn(parent, v, mounts) {
+    const outer = svgNs;
+    svgNs = inSvg(parent);
+    const el = create(v, mounts);
+    svgNs = outer;
+    return el;
+  }
+
   function canAdopt(node, v) {
     if (v.tag === null) return node.nodeType === 3;
-    if (v.tag === '#node' || node.nodeType !== 1) return false;
-    if (node.tagName.toUpperCase() !== v.tag.toUpperCase()) return false;
+    if (node.nodeType !== 1) return false;
+    if (node.tagName.toUpperCase() !== v.tag.toUpperCase()) return false; // never for '#tpl' and '#node'
     const type = v.attrs && v.attrs.type !== undefined && v.attrs.type !== null ? php.strval(v.attrs.type) : '';
     return (node.getAttribute('type') || '') === type;
   }
 
   /** Where the focused element is inside node (child element positions), or null if it isn't in there. */
   function focusPath(node) {
-    const active = node.nodeType === 1 && typeof document !== 'undefined' ? document.activeElement : null;
+    const active = document.activeElement;
     if (!active || active === document.body || !node.contains(active)) return null;
     const path = [];
     for (let el = active; el !== node; el = el.parentElement) {
@@ -357,11 +395,11 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return path;
   }
 
-  /** Focuses the element at path in node, the one that took the place of the focused one. */
+  /** Focuses the element at path in node, the one that took the place of the focused one (if there is one). */
   function refocus(node, path) {
-    let el = node;
+    let el = node && node.nodeType === 1 ? node : null; // not a row that's gone, nor text where the element was
     for (let i = 0; i < path.length && el; i++) el = el.children[path[i]];
-    if (el && typeof el.focus === 'function') el.focus();
+    if (el) el.focus();
   }
 
   /** The first render: makes a server-rendered node match v, keeping it (and its focus, caret, scroll). */
@@ -409,13 +447,13 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       } else if (cur && cur !== end) {
         const next = cur.nextSibling;
         const focus = focusPath(cur);
-        const el = create(v, mounts);
+        const el = createIn(parent, v, mounts);
         parent.replaceChild(el, cur);
         unmount(cur);
         if (focus) refocus(el, focus);
         cur = next;
       } else {
-        parent.insertBefore(create(v, mounts), end);
+        parent.insertBefore(createIn(parent, v, mounts), end);
       }
     }
     while (cur && cur !== end) {
@@ -430,7 +468,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (a.tag !== b.tag || a.key !== b.key) return false;
     if (a.tag === null) return true;
     if (a.tag === '#node') return a.el === b.el;
-    if (a.tag === '#tpl') return a.tpl === b.tpl;
+    if (a.tag === '#tpl') return a.tpl.src === b.tpl.src; // b's may be built for elsewhere (see createTpl)
     const ta = a.attrs && a.attrs.type !== undefined ? a.attrs.type : undefined;
     const tb = b.attrs && b.attrs.type !== undefined ? b.attrs.type : undefined;
     return ta === tb;
@@ -524,11 +562,11 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       if (same(o, n)) {
         patch(o, n, mounts);
       } else {
-        parent.replaceChild(create(n, mounts), o.el);
+        parent.replaceChild(createIn(parent, n, mounts), o.el);
         unmount(o.el);
       }
     }
-    for (let i = common; i < newCh.length; i++) parent.insertBefore(create(newCh[i], mounts), before);
+    for (let i = common; i < newCh.length; i++) parent.insertBefore(createIn(parent, newCh[i], mounts), before);
     for (let i = common; i < oldCh.length; i++) remove(parent, oldCh[i]);
   }
 
@@ -550,13 +588,16 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
   /** Builds newCh off the page and puts it before before (null: at the end). */
   function insertAll(parent, newCh, before, mounts) {
-    if (newCh.length > 1 && typeof document.createDocumentFragment === 'function') {
+    const outer = svgNs;
+    svgNs = inSvg(parent);
+    if (newCh.length > 1) {
       const f = document.createDocumentFragment();
       for (let i = 0; i < newCh.length; i++) f.appendChild(create(newCh[i], mounts));
       parent.insertBefore(f, before);
     } else {
       for (let i = 0; i < newCh.length; i++) parent.insertBefore(create(newCh[i], mounts), before);
     }
+    svgNs = outer;
   }
 
   function hasKeys(list) {
@@ -583,7 +624,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     const refAfter = (j) => (j + 1 < newCh.length ? newCh[j + 1].el : before);
     if (os > oe) {
       const ref = refAfter(ne);
-      for (let i = ns; i <= ne; i++) parent.insertBefore(create(newCh[i], mounts), ref);
+      for (let i = ns; i <= ne; i++) parent.insertBefore(createIn(parent, newCh[i], mounts), ref);
       return true;
     }
     if (ns > ne) {
@@ -629,7 +670,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       const j = i + ns;
       const v = newCh[j];
       if (newToOld[i] === -1) {
-        parent.insertBefore(create(v, mounts), refAfter(j));
+        parent.insertBefore(createIn(parent, v, mounts), refAfter(j));
       } else if (moved) {
         if (s >= 0 && stay[s] === i) s--;
         else parent.insertBefore(v.el, refAfter(j));
@@ -656,7 +697,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       tails[lo] = i;
     }
     const out = new Array(tails.length);
-    let k = tails.length ? tails[tails.length - 1] : -1;
+    let k = tails[tails.length - 1]; // called only when rows moved, so some were kept
     for (let i = tails.length - 1; i >= 0; i--) {
       out[i] = k;
       k = prev[k];
@@ -681,10 +722,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   };
 
   function normalizeItems(rawItems) {
-    if (rawItems === null || rawItems === undefined) return [];
     if (Array.isArray(rawItems)) return rawItems;
-    if (isPlainObject(rawItems)) return Object.values(rawItems);
-    return [];
+    return isPlainObject(rawItems) ? Object.values(rawItems) : []; // a PHP array with keys, or nothing to list
   }
 
   function listToVNodes(list) {
@@ -729,29 +768,28 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     'scroll', 'load', 'error'
   ]);
 
+  // The listener is only added with its map, and an event's target and the nodes above it are elements
   function delegatedDispatch(e) {
     const parent = e.currentTarget;
-    const del = parent && parent.__lynDel;
-    const map = del && del.get(e.type);
-    if (!map) return;
+    const map = parent.__lynDel.get(e.type);
     let cur = e.target;
     while (cur && cur !== parent && !e.cancelBubble) {
-      const attr = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-pe-re') : null;
+      const attr = cur.getAttribute('data-pe-re');
       if (attr) {
         if (attr.indexOf(' ') < 0) {
           const c1 = attr.indexOf(':');
           if (attr.slice(0, c1) === e.type) {
             const c2 = attr.indexOf(':', c1 + 1);
-            const slot = map.get(Number(attr.slice(c1 + 1, c2)));
-            if (slot) invokeRowHandler(parent, cur, slot, Number(attr.slice(c2 + 1)), e);
+            const slots = map.get(Number(attr.slice(c1 + 1, c2)));
+            if (slots) invokeRowHandler(parent, cur, slots, Number(attr.slice(c2 + 1)), e);
           }
         } else {
           const tokens = attr.split(' ');
           for (let i = 0; i < tokens.length && !e.cancelBubble; i++) {
             const p = tokens[i].split(':');
             if (p[0] === e.type) {
-              const slot = map.get(Number(p[1]));
-              if (slot) invokeRowHandler(parent, cur, slot, Number(p[2]), e);
+              const slots = map.get(Number(p[1]));
+              if (slots) invokeRowHandler(parent, cur, slots, Number(p[2]), e);
             }
           }
         }
@@ -760,17 +798,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
   }
 
-  function invokeRowHandler(parent, targetEl, slot, hIdx, e) {
+  /** Runs the handler of the row targetEl is in: of the list (slots showing this template here) that has it. */
+  function invokeRowHandler(parent, targetEl, slots, hIdx, e) {
     let rowEl = targetEl;
-    while (rowEl && rowEl.parentNode !== parent) rowEl = rowEl.parentNode;
-    if (!rowEl) return;
-    const idx = slot.els.indexOf(rowEl);
-    if (idx < 0) return;
-    const fn = slot.handlers && slot.handlers[hIdx];
-    if (!fn) return;
-    const ctx = slot.ctx;
-    if (ctx) runHandler(fn, [ctx.state, ctx.props, e, slot.items[idx]], ctx.component, e.type + ' handler');
-    else runHandler(fn, [{}, {}, e, slot.items[idx]], null, e.type + ' handler');
+    while (rowEl.parentNode !== parent) rowEl = rowEl.parentNode;
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const idx = slot.els ? slot.els.indexOf(rowEl) : -1; // els is null once the block shows something else
+      if (idx < 0) continue;
+      const ctx = slot.ctx;
+      runHandler(slot.handlers[hIdx], [ctx.state, ctx.props, e, slot.items[idx]], ctx.component, e.type + ' handler');
+      return;
+    }
   }
 
   function ensureDelegated(parent, tpl, slot) {
@@ -785,8 +824,17 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         del.set(ev, byTpl);
         parent.addEventListener(ev, delegatedDispatch, NON_BUBBLING.has(ev));
       }
-      byTpl.set(tpl.id, slot);
+      // Two lists of the same row markup can share a parent: each keeps its own rows and handlers
+      const slots = byTpl.get(tpl.id);
+      if (!slots) byTpl.set(tpl.id, [slot]);
+      else if (slots.indexOf(slot) < 0) slots.push(slot);
     }
+  }
+
+  /** The nodes of a row's parts, found once (call it before a hole's markup goes in). */
+  function rowNodesOf(slot, rowIdx, el, tpl) {
+    if (!slot.rowNodes) slot.rowNodes = new Array(slot.els.length).fill(null);
+    return slot.rowNodes[rowIdx] || (slot.rowNodes[rowIdx] = tpl.gets.map((g) => g(el)));
   }
 
   function setRowHole(slot, rowIdx, el, tpl, k, list) {
@@ -794,8 +842,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let rowHoles = slot.holes[rowIdx];
     if (!rowHoles) rowHoles = slot.holes[rowIdx] = {};
     rowHoles[k] = list;
-    if (!slot.rowNodes) slot.rowNodes = new Array(slot.els.length).fill(null);
-    if (!slot.rowNodes[rowIdx]) slot.rowNodes[rowIdx] = tpl.gets.map((g) => g(el));
+    rowNodesOf(slot, rowIdx, el, tpl);
   }
 
   function createRow(tpl, item, rowIdx, fillFn, vals, off, slot, mounts) {
@@ -806,40 +853,35 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       const gets = tpl.gets;
       const pKinds = tpl.pKinds;
       const pNames = tpl.pNames;
+      let rn = tpl.shifts ? rowNodesOf(slot, rowIdx, el, tpl) : null;
       for (let k = 0; k < K; k++) {
         const v = vals[off + k];
         const kind = pKinds[k];
         if (kind === 0) {
+          // Kind 0 is a class on an HTML element (see Template), whose className is a string
           if (typeof v === 'string') {
-            if (v !== '') {
-              const n = gets[k](el);
-              if (typeof n.className === 'string') n.className = v;
-              else n.setAttribute('class', v);
-            }
+            if (v !== '') (rn ? rn[k] : gets[k](el)).className = v;
           } else if (v !== null && v !== undefined && v !== false) {
-            applyAttr(gets[k](el), 'class', v);
+            applyAttr(rn ? rn[k] : gets[k](el), 'class', v);
           }
         } else if (kind === 1) {
           if (v !== null && v !== undefined && v !== false) {
-            applyAttr(gets[k](el), pNames[k], v);
+            applyAttr(rn ? rn[k] : gets[k](el), pNames[k], v);
           }
         } else {
           if (typeof v === 'string') {
-            if (v !== '') gets[k](el).nodeValue = v;
+            if (v !== '') (rn ? rn[k] : gets[k](el)).nodeValue = v;
           } else if (typeof v === 'number') {
-            gets[k](el).nodeValue = Number.isInteger(v) && Math.abs(v) < 1e15 ? '' + v : php.strval(v);
+            (rn ? rn[k] : gets[k](el)).nodeValue = Number.isInteger(v) && Math.abs(v) < 1e15 ? '' + v : php.strval(v);
           } else if (v !== null && v !== undefined && typeof v !== 'boolean') {
-            const text = holeText(v);
-            const node = gets[k](el);
-            if (text !== null) {
-              if (text !== '') node.nodeValue = text;
-            } else {
-              setRowHole(slot, rowIdx, el, tpl, k, null);
-              const list = [];
-              add(list, v);
-              insertAll(node.parentNode, list, node, mounts);
-              slot.holes[rowIdx][k] = list;
-            }
+            // Markup (elements, lists): what's left once text, numbers and empty values are out
+            const node = rn ? rn[k] : gets[k](el);
+            setRowHole(slot, rowIdx, el, tpl, k, null);
+            rn = slot.rowNodes[rowIdx];
+            const list = [];
+            add(list, v);
+            insertAll(node.parentNode, list, node, mounts);
+            slot.holes[rowIdx][k] = list;
           }
         }
       }
@@ -855,6 +897,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     const gets = tpl.gets;
     const pKinds = tpl.pKinds;
     const pNames = tpl.pNames;
+    let rn = slot.rowNodes ? slot.rowNodes[rowIdx] : null;
     for (let k = 0; k < K; k++) {
       const v = tmp[k];
       const prev = vals[off + k];
@@ -862,19 +905,17 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       vals[off + k] = v;
       const kind = pKinds[k];
       if (kind === 0) {
-        const n = gets[k](el);
+        const n = rn ? rn[k] : gets[k](el);
         if (typeof v === 'string') {
           if (v === '') n.removeAttribute('class');
-          else if (typeof n.className === 'string') n.className = v;
-          else n.setAttribute('class', v);
+          else n.className = v;
         } else {
           applyAttr(n, 'class', v);
         }
       } else if (kind === 1) {
-        applyAttr(gets[k](el), pNames[k], v);
+        applyAttr(rn ? rn[k] : gets[k](el), pNames[k], v);
       } else {
-        const nodes = slot.rowNodes && slot.rowNodes[rowIdx];
-        const node = nodes ? nodes[k] : gets[k](el);
+        const node = rn ? rn[k] : gets[k](el);
         const rowHoles = slot.holes && slot.holes[rowIdx];
         const oldList = rowHoles ? rowHoles[k] : null;
         if (typeof v === 'string') {
@@ -899,7 +940,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
             }
             if (node.nodeValue !== text) node.nodeValue = text;
           } else {
-            if (!nodes) setRowHole(slot, rowIdx, el, tpl, k, null);
+            setRowHole(slot, rowIdx, el, tpl, k, null); // records the row's nodes, before its markup moves them
+            rn = slot.rowNodes[rowIdx];
             const next = [];
             add(next, v);
             if (oldList) {
@@ -964,11 +1006,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     const keptItems = (slot.items = new Array(len));
     slot.holes = null;
     slot.rowNodes = null;
-    if (len === 0) return;
 
     const fills = parent.firstChild === slot.start && parent.lastChild === slot.end;
     const host = fills && len > 500 && parent.parentNode;
-    if (host && host.nodeType === 1) {
+    if (host) {
       const next = parent.nextSibling;
       parent.remove();
       for (let i = 0; i < len; i++) {
@@ -979,7 +1020,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         parent.insertBefore(el, slot.end);
       }
       host.insertBefore(parent, next);
-    } else if (len > 1 && parent.parentNode && typeof document.createDocumentFragment === 'function') {
+    } else if (len > 1) {
       const f = document.createDocumentFragment();
       for (let i = 0; i < len; i++) {
         const item = items[i];
@@ -1021,7 +1062,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   }
 
   function adoptList(parent, slot, list, mounts) {
-    const tpl = getTpl(list.src);
+    const tpl = getTpl(list.src, inSvg(parent));
     const items = normalizeItems(list.items);
     slot.list = true;
     slot.tpl = tpl;
@@ -1037,18 +1078,17 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     // The server's rows are replaced by the template's: the focused element's row and place in it, to focus its copy
     let focusRow = -1;
     let focus = null;
-    for (let cur = slot.start.nextSibling, i = 0; cur && cur !== slot.end; cur = cur.nextSibling) {
-      if (cur.nodeType !== 1) continue;
-      if (focusRow < 0 && (focus = focusPath(cur))) focusRow = i;
-      i++;
+    // (the server writes rows next to each other: each node is a row)
+    for (let cur = slot.start.nextSibling, i = 0; cur !== slot.end && focusRow < 0; cur = cur.nextSibling, i++) {
+      if ((focus = focusPath(cur))) focusRow = i;
     }
     if (slot.start.nextSibling !== slot.end) clearBetween(parent, slot.start, slot.end, null);
     if (items.length > 0) fillNewList(parent, slot, tpl, items, list.keyFn, list.fillFn, mounts);
-    if (focus && slot.els[focusRow]) refocus(slot.els[focusRow], focus);
+    if (focus) refocus(slot.els[focusRow], focus); // (nothing to focus when the row is gone)
   }
 
   function patchList(parent, slot, list, mounts) {
-    const tpl = getTpl(list.src);
+    const tpl = getTpl(list.src, inSvg(parent));
     if (slot.tpl !== tpl) {
       clearBetween(parent, slot.start, slot.end, slot.els);
       slot.tpl = tpl;
@@ -1175,7 +1215,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         if (K > 0) oldVals.length = (oldLen + addCount) * K;
         if (slot.holes) slot.holes.length = oldLen + addCount;
         if (slot.rowNodes) slot.rowNodes.length = oldLen + addCount;
-        if (addCount > 1 && typeof document.createDocumentFragment === 'function') {
+        if (addCount > 1) {
           const f = document.createDocumentFragment();
           for (let i = 0; i < addCount; i++) {
             const idx = startIdx + i;
@@ -1202,7 +1242,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       const addKeys = new Array(addCount);
       const addItems = new Array(addCount);
       const addVals = new Array(addCount * K);
-      const f = addCount > 1 && typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+      const f = addCount > 1 ? document.createDocumentFragment() : null;
       // Temporarily collect holes into slot if needed by shifting first
       if (slot.holes) slot.holes.splice(s, 0, ...new Array(addCount).fill(null));
       if (slot.rowNodes) slot.rowNodes.splice(s, 0, ...new Array(addCount).fill(null));
@@ -1241,7 +1281,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       if (!kept) {
         const fills = parent.firstChild === slot.start && parent.lastChild === slot.end;
         const host = fills && newLen > 500 && parent.parentNode;
-        if (host && host.nodeType === 1) {
+        if (host) {
           const next = parent.nextSibling;
           parent.remove();
           clearBetween(parent, slot.start, slot.end, oldEls);
@@ -1363,7 +1403,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         if (!slot || !slot.end.parentNode) continue;
         let res;
         try {
-          res = defs[slotId](view || state, props);
+          res = defs[slotId](view, props);
         } catch (err) {
           report(err, compName, 'rendering block ' + slotId);
           continue; // keep the previous content

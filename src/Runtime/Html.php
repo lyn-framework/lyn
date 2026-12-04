@@ -195,10 +195,8 @@ final class Html
             }
 
             if ($value === true || (isset(self::BOOLEAN_ATTRS[strtolower($attrName)]) && $value)) {
-                if (isset(self::BOOLEAN_ATTRS[strtolower($attrName)]) || $value === true) {
-                    $parts[] = $attrName;
-                    continue;
-                }
+                $parts[] = $attrName;
+                continue;
             }
 
             $parts[] = $attrName . '="' . htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';

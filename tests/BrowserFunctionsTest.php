@@ -53,14 +53,14 @@ final class BrowserFunctionsTest
     /** Whether minified code defines the PHP function $name (as a method, or name:(...)=>, in the object returned). */
     private static function defines(string $code, string $name): bool
     {
-        return preg_match('/[{,]' . $name . '(?:\\(|:)/', $code) === 1;
+        return preg_match('/[{,]\s*' . $name . '(?:\\(|:)/', $code) === 1;
     }
 
     /** runtime/dist is what pages get: built from the sources, and as new as them. */
     private function theBuildIsCurrent(): void
     {
-        $manifest = json_decode((string) file_get_contents(BrowserRuntime::dir() . '/manifest.json'), true);
-        $sources = dirname(BrowserRuntime::dir());
+        $sources = dirname(__DIR__) . '/runtime';
+        $manifest = json_decode((string) file_get_contents($sources . '/dist/manifest.json'), true);
         foreach (['lyn', 'nav', 'hmr', 'blocks', 'context', 'server', 'php'] as $name) {
             Assert::same(
                 $manifest['sources'][$name . '.js'] ?? null,
@@ -68,13 +68,13 @@ final class BrowserFunctionsTest
                 "runtime/dist is older than runtime/{$name}.js: run `npm run build`",
             );
         }
-        Assert::true(str_starts_with((string) file_get_contents(BrowserRuntime::path()), '/*! Lyn runtime |'), 'minified, with its license line');
+        Assert::true(str_starts_with((string) file_get_contents($sources . '/dist/lyn.js'), '/*! Lyn runtime |'), 'minified, with its license line');
         Assert::same(BrowserFunctions::names(), array_keys(json_decode((string) file_get_contents(BrowserFunctions::path()), true)['functions']));
     }
 
     private function modulesComeWithTheComponentsThatUseThem(): void
     {
-        $core = (string) file_get_contents(dirname(BrowserRuntime::dir()) . '/lyn.js'); // the source: names are kept
+        $core = (string) file_get_contents(dirname(__DIR__) . '/runtime/lyn.js'); // the source: names are kept
         foreach (['function toNodes(', 'function bindContexts(', 'callServer', 'function startNavigation(', 'function hotSwap('] as $code) {
             Assert::true(!str_contains($core, $code), "the core runtime doesn't carry {$code}");
         }
@@ -88,7 +88,8 @@ final class BrowserFunctionsTest
 
         $list = $compile('function L(): mixed { $xs = state([1, 2]); return <ul>{array_map(fn($x) => <li>{$x}</li>, $xs)}</ul>; }');
         Assert::same(['blocks'], BrowserRuntime::modulesFor($list), 'a list brings blocks');
-        Assert::true(str_starts_with(BrowserRuntime::withComponents($list), '__lyn.extend("blocks"'), 'before the components, without its comment');
+        Assert::true(str_starts_with(BrowserRuntime::withComponents($list), rtrim((string) file_get_contents(BrowserRuntime::path('blocks')))), 'before the components');
+        Assert::true(!str_starts_with((string) file_get_contents(dirname(__DIR__) . '/runtime/dist/blocks.js'), '/*!'), 'without a license line');
 
         $shared = $compile('function S(): mixed { $c = context(\'cart\', []); return <p>{count($c)}</p>; }');
         Assert::same(['context'], BrowserRuntime::modulesFor($shared));

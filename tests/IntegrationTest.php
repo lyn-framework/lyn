@@ -222,7 +222,7 @@ final class IntegrationTest
             PHP;
         $script = str_replace('__ROOT__', var_export($root, true), $script);
         file_put_contents("{$dir}/adapter.php", $script);
-        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("{$dir}/adapter.php") . ' 2>&1', $lines, $rc);
+        exec(Assert::phpCommand() . ' ' . escapeshellarg("{$dir}/adapter.php") . ' 2>&1', $lines, $rc);
         $output = implode("\n", $lines);
         Assert::same(0, $rc, "Laravel adapter script failed:\n{$output}");
         $r = json_decode($output, true);

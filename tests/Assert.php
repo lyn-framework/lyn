@@ -8,6 +8,28 @@ use RuntimeException;
 
 final class Assert
 {
+    /** The php binary, for scripts and servers the tests start (under tests/coverage.php, PHP_BINARY is phpdbg). */
+    public static function php(): string
+    {
+        $php = getenv('LYN_PHP');
+        return is_string($php) && $php !== '' ? $php : PHP_BINARY;
+    }
+
+    /**
+     * The command to run a PHP script with, escaped for a shell: under tests/coverage.php, phpdbg recording the
+     * lines the script runs.
+     */
+    public static function phpCommand(): string
+    {
+        $dir = getenv('LYN_PHP_COVERAGE');
+        if (!is_string($dir) || $dir === '') {
+            return escapeshellarg(PHP_BINARY);
+        }
+        $done = $dir . '/done-' . bin2hex(random_bytes(6));
+        return 'LYN_COVERAGE_DONE=' . escapeshellarg($done) . ' sh ' . escapeshellarg(__DIR__ . '/coverage-run.sh') . ' '
+            . getenv('LYN_PHPDBG') . ' -qrr ' . escapeshellarg(__DIR__ . '/coverage-prepend.php');
+    }
+
     public static int $assertions = 0;
 
     public static function true(bool $condition, string $message = 'Expected true'): void

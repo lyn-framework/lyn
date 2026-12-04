@@ -21,6 +21,8 @@ FakeElement.prototype.dispatchEvent = function dispatchEvent(ev) {
   return !ev.defaultPrevented;
 };
 FakeElement.prototype.focus = function focus() { global.document.activeElement = this; };
+// Scrolling an element into view: recorded in global.scrolls, with the scrollTo() calls
+FakeElement.prototype.scrollIntoView = function scrollIntoView() { global.scrolls.push(this); };
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const escText = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -45,7 +47,7 @@ Object.defineProperty(FakeElement.prototype, 'outerHTML', { get() { return seria
 Object.defineProperty(FakeElement.prototype, 'children', { get() { return this.childNodes.filter((c) => c.nodeType === 1); } });
 Object.defineProperty(FakeElement.prototype, 'attributes', { get() { return [...this.attrs].map(([name, value]) => ({ name, value })); } });
 FakeElement.prototype.cloneNode = function cloneNode(deep) {
-  const el = new FakeElement(this.tagName);
+  const el = new FakeElement(this.tagName, this.namespaceURI);
   for (const [k, v] of this.attrs) el.setAttribute(k, v);
   if (deep) {
     for (const c of this.childNodes) {
@@ -80,6 +82,7 @@ class FakeDocument {
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   getElementById(id) { return this.querySelector('[id="' + id + '"]'); }
   createElement(t) { const el = new FakeElement(t); el.ownerDocument = this; return el; }
+  createElementNS(ns, t) { const el = new FakeElement(t, ns); el.ownerDocument = this; return el; }
   createTextNode(v) { return new FakeText(String(v)); }
   createComment(v) { return new FakeComment(String(v)); }
   createDocumentFragment() { return new FakeFragment(); }
@@ -184,7 +187,7 @@ function installBrowser(pages, startUrl, origin) {
       return {
         ok: page.status < 300,
         status: page.status,
-        url: target.href,
+        url: target.href.replace(/#.*$/, ''), // a response's URL has no #fragment
         headers: { get: (k) => headers[k.toLowerCase()] || null },
         text: async () => page.body,
         json: async () => JSON.parse(page.body),

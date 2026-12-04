@@ -101,7 +101,7 @@ final class HmrPushTest
         }
         file_put_contents("{$mirror}/download/v9.9.9/{$name}", 'tampered');
         $port = HmrBinary::freePort();
-        $server = proc_open([PHP_BINARY, '-S', "127.0.0.1:{$port}", '-t', $mirror], [1 => ['file', $this->dir . '/mirror.log', 'w'], 2 => ['file', $this->dir . '/mirror.log', 'a']], $pipes);
+        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', $mirror], [1 => ['file', $this->dir . '/mirror.log', 'w'], 2 => ['file', $this->dir . '/mirror.log', 'a']], $pipes);
         $previous = getenv('LYN_HMR_RELEASES');
         putenv("LYN_HMR_RELEASES=http://127.0.0.1:{$port}/");
         try {
@@ -170,7 +170,7 @@ final class HmrPushTest
         $back = HmrBinary::freePort();
         $hmr = new Hmr(new Project([$this->dir . '/ui' => 'Hp\Ui'], $this->dir . '/cache', $this->dir), $this->dir . '/public');
         $command = HmrBinary::command($binary, $hmr, "127.0.0.1:{$front}", "127.0.0.1:{$back}", [
-            PHP_BINARY, '-S', "127.0.0.1:{$back}", '-t', $this->dir . '/public', $this->dir . '/router.php',
+            Assert::php(), '-S', "127.0.0.1:{$back}", '-t', $this->dir . '/public', $this->dir . '/router.php',
         ], quiet: false);
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $this->dir . '/out.log', 'w'], 2 => ['file', $this->dir . '/err.log', 'w']], $pipes, $this->dir);
         Assert::true(is_resource($process), 'lyn-hmr starts');

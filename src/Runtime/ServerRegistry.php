@@ -136,12 +136,6 @@ final class ServerRegistry
         return isset(self::$functions[strtolower(ltrim($name, '\\'))]);
     }
 
-    /** @return string[] */
-    public static function allNames(): array
-    {
-        return array_values(self::$names);
-    }
-
     /**
      * Calls a server function with browser-supplied arguments after checking them against its signature.
      *
@@ -457,48 +451,23 @@ final class ServerRegistry
         }
 
         foreach ($names as $t) {
-            switch ($t) {
-                case 'mixed':
-                    return $value;
-                case 'null':
-                    if ($value === null) {
-                        return null;
-                    }
-                    break;
-                case 'int':
-                    if (is_int($value)) {
-                        return $value;
-                    }
-                    if (is_float($value) && floor($value) === $value && abs($value) <= PHP_INT_MAX) {
-                        return (int) $value;
-                    }
-                    break;
-                case 'float':
-                    if (is_int($value) || is_float($value)) {
-                        return (float) $value;
-                    }
-                    break;
-                case 'string':
-                    if (is_string($value)) {
-                        return $value;
-                    }
-                    break;
-                case 'bool':
-                    if (is_bool($value)) {
-                        return $value;
-                    }
-                    break;
-                case 'true':
-                case 'false':
-                    if ($value === ($t === 'true')) {
-                        return $value;
-                    }
-                    break;
-                case 'array':
-                    if (is_array($value)) {
-                        return $value;
-                    }
-                    break;
+            $accepted = match ($t) {
+                'mixed' => true,
+                'null' => $value === null,
+                'int' => is_int($value) || (is_float($value) && floor($value) === $value && abs($value) <= PHP_INT_MAX),
+                'float' => is_int($value) || is_float($value),
+                'string' => is_string($value),
+                'bool' => is_bool($value),
+                'true', 'false' => $value === ($t === 'true'),
+                'array' => is_array($value),
+                default => false, // a class or other type a JSON value never is
+            };
+            if ($accepted) {
+                return match ($t) {
+                    'int' => (int) $value,
+                    'float' => (float) $value,
+                    default => $value,
+                };
             }
         }
 

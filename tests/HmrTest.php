@@ -127,7 +127,7 @@ final class HmrTest
             }
             echo json_encode(\$out);
             PHP);
-        $json = shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($this->dir . '/stage.php'));
+        $json = shell_exec(Assert::phpCommand() . ' ' . escapeshellarg($this->dir . '/stage.php'));
         $out = json_decode((string) $json, true);
         Assert::true(is_array($out), 'rendering a stage failed: ' . $json);
         return $out;

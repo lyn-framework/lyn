@@ -185,9 +185,6 @@ final class RouteTable
      */
     public function matchEndpoints(string $path): array
     {
-        if ($this->endpoints === []) {
-            return [];
-        }
         $segments = array_map('rawurldecode', PageRoute::segments($path));
         $found = [];
         foreach ($this->endpoints as $endpoint) {

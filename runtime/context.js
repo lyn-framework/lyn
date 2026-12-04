@@ -11,8 +11,8 @@ __lyn.extend('context', ({ lyn, reactive }) => {
   };
 
   function contextNotify(name) {
-    const list = contexts.listeners[name] || [];
-    contexts.listeners[name] = list.filter((l) => l.el.isConnected !== false);
+    // Every name has listeners: values change only through the islands bindContexts() bound to it
+    contexts.listeners[name] = contexts.listeners[name].filter((l) => l.el.isConnected !== false);
     for (const l of contexts.listeners[name]) l.schedule();
   }
 
@@ -26,17 +26,16 @@ __lyn.extend('context', ({ lyn, reactive }) => {
     return proxy;
   }
 
+  // Called with a new value: compiled code assigns copies (php.copy unwraps proxies), and the islands' state
+  // proxies leave out assignments of the value a variable already has
   function contextSet(name, value) {
-    const cached = contexts.proxies[name];
-    const raw = cached && cached.proxy === value ? cached.raw : value;
-    if (contexts.values[name] === raw) return;
-    contexts.values[name] = raw;
+    contexts.values[name] = value;
     contextNotify(name);
   }
 
   /** Binds an island's context variables to the page's values (the first island to arrive sets them). */
   function bindContexts(target, names, el, schedule) {
-    for (const varName of Object.keys(names || {})) {
+    for (const varName of Object.keys(names)) {
       const name = names[varName];
       if (!(name in contexts.values)) {
         contexts.values[name] = target[varName];

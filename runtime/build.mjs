@@ -6,6 +6,9 @@
 //  - php.js: each helper and each function minified on its own, into php.json with what each one calls, so
 //    a page can still get only the functions it uses (Lyn\Runtime\BrowserFunctions).
 //  - manifest.json: a hash of every source, so the tests can tell when dist/ is older than its sources.
+//
+// `node runtime/build.mjs --plain <dir>` writes the same files into <dir> without minifying them: every piece
+// is a verbatim copy of its source, which is what the test coverage report (tests/coverage.php) measures.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,7 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { minify } from 'terser';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dist = join(here, 'dist');
+const plainAt = process.argv.indexOf('--plain');
+const plain = plainAt !== -1;
+const dist = plain ? process.argv[plainAt + 1] : join(here, 'dist');
+if (plain && !dist) throw new Error('--plain needs a directory');
 const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'context', 'server'];
 const SERVED = new Set(['lyn', 'nav', 'hmr']);
 const OPTIONS = { ecma: 2020, compress: { passes: 2 }, mangle: true, format: { comments: false } };
@@ -21,6 +27,7 @@ const OPTIONS = { ecma: 2020, compress: { passes: 2 }, mangle: true, format: { c
 const banner = (name) => `/*! Lyn runtime${name === 'lyn' ? '' : ': ' + name} | MIT | https://github.com/lyn-framework/lyn (source: runtime/${name}.js) */\n`;
 
 async function min(code, what) {
+  if (plain) return code;
   try {
     return (await minify(code, OPTIONS)).code;
   } catch (err) {
@@ -88,6 +95,10 @@ async function buildPhp(source) {
     out.helpers[name] = (await min(code, 'php.js ' + name)).replace(/;$/, '');
   }
   for (const [name, code] of Object.entries(functions)) {
+    if (plain) {
+      out.functions[name] = code.replace(/,\s*$/, '');
+      continue;
+    }
     // A method of the object the factory returns: minified inside one, then taken out of it
     const wrapped = await min('var o = {\n' + code.replace(/,\s*$/, '') + '\n};', 'php.js ' + name);
     const m = /^var o=\{([\s\S]*)\};?$/.exec(wrapped);
@@ -108,7 +119,7 @@ async function build() {
       writeFileSync(join(dist, 'php.json'), JSON.stringify(await buildPhp(source), null, 1) + '\n');
       continue;
     }
-    const code = (SERVED.has(name) ? banner(name) : '') + (await min(source, name + '.js')) + '\n';
+    const code = (SERVED.has(name) ? banner(name) : '') + (plain ? source : (await min(source, name + '.js')) + '\n');
     writeFileSync(join(dist, name + '.js'), code);
     report.push(`${name}.js ${source.length} -> ${code.length} bytes`);
   }
@@ -118,7 +129,7 @@ async function build() {
 
 await build();
 
-if (process.argv.includes('--watch')) {
+if (process.argv.includes('--watch') && !plain) {
   console.log('Watching runtime/*.js');
   let timer = null;
   watch(here, (event, file) => {

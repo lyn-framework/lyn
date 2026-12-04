@@ -18,8 +18,18 @@ class FakeNode {
   get firstChild() {
     return this.childNodes[0] || null;
   }
+  get lastChild() {
+    return this.childNodes[this.childNodes.length - 1] || null;
+  }
   get parentElement() {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+  }
+  contains(node) {
+    for (let cur = node; cur; cur = cur.parentNode) if (cur === this) return true;
+    return false;
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
   }
   appendChild(node) {
     return this.insertBefore(node, null);
@@ -54,7 +64,7 @@ class FakeNode {
     else if (this.nodeType === 8) copy = new FakeComment(this.nodeValue);
     else if (this.nodeType === 11) copy = new FakeFragment();
     else {
-      copy = new FakeElement(this.tagName);
+      copy = new FakeElement(this.tagName, this.namespaceURI);
       for (const [k, v] of this.attrs) copy.attrs.set(k, v);
       copy.value = this.value;
       copy.disabled = this.disabled;
@@ -76,10 +86,15 @@ class FakeText extends FakeNode { constructor(v) { super(3); this.nodeValue = v;
 class FakeComment extends FakeNode { constructor(v) { super(8); this.nodeValue = v; } }
 class FakeFragment extends FakeNode { constructor() { super(11); } }
 
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 class FakeElement extends FakeNode {
-  constructor(tagName) {
+  constructor(tagName, ns) {
     super(1);
-    this.tagName = tagName.toUpperCase();
+    // As in a browser: HTML elements have upper-case tag names, SVG ones keep theirs (foreignObject)
+    this.namespaceURI = ns || HTML_NS;
+    this.tagName = this.namespaceURI === HTML_NS ? tagName.toUpperCase() : tagName;
     this.attrs = new Map();
     this.listeners = new Map();
     this.style = {};
@@ -105,8 +120,28 @@ class FakeElement extends FakeNode {
     this.childNodes = [];
     parseHtml(String(v), this);
   }
-  set className(v) { this.attrs.set('class', v); }
-  get className() { return this.attrs.get('class') || ''; }
+  set textContent(v) {
+    this.childNodes.forEach((c) => { c.parentNode = null; });
+    this.childNodes = [];
+    if (v !== '') this.appendChild(new FakeText(String(v)));
+  }
+  get textContent() { return super.textContent; }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  get previousElementSibling() {
+    const siblings = this.parentNode ? this.parentNode.childNodes : [];
+    for (let i = siblings.indexOf(this) - 1; i >= 0; i--) if (siblings[i].nodeType === 1) return siblings[i];
+    return null;
+  }
+  focus() { global.document.activeElement = this; }
+  // An SVG element's className is an SVGAnimatedString, with a getter only: assigning it throws in strict code
+  set className(v) {
+    if (this.namespaceURI !== HTML_NS) throw new TypeError('Cannot set property className of SVGElement, which has only a getter');
+    this.attrs.set('class', v);
+  }
+  get className() {
+    const v = this.attrs.get('class') || '';
+    return this.namespaceURI === HTML_NS ? v : { baseVal: v, animVal: v };
+  }
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(fn);
@@ -156,7 +191,7 @@ function matches(el, selector) {
     const re = /^([a-zA-Z][\w-]*)?((?:\[[\w-]+(?:="[^"]*")?\])*)$/;
     const m = part.trim().match(re);
     if (!m) throw new Error('fake-dom: unsupported selector ' + selector);
-    if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
+    if (m[1] && el.tagName.toUpperCase() !== m[1].toUpperCase()) return false;
     for (const a of m[2].matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) {
       if (!el.hasAttribute(a[1])) return false;
       if (a[2] !== undefined && el.getAttribute(a[1]) !== a[2]) return false;
@@ -186,14 +221,18 @@ function parseHtml(html, root) {
     } else if (html.startsWith('</', i)) {
       const end = html.indexOf('>', i);
       const name = html.slice(i + 2, end).trim().toUpperCase();
-      while (stack.length > 1 && stack.pop().tagName !== name) { /* close implicitly */ }
+      while (stack.length > 1 && stack.pop().tagName.toUpperCase() !== name) { /* close implicitly */ }
       i = end + 1;
     } else if (html[i] === '<' && /[a-zA-Z]/.test(html[i + 1] || '')) {
       const tagRe = /<([a-zA-Z][\w-]*)((?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>/y;
       tagRe.lastIndex = i;
       const m = tagRe.exec(html);
       if (!m) throw new Error('fake-dom: cannot parse tag at ' + html.slice(i, i + 40));
-      const el = new FakeElement(m[1]);
+      // Inside <svg> (but not inside its <foreignObject>), elements are SVG ones
+      const parent = top();
+      const inSvg = m[1].toLowerCase() === 'svg'
+        || (parent.namespaceURI === SVG_NS && parent.tagName !== 'foreignObject');
+      const el = new FakeElement(m[1], inSvg ? SVG_NS : HTML_NS);
       for (const a of m[2].matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
         el.setAttribute(a[1], decode(a[2] ?? a[3] ?? a[4] ?? ''));
       }
@@ -246,6 +285,7 @@ function install(html) {
     body,
     addEventListener: () => {},
     createElement: (t) => new FakeElement(t),
+    createElementNS: (ns, t) => new FakeElement(t, ns),
     createTextNode: (v) => new FakeText(String(v)),
     createComment: (v) => new FakeComment(String(v)),
     createDocumentFragment: () => new FakeFragment(),

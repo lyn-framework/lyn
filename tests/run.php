@@ -2,72 +2,56 @@
 
 declare(strict_types=1);
 
+/*
+ * Runs the tests: every tests/*Test.php, a class of the same name in Lyn\Tests with a run() method.
+ *
+ *   php tests/run.php                   # all of them
+ *   php tests/run.php Compiler Parity   # those whose names contain one of these words
+ */
+
 require_once dirname(__DIR__) . '/src/Autoloader.php';
 \Lyn\Autoloader::register();
 
 require_once __DIR__ . '/Assert.php';
-require_once __DIR__ . '/CompilerTest.php';
-require_once __DIR__ . '/RuntimeTest.php';
-require_once __DIR__ . '/BuildCliTest.php';
-require_once __DIR__ . '/JsRuntimeTest.php';
-require_once __DIR__ . '/ServerFunctionTest.php';
-require_once __DIR__ . '/ParityTest.php';
-require_once __DIR__ . '/DiagnosticsTest.php';
-require_once __DIR__ . '/JsIslandTest.php';
-require_once __DIR__ . '/ProjectTest.php';
-require_once __DIR__ . '/IntegrationTest.php';
-require_once __DIR__ . '/RoutingTest.php';
-require_once __DIR__ . '/EndpointTest.php';
-require_once __DIR__ . '/HmrTest.php';
-require_once __DIR__ . '/HmrPushTest.php';
-require_once __DIR__ . '/BrowserFunctionsTest.php';
 
 use Lyn\Tests\Assert;
-use Lyn\Tests\BuildCliTest;
-use Lyn\Tests\CompilerTest;
-use Lyn\Tests\DiagnosticsTest;
-use Lyn\Tests\IntegrationTest;
-use Lyn\Tests\RoutingTest;
-use Lyn\Tests\EndpointTest;
-use Lyn\Tests\HmrTest;
-use Lyn\Tests\HmrPushTest;
-use Lyn\Tests\BrowserFunctionsTest;
-use Lyn\Tests\JsIslandTest;
-use Lyn\Tests\JsRuntimeTest;
-use Lyn\Tests\ParityTest;
-use Lyn\Tests\ProjectTest;
-use Lyn\Tests\RuntimeTest;
-use Lyn\Tests\ServerFunctionTest;
 
-$suites = [
-    new CompilerTest(),
-    new RuntimeTest(),
-    new BuildCliTest(),
-    new JsRuntimeTest(),
-    new ServerFunctionTest(),
-    new ParityTest(),
-    new DiagnosticsTest(),
-    new JsIslandTest(),
-    new ProjectTest(),
-    new IntegrationTest(),
-    new RoutingTest(),
-    new EndpointTest(),
-    new HmrTest(),
-    new HmrPushTest(),
-    new BrowserFunctionsTest(),
-];
+// The suites that ran first before they were found by name: kept in that order, new ones after them
+$order = ['Compiler', 'Runtime', 'BuildCli', 'JsRuntime', 'ServerFunction', 'Parity', 'Diagnostics', 'JsIsland',
+    'Project', 'Integration', 'Routing', 'Endpoint', 'Hmr', 'HmrPush', 'BrowserFunctions'];
+$names = array_map(static fn(string $f): string => basename($f, 'Test.php'), glob(__DIR__ . '/*Test.php') ?: []);
+usort($names, static function (string $a, string $b) use ($order): int {
+    $ia = array_search($a, $order, true);
+    $ib = array_search($b, $order, true);
+    return [$ia === false ? PHP_INT_MAX : $ia, $a] <=> [$ib === false ? PHP_INT_MAX : $ib, $b];
+});
+$only = array_values(array_filter(array_slice($argv ?? [], 1), static fn(string $a): bool => !str_starts_with($a, '-')));
+if ($only !== []) {
+    $names = array_values(array_filter($names, static function (string $name) use ($only): bool {
+        foreach ($only as $word) {
+            if (stripos($name, $word) !== false) {
+                return true;
+            }
+        }
+        return false;
+    }));
+}
 
 $failed = 0;
-foreach ($suites as $suite) {
-    $name = $suite::class;
+foreach ($names as $name) {
+    require_once __DIR__ . "/{$name}Test.php";
+    $class = "Lyn\\Tests\\{$name}Test";
     try {
-        $suite->run();
-        echo "[PASS] {$name}\n";
+        (new $class())->run();
+        echo "[PASS] {$class}\n";
     } catch (Throwable $e) {
         $failed++;
-        echo "[FAIL] {$name}: {$e->getMessage()}\n";
+        echo "[FAIL] {$class}: {$e->getMessage()}\n";
     }
 }
 
 echo "\nAssertions: " . Assert::$assertions . "\n";
+if (defined('LYN_COVERAGE')) {
+    return $failed; // tests/coverage.php records what ran after this, which phpdbg skips after an exit()
+}
 exit($failed > 0 ? 1 : 0);

@@ -1,0 +1,693 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Tests;
+
+use Lyn\Lyn;
+use Lyn\Runtime\ComponentRegistry;
+
+/**
+ * The blocks runtime module (runtime/blocks.js): markup the browser re-renders. PHP renders a component, Node
+ * hydrates that HTML with the compiled JavaScript (tests/js/fake-dom.js stands in for the DOM), and each scenario
+ * changes the island's state and checks the page: keyed lists (row templates), lists of elements matched by key or
+ * by position, templates, events, focus, and server HTML that is out of step with the state it came with.
+ */
+final class BlocksTest
+{
+    private const SOURCE = <<<'PHP'
+<?php
+function blocksRows(): array
+{
+    $rows = [];
+    foreach ([1, 2, 3, 4, 5] as $id) {
+        $rows[] = ['id' => $id, 'n' => 'n' . $id, 'c' => '', 't' => null, 'm' => false, 'v' => null, 'ty' => 'text'];
+    }
+    $rows[1]['c'] = 'on';
+    $rows[1]['t'] = 'tip';
+    $rows[1]['m'] = true;
+    $rows[2]['v'] = 5;
+    $rows[2]['c'] = null;
+    $rows[3]['v'] = 1.5;
+    $rows[3]['c'] = ['a', 'b'];
+    $rows[4]['m'] = true;
+    $rows[4]['v'] = '';
+    return $rows;
+}
+
+function BlocksLists(): mixed
+{
+    $rows = state(blocksRows());
+    $hits = state([]);
+    $on = state(true);
+    return <div>
+        <ul class="text">{array_map(fn($r) => <li key={$r['id']} class={$r['c']} title={$r['t']}><b>{$r['n']}</b><button onClick={() => $hits[] = $r['n']}>x</button></li>, $rows)}</ul>
+        <ul class="mark">{array_map(fn($r) => <li key={$r['id']}><b>{$r['n']}</b>{$r['m'] ? <i>{$r['n']}</i> : $r['v']}</li>, $rows)}</ul>
+        <ul class="shift">{array_map(fn($r) => <li key={$r['id']} class={$r['c']} title={$r['t']}>{$r['m'] ? <u>m</u> : null}<b>{$r['n']}</b><i>{$r['v']}</i></li>, $rows)}</ul>
+        <ul class="bare">{array_map(fn($r) => <li key={$r['id']}><b>row</b><i>!</i></li>, $rows)}</ul>
+        <p class="fields">{array_map(fn($r) => <input key={$r['id']} type={$r['ty']} value={$r['n']} />, $rows)}</p>
+        <ul class="tpl">{array_map(function ($r) { $n = $r['n']; return <li key={$r['id']}><b>{$n}</b></li>; }, $rows)}</ul>
+        <ul class="plain">{array_map(fn($r) => <li><b>{$r['n']}</b><i>{$r['id']}</i></li>, $rows)}</ul>
+        <div class="mixed">{$on ? <ol><input class="head" />{array_map(fn($r) => <li key={$r['id']}><input value={$r['n']} /></li>, $rows)}</ol> : null}</div>
+        <p class="hits">{implode(',', $hits)}</p>
+    </div>;
+}
+
+function BlocksRowEvents(): mixed
+{
+    $a = state([['id' => 1, 'n' => 'a1'], ['id' => 2, 'n' => 'a2']]);
+    $b = state([['id' => 1, 'n' => 'b1']]);
+    $showA = state(true);
+    $log = state([]);
+    return <div>
+        <ul class="twins">{$showA ? array_map(fn($r) => <li key={$r['id']}><button onClick={() => $log[] = $r['n']} onDblClick={(e) => { e.stopPropagation(); $log[] = 'dbl ' . $r['n']; }}>{$r['n']}</button></li>, $a) : null}{array_map(fn($r) => <li key={$r['id']}><button onClick={() => $log[] = $r['n']} onDblClick={(e) => { e.stopPropagation(); $log[] = 'dbl ' . $r['n']; }}>{$r['n']}</button></li>, $b)}</ul>
+        <div class="outer">{array_map(fn($r) => <p key={$r['id']}><button onClick={() => $log[] = 'outer ' . $r['n']}>{$r['n']}</button></p>, $a)}<section><div>{array_map(fn($r) => <p key={$r['id']}><button onClick={() => $log[] = 'inner ' . $r['n']}>{$r['n']}</button></p>, $b)}</div><div>{array_map(fn($r) => <p key={$r['id']}><a onClick={() => $log[] = 'link ' . $r['n']}>{$r['n']}</a></p>, $b)}</div></section></div>
+        <p class="log">{implode('|', $log)}</p>
+    </div>;
+}
+
+function BlocksSwitch(): mixed
+{
+    $rows = state([['id' => 1, 'n' => 'a'], ['id' => 2, 'n' => 'b']]);
+    $mode = state('b');
+    return <div>
+        <ul>{$mode === 'b' ? array_map(fn($r) => <li key={$r['id']}><b>{$r['n']}</b></li>, $rows) : ($mode === 'i' ? array_map(fn($r) => <li key={$r['id']}><i>{$r['n']}</i></li>, $rows) : <li>none</li>)}</ul>
+        <ol>{$mode === 'none' ? <li>empty</li> : array_map(fn($r) => <li key={$r['id']}><b>{$r['n']}</b></li>, $rows)}</ol>
+    </div>;
+}
+
+function BlocksBig(): mixed
+{
+    $rows = state([]);
+    return <div>
+        <ul>{array_map(fn($r) => <li key={$r['id']}><b>{$r['n']}</b></li>, $rows)}</ul>
+    </div>;
+}
+
+function BlocksMarkup(): mixed
+{
+    $on = state(true);
+    $items = state([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    $map = state(['a' => 'x', 'b' => 'y']);
+    $color = state('red');
+    $v = state('a');
+    $checked = state(true);
+    $html = state(null);
+    $clicks = state(0);
+    $f = state(1.5);
+    $el = state(null);
+    $k = state('a');
+    $rows = state([['id' => 1, 'n' => 'a'], ['id' => 2, 'n' => 'b']]);
+    $pick = state('y');
+    $mk = state(true);
+    $mounted = state(0);
+    return <div>
+        <p class="pick">{$on ? <select value={$pick}><option value="x">X</option><option value="y">Y</option></select> : null}</p>
+        <div class="holes">{$on ? <section><b>{$mk ? <u>{$v}</u> : $v}</b><i>{$f}</i><a>{$k}</a><a>{$k}</a><a>{$k}</a></section> : null}</div>
+        <p class="frag">{$on ? <><b onMount={(el) => $mounted++}>x</b><i onClick={() => $mounted += 100}>y</i></> : null}</p>
+        <p class="mounted">{$mounted}</p>
+        <p class="style">{$on ? <span style={['color' => $color]}>s</span> : null}</p>
+        <p class="ev">{$on ? <a title="on" onClick={() => $clicks++}>on</a> : <a>off</a>}</p>
+        <p class="mnt">{$on ? <b onMount={(el) => $clicks += 10}>m</b> : <b>m</b>}</p>
+        <p class="field">{$on ? <input value={$v} /> : null}{$on ? <input type="checkbox" checked={$checked} /> : null}</p>
+        <div class="raw">{$on ? <><div html={$html}></div><div html={'<i>' . $k . '</i>'}></div></> : null}</div>
+        <ul class="many">{array_map(fn($x) => <li>{$x}</li>, $items)}</ul>
+        <div class="nest">{$on ? <ul>{array_map(fn($x) => <li>{$x}</li>, $items)}</ul> : null}</div>
+        <div class="deep">{$on ? <div title={$v} class={$on ? '' : 'off'}><p><b>{$f}</b></p><p><b>{$f}</b><b><i>{$f}</i></b></p></div> : null}</div>
+        <div class="inlist">{$on ? <ul><input />{array_map(fn($r) => <li key={$r['id']}><b>{$r['n']}</b><button onClick={() => $clicks += 100}>x</button></li>, $rows)}</ul> : null}</div>
+        <div class="flat">{$on ? <p><b>static</b><i>{$v}</i></p> : <p><b>static</b>{$f}</p>}</div>
+        <ul class="assoc">{array_map(fn($x) => <li>{$x}</li>, $map)}</ul>
+        <div class="node">{$el ? $el : <b>none</b>}</div>
+        <button class="make" onClick={() => $el = document.createElement('hr')}>make</button>
+        <div class="match">{match($k) { 'a' => <b>a</b>, 'b' => <i>b</i> }}</div>
+        <p class="clicks">{$clicks}</p>
+    </div>;
+}
+
+function BlocksStale(): mixed
+{
+    $on = state(true);
+    $word = state('new');
+    $rows = state([['id' => 1, 'n' => 'a'], ['id' => 2, 'n' => 'b']]);
+    $items = state(['p', 'q']);
+    return <div>
+        <p class="kind">{$on ? <b>yes</b> : 'no'}</p>
+        <p class="word">{$on ? <>{$word}<b>x</b></> : null}</p>
+        <ul class="extra">{array_map(fn($x) => <li><input value={$x} /></li>, $items)}</ul>
+        <ol class="short">{array_map(fn($x) => <li><input value={$x} /></li>, $items)}</ol>
+        <div class="card">{$on ? <div><b>{$word}</b><button class="go">go</button></div> : null}</div>
+        <ul class="rows">{array_map(fn($r) => <li key={$r['id']}><button>{$r['n']}</button></li>, $rows)}</ul>
+        <div class="gone">{$on ? <b>here</b> : null}</div>
+        <p class="was">{$on ? 'text' : <span><button>b</button></span>}{$on ? 'text' : <button>b</button>}</p>
+    </div>;
+}
+
+function BlocksSvg(): mixed
+{
+    $points = state([['id' => 1, 'x' => 10, 'c' => 'hot'], ['id' => 2, 'x' => 20, 'c' => '']]);
+    $on = state(false);
+    return <div>
+        <svg class="chart" viewBox="0 0 100 100">{array_map(fn($p) => <circle key={$p['id']} cx={$p['x']} cy="5" r="2" class={$p['c']} />, $points)}</svg>
+        <svg class="plain">{array_map(fn($p) => <rect x={$p['x']} class={$p['c']}><title>{$p['x']}</title></rect>, $points)}</svg>
+        <div class="icon">{$on ? <svg viewBox="0 0 10 10"><path d="M0 0L10 10" class="line" /><foreignObject><p class="html">x</p></foreignObject></svg> : null}</div>
+        <svg class="labels">{$on ? <g class="g"><text>{count($points)}</text></g> : null}</svg>
+        <div class="form">{$on ? <svg><foreignObject><input class="field" value={count($points)} /></foreignObject></svg> : null}</div>
+    </div>;
+}
+PHP;
+
+    public function run(): void
+    {
+        $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+        if ($nodeBin === '') {
+            echo "  (BlocksTest skipped: node not found)\n";
+            return;
+        }
+
+        ComponentRegistry::reset();
+        $compiled = Lyn::compileSource(self::SOURCE);
+        $dir = sys_get_temp_dir() . '/lyn_blocks_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents("{$dir}/components.php", $compiled->phpCode);
+        file_put_contents("{$dir}/components.js", \Lyn\Runtime\BrowserRuntime::withComponents(\Lyn\Compiler\JsMinifier::minify($compiled->jsCode)));
+        require "{$dir}/components.php";
+
+        try {
+            foreach ($this->scenarios() as $name => $s) {
+                $html = (string) ComponentRegistry::render($s['component'], $s['props'] ?? []);
+                if (isset($s['html'])) {
+                    $html = ($s['html'])($html);
+                }
+                $this->runScenario($nodeBin, $dir, $name, $html, $s['before'] ?? '', $s['js']);
+            }
+        } finally {
+            array_map('unlink', glob("{$dir}/*") ?: []);
+            @rmdir($dir);
+        }
+    }
+
+    /**
+     * Each scenario: the component, the server HTML (optionally edited), JavaScript run before the page hydrates,
+     * and the scenario (an async body with $, $$, S (the island's state), errors, settle and assert).
+     *
+     * @return array<string, array{component: string, props?: array<string, mixed>, html?: callable(string): string, before?: string, js: string}>
+     */
+    private function scenarios(): array
+    {
+        return [
+            'keyed lists' => ['component' => 'BlocksLists', 'js' => self::LISTS],
+            'row events' => ['component' => 'BlocksRowEvents', 'js' => self::ROW_EVENTS],
+            'switching templates' => ['component' => 'BlocksSwitch', 'js' => self::SWITCH],
+            'long lists' => ['component' => 'BlocksBig', 'js' => self::BIG],
+            'elements' => ['component' => 'BlocksMarkup', 'js' => self::MARKUP],
+            'svg' => ['component' => 'BlocksSvg', 'js' => self::SVG],
+            'stale server html' => [
+                'component' => 'BlocksStale',
+                // The page was rendered for other values than the state it carries (a page cached before a change)
+                'html' => static function (string $html): string {
+                    $html = str_replace('"word":"new"', '"word":"newer"', $html);
+                    $html = str_replace('<!--pe:b:0--><b>yes</b>', '<!--pe:b:0-->no', $html);
+                    $html = str_replace('<b>x</b>', '<b class="old">x</b>', $html);
+                    $html = preg_replace('~(<ol class="short"><!--pe:b:\d+--><li><input value="p"></li>)<li><input value="q"></li>~', '$1', $html);
+                    $html = str_replace('<li><input value="q"></li>', '<li><input value="q"></li><li><input value="r"></li>', $html);
+                    $html = str_replace('<li><button>b</button></li>', '<li><button>b</button></li><li><button>c</button></li>', $html);
+                    // A block whose markers the page lost
+                    return preg_replace('~<div class="gone"><!--pe:b:\d+--><b>here</b><!--/pe:b:\d+-->~', '<div class="gone"><b>here</b>', $html);
+                },
+                // Nothing has the focus: browsers then report the body
+                'before' => <<<'JS'
+                    document.activeElement = document.body;
+                    JS,
+                'js' => self::STALE,
+            ],
+            'focus kept' => [
+                'component' => 'BlocksStale',
+                'before' => <<<'JS'
+                    $('div[class="card"]').querySelector('button').focus();
+                    JS,
+                'js' => <<<'JS'
+                    assert.strictEqual(document.activeElement, $('div[class="card"]').querySelector('button'), 'the copy of the focused button takes the focus');
+                    assert.strictEqual(document.activeElement.textContent, 'go');
+                    JS,
+            ],
+            'focus kept in a row' => [
+                'component' => 'BlocksStale',
+                'before' => <<<'JS'
+                    $('ul[class="rows"]').querySelectorAll('button')[1].focus();
+                    JS,
+                'js' => <<<'JS'
+                    assert.strictEqual(document.activeElement, $('ul[class="rows"]').querySelectorAll('button')[1], "the focused row's copy takes the focus");
+                    JS,
+            ],
+            'focus in a row that is gone' => [
+                'component' => 'BlocksStale',
+                'html' => static fn (string $html): string => str_replace('<li><button>b</button></li>', '<li><button>b</button></li><li><button>c</button></li>', $html),
+                'before' => <<<'JS'
+                    $('ul[class="rows"]').querySelectorAll('button')[2].focus();
+                    JS,
+                'js' => <<<'JS'
+                    assert.strictEqual($('ul[class="rows"]').querySelectorAll('button').length, 2);
+                    assert.ok(!document.body.contains(document.activeElement), 'no other row takes the focus');
+                    JS,
+            ],
+            // The server wrote an element (focused before the script ran) where the state has text
+            'focus inside an element that turns into text' => [
+                'component' => 'BlocksStale',
+                'html' => static fn (string $html): string => preg_replace('~(<p class="was"><!--pe:b:\d+-->)text~', '$1<span><button>b</button></span>', $html),
+                'before' => <<<'JS'
+                    $('p[class="was"]').querySelector('button').focus();
+                    JS,
+                'js' => <<<'JS'
+                    assert.strictEqual($('p[class="was"]').textContent, 'texttext');
+                    assert.strictEqual(errors.length, 0);
+                    JS,
+            ],
+            'focus on an element that turns into text' => [
+                'component' => 'BlocksStale',
+                'html' => static fn (string $html): string => preg_replace('~(<p class="was">.*?)text(<!--/pe:b:\d+--></p>)~', '$1<button>b</button>$2', $html),
+                'before' => <<<'JS'
+                    $('p[class="was"]').querySelector('button').focus();
+                    JS,
+                'js' => <<<'JS'
+                    assert.strictEqual($('p[class="was"]').textContent, 'texttext');
+                    assert.strictEqual(errors.length, 0);
+                    JS,
+            ],
+            'focus in a part that is gone' => [
+                'component' => 'BlocksStale',
+                'html' => static fn (string $html): string => str_replace('<button class="go">go</button>', '<span><button class="go">go</button></span>', $html),
+                'before' => <<<'JS'
+                    $('button[class="go"]').focus();
+                    JS,
+                'js' => <<<'JS'
+                    assert.ok(!document.body.contains(document.activeElement), 'the copy has no element where the focused one was');
+                    assert.strictEqual($('div[class="card"]').querySelector('span'), null);
+                    JS,
+            ],
+        ];
+    }
+
+    // Elements made for a place inside an <svg> are SVG elements (or browsers don't draw them), but HTML again
+    // inside a <foreignObject>; an SVG element's class is an attribute (its className can't be assigned)
+    private const SVG = <<<'JS'
+        const SVG = 'http://www.w3.org/2000/svg';
+        const HTML = 'http://www.w3.org/1999/xhtml';
+        const ns = (el) => el.namespaceURI;
+        const chart = () => $('svg[class="chart"]').children;
+        assert.deepStrictEqual(chart().map(ns), [SVG, SVG], 'the server rendered SVG');
+
+        S.points = [{ id: 1, x: 10, c: 'hot' }, { id: 2, x: 25, c: 'cold' }, { id: 3, x: 30, c: '' }];
+        S.on = true;
+        await settle();
+        assert.deepStrictEqual(chart().map(ns), [SVG, SVG, SVG], 'keyed rows in an <svg>');
+        assert.deepStrictEqual(chart().map((c) => [c.getAttribute('cx'), c.getAttribute('class')]), [['10', 'hot'], ['25', 'cold'], ['30', null]]);
+        const rects = $('svg[class="plain"]').children;
+        assert.deepStrictEqual(rects.map(ns), [SVG, SVG, SVG], 'unkeyed elements in an <svg>');
+        assert.deepStrictEqual(rects.map((r) => ns(r.querySelector('title'))), [SVG, SVG, SVG]);
+        assert.deepStrictEqual(rects.map((r) => r.getAttribute('class')), ['hot', 'cold', null]);
+        const icon = $('div[class="icon"]').querySelector('svg');
+        assert.strictEqual(ns(icon), SVG, 'an <svg> built in the browser');
+        assert.strictEqual(ns(icon.querySelector('path')), SVG);
+        assert.strictEqual(icon.querySelector('path').getAttribute('class'), 'line');
+        assert.strictEqual(ns(icon.querySelector('foreignObject')), SVG);
+        assert.strictEqual(ns(icon.querySelector('p')), HTML, 'HTML inside a <foreignObject>');
+        const g = $('svg[class="labels"]').querySelector('g');
+        assert.deepStrictEqual([ns(g), ns(g.querySelector('text')), g.textContent], [SVG, SVG, '3'], 'a block inside an <svg>');
+
+        // Markup that can't be a template (a value) is built element by element, the same way
+        const form = $('div[class="form"]').querySelector('svg');
+        assert.deepStrictEqual([ns(form), ns(form.querySelector('foreignObject')), ns(form.querySelector('input'))], [SVG, SVG, HTML]);
+        assert.strictEqual(form.querySelector('input').value, '3');
+
+        // Patched in place: classes change, rows move, the HTML list next to them is unaffected
+        S.points = [{ id: 3, x: 31, c: 'warm' }, { id: 1, x: 11, c: '' }];
+        await settle();
+        assert.deepStrictEqual(chart().map((c) => [ns(c), c.getAttribute('cx'), c.getAttribute('class')]), [[SVG, '31', 'warm'], [SVG, '11', null]]);
+        assert.deepStrictEqual($('svg[class="plain"]').children.map((r) => [ns(r), r.getAttribute('class')]), [[SVG, 'warm'], [SVG, null]]);
+        S.on = false;
+        await settle();
+        assert.strictEqual($('div[class="icon"]').querySelector('svg'), null);
+        assert.strictEqual(errors.length, 0, JSON.stringify(errors));
+        JS;
+
+    private const LISTS = <<<'JS'
+        const R = (id, o = {}) => Object.assign({ id, n: 'n' + id, c: '', t: null, m: false, v: null, ty: 'text' }, o);
+        const strv = (v) => (v === null || v === false || v === true ? '' : String(v));
+        const cls = (c) => {
+          const s = Array.isArray(c) ? c.filter((x) => x).join(' ') : (c === null || c === false ? '' : String(c));
+          return s === '' ? null : s;
+        };
+        let prev = null;
+        const lists = ['ul[class="text"]', 'ul[class="mark"]', 'ul[class="shift"]', 'ul[class="bare"]', 'p[class="fields"]', 'ul[class="tpl"]', 'div[class="mixed"]'];
+        const rowsOf = (sel) => sel === 'div[class="mixed"]' ? $(sel).querySelector('ol').children.slice(1) : $(sel).children;
+        // kept: false when rows are matched by position, or the keys of rows that get a new element
+        const check = (rows, why, kept = new Set()) => {
+          const list = Array.isArray(rows) ? rows : Object.values(rows || {});
+          const texts = (sel, f) => assert.deepStrictEqual(rowsOf(sel).map(f), list.map((r) => r.n), sel + ': ' + why);
+          texts('ul[class="text"]', (li) => li.querySelector('b').textContent);
+          for (const sel of ['ul[class="text"]', 'ul[class="shift"]']) {
+            assert.deepStrictEqual($(sel).children.map((li) => [li.getAttribute('class'), li.getAttribute('title')]),
+              list.map((r) => [cls(r.c), r.t === null ? null : String(r.t)]), sel + ' attributes: ' + why);
+          }
+          assert.deepStrictEqual($('ul[class="mark"]').children.map((li) => li.textContent), list.map((r) => r.n + (r.m ? r.n : strv(r.v))), 'holes: ' + why);
+          assert.deepStrictEqual($('ul[class="mark"]').children.map((li) => li.querySelectorAll('i').length), list.map((r) => (r.m ? 1 : 0)), 'markup in holes: ' + why);
+          assert.deepStrictEqual($('ul[class="shift"]').children.map((li) => li.textContent), list.map((r) => (r.m ? 'm' : '') + r.n + strv(r.v)), 'shifted parts: ' + why);
+          assert.strictEqual($('ul[class="bare"]').children.length, list.length, 'rows without values: ' + why);
+          assert.ok($('ul[class="bare"]').children.every((li) => li.textContent === 'row!'));
+          texts('p[class="fields"]', (input) => input.value);
+          assert.deepStrictEqual($('p[class="fields"]').children.map((input) => input.getAttribute('type')), list.map((r) => r.ty), 'field types: ' + why);
+          texts('ul[class="tpl"]', (li) => li.textContent);
+          texts('div[class="mixed"]', (li) => li.querySelector('input').value);
+          assert.deepStrictEqual($('ul[class="plain"]').children.map((li) => li.textContent), list.map((r) => r.n + strv(r.id)), 'rows without keys: ' + why);
+          // Rows with a key that stays keep their element
+          const now = {};
+          for (const sel of lists) {
+            now[sel] = new Map(rowsOf(sel).map((el, i) => [list[i].id, el]));
+            if (kept && prev) {
+              for (const [id, el] of now[sel]) {
+                if (prev[sel].has(id) && !kept.has(id)) assert.ok(el === prev[sel].get(id), sel + ': row ' + id + ' keeps its element: ' + why);
+              }
+            }
+          }
+          prev = now;
+        };
+        const set = async (rows, why, kept) => {
+          S.rows = rows;
+          await settle();
+          check(rows, why, kept);
+        };
+
+        let rows = [R(1), R(2, { c: 'on', t: 'tip', m: true }), R(3, { v: 5, c: null }), R(4, { v: 1.5, c: ['a', 'b'] }), R(5, { m: true, v: '' })];
+        check(rows, 'the first render');
+        assert.strictEqual(errors.length, 0);
+
+        // Values change in place
+        rows = [R(1, { c: 'x', t: 't1' }), R(2, { m: false, v: 's' }), R(3, { m: true, c: ['p', null, 'q'] }), R(4, { v: null, c: ['a', 'b'] }), R(5, { m: false, v: 9 })];
+        await set(rows, 'values change');
+        rows = [R(1, { c: '', m: true }), R(2, { v: 7, t: 3 }), R(3, { m: true, n: 'third' }), R(4, { v: true, c: 'z' }), R(5, { v: 9, n: 'fifth' })];
+        await set(rows, 'and again');
+        rows = [R(1, { m: false, v: null }), R(2, { v: 2.5 }), R(3, { m: false, v: 1e20 }), R(4, { v: false, c: 'z' }), R(5, { m: true })];
+        await set(rows, 'markup to empty, floats');
+
+        // Rows come and go
+        const ids = (...list) => list.map((id) => Object.values(rows).find((r) => r.id === id) || R(id));
+        rows = ids(1, 2, 3, 4, 5, 6, 7); await set(rows, 'two appended');
+        rows = ids(1, 2, 3, 4, 5, 6, 7, 8); await set(rows, 'one appended');
+        rows = ids(1, 2, 3, 4, 5); await set(rows, 'the last three removed');
+        rows = ids(2, 3, 4, 5); await set(rows, 'the first removed');
+        rows = ids(2, 10, 3, 4, 5); await set(rows, 'one inserted');
+        rows = ids(2, 10, 11, 12, 3, 4, 5); await set(rows, 'three inserted');
+        rows = ids(1, 13, 2, 10, 11, 12, 3, 4, 5); await set(rows, 'two prepended');
+        rows = ids(1, 13, 2, 10, 11, 12, 3, 4, 5).reverse(); await set(rows, 'reversed');
+        rows = ids(5, 11, 12, 10, 14, 15, 1, 2, 3, 13, 4); await set(rows, 'moved, removed and added between kept rows');
+        rows = ids(5, 4, 12, 10, 14, 15, 1, 2, 3, 13, 11); await set(rows, 'the second and the last swapped');
+        rows = ids(4, 5, 12, 10, 3, 15, 1, 14, 2, 13); await set(rows, 'mixed moves');
+        rows = ids(5, 12, 4, 10, 3, 15, 1, 14, 2, 13).map((r) => (r.id === 10 ? R(10, { ty: 'checkbox' }) : r)); await set(rows, 'a field turns into another kind', new Set([10]));
+        rows = ids(5, 12, 4, 10, 3, 15, 1, 14, 2, 13); await set(rows, 'and back', new Set([10]));
+        rows = ids(20, 21, 22, 23, 24); await set(rows, 'all new');
+
+        // Keys that repeat: matched by position
+        rows = [R(20), R(30), R(30, { n: 'again' }), R(24)];
+        await set(rows, 'a repeated key', false);
+        $('ul[class="text"]').querySelectorAll('button')[2].click();
+        await settle();
+        assert.strictEqual($('p[class="hits"]').textContent, 'again', 'rows matched by position still call their handlers');
+        rows = [R(30), R(21)]; await set(rows, 'unique keys again', false);
+        rows = [R(30), R(21), R(22)]; await set(rows, 'appended after');
+        rows = [R(null, { n: 'nokey' }), R(21)]; await set(rows, 'a row without a key', false);
+        rows = [R(21), R(30)]; await set(rows, 'keys again', false);
+        rows = { a: R(21), b: R(31) }; await set(rows, 'a PHP array with keys');
+        rows = ids(1, 2, 3, 4, 5, 6, 7, 8, 9, 10); await set(rows, 'ten rows', false);
+        rows = []; await set(rows, 'none');
+        rows = [R(1)]; await set(rows, 'one');
+        $('ul[class="text"]').querySelector('button').click();
+        await settle();
+        assert.strictEqual($('p[class="hits"]').textContent, 'again,n1', 'a delegated row handler gets its row');
+        S.on = false;
+        await settle();
+        assert.strictEqual($('div[class="mixed"]').querySelector('ol'), null);
+        S.on = true;
+        await settle();
+        check(rows, 'shown again', false);
+        assert.strictEqual(errors.length, 0, errors.map((e) => e.error && e.error.stack).join('\n'));
+        JS;
+
+    private const ROW_EVENTS = <<<'JS'
+        const log = () => $('p[class="log"]').textContent;
+        const twins = () => $('ul[class="twins"]').querySelectorAll('button');
+        assert.deepStrictEqual(twins().map((b) => b.textContent), ['a1', 'a2', 'b1']);
+        twins()[1].click();
+        twins()[2].click();
+        await settle();
+        assert.strictEqual(log(), 'a2|b1', 'two lists of the same rows in one parent each run their own handlers');
+        twins()[0].dispatchEvent({ type: 'dblclick' });
+        await settle();
+        assert.strictEqual(log(), 'a2|b1|dbl a1', 'an element with two handlers');
+        S.showA = false;
+        await settle();
+        assert.deepStrictEqual(twins().map((b) => b.textContent), ['b1']);
+        twins()[0].click();
+        await settle();
+        assert.strictEqual(log(), 'a2|b1|dbl a1|b1', 'the list left in the parent still gets its clicks');
+        S.log = [];
+        $('section').querySelector('button').click();
+        $('section').querySelector('a').click();
+        await settle();
+        assert.strictEqual(log(), 'inner b1|link b1', 'a click in a list inside another list\'s parent runs only its own handler');
+        $('div[class="outer"]').querySelectorAll('button')[1].click();
+        await settle();
+        assert.strictEqual(log(), 'inner b1|link b1|outer a2');
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    private const SWITCH = <<<'JS'
+        const ul = () => $('ul').children.map((li) => li.childNodes[0].tagName + ':' + li.textContent);
+        assert.deepStrictEqual(ul(), ['B:a', 'B:b']);
+        S.mode = 'i';
+        await settle();
+        assert.deepStrictEqual(ul(), ['I:a', 'I:b'], 'another row template replaces the rows');
+        S.mode = 'none';
+        await settle();
+        assert.deepStrictEqual($('ul').children.map((li) => li.textContent), ['none'], 'a list turns into other markup');
+        assert.deepStrictEqual($('ol').children.map((li) => li.textContent), ['empty']);
+        S.mode = 'b';
+        await settle();
+        assert.deepStrictEqual(ul(), ['B:a', 'B:b'], 'and back into a list');
+        assert.deepStrictEqual($('ol').children.map((li) => li.textContent), ['a', 'b']);
+        S.rows = [];
+        await settle();
+        assert.strictEqual($('ul').children.length, 0);
+        S.rows = null;
+        await settle();
+        assert.strictEqual($('ul').children.length, 0, 'nothing to list');
+        S.rows = 'text';
+        await settle();
+        assert.strictEqual($('ul').children.length, 0);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    private const BIG = <<<'JS'
+        const many = (from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, n: 'r' + (from + i) }));
+        const ul = $('ul');
+        const div = ul.parentNode;
+        S.rows = many(1, 600);
+        await settle();
+        assert.strictEqual(ul.children.length, 600);
+        assert.strictEqual(ul.parentNode, div, 'a long list is built off the page, then put back in its place');
+        assert.strictEqual(div.childNodes.indexOf(ul), 0);
+        assert.strictEqual(ul.children[599].textContent, 'r600');
+        S.rows = many(1000, 600);
+        await settle();
+        assert.strictEqual(ul.children.length, 600);
+        assert.strictEqual(ul.children[0].textContent, 'r1000', 'all rows replaced');
+        assert.strictEqual(ul.parentNode, div);
+        S.rows = [];
+        await settle();
+        assert.strictEqual(ul.children.length, 0);
+        assert.strictEqual(ul.childNodes.length, 2, 'the markers stay');
+        S.rows = many(1, 600);
+        await settle();
+        S.rows = many(1, 1);
+        await settle();
+        assert.strictEqual(ul.children.length, 1);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    private const MARKUP = <<<'JS'
+        const text = (sel) => $(sel).textContent;
+        assert.strictEqual(text('p[class="frag"]'), 'xy');
+        assert.strictEqual(text('div[class="deep"]'), '1.51.51.5', 'a float in a template');
+        assert.strictEqual(text('div[class="inlist"]'), 'axbx', 'a keyed list inside other markup');
+
+        // Holes in a template: text and markup in turn
+        const holes = () => $('div[class="holes"]').querySelector('b');
+        assert.strictEqual(holes().querySelector('u').textContent, 'a');
+        assert.strictEqual($('div[class="holes"]').textContent, 'a1.5aaa');
+        S.v = 'v2';
+        await settle();
+        assert.strictEqual(holes().querySelector('u').textContent, 'v2', 'markup in a hole patched');
+        S.mk = false;
+        await settle();
+        assert.strictEqual(holes().querySelector('u'), null, 'markup to text');
+        assert.strictEqual(holes().textContent, 'v2');
+        S.mk = true;
+        await settle();
+        assert.strictEqual(holes().querySelector('u').textContent, 'v2', 'text to markup');
+        S.mk = false;
+        S.v = '';
+        await settle();
+        assert.strictEqual(holes().textContent, '');
+
+        // A select's value is set once its options are there
+        assert.strictEqual($('select').value, 'y');
+        S.pick = 'x';
+        await settle();
+        assert.strictEqual($('select').value, 'x');
+
+        // Fields the server wrote keep their attributes in step
+        S.v = 'b';
+        S.checked = false;
+        await settle();
+        const [box, tick] = $('p[class="field"]').querySelectorAll('input');
+        assert.strictEqual(box.value, 'b');
+        assert.strictEqual(box.getAttribute('value'), 'b');
+        assert.strictEqual(tick.checked, false);
+        assert.strictEqual(tick.getAttribute('checked'), null);
+        S.v = null;
+        await settle();
+        assert.strictEqual(box.getAttribute('value'), '');
+        assert.strictEqual(text('ul[class="assoc"]'), 'xy', 'a list over a PHP array with keys');
+
+        // A handler that a re-render takes away
+        $('p[class="ev"]').querySelector('a').click();
+        $('div[class="inlist"]').querySelectorAll('button')[1].click();
+        await settle();
+        assert.strictEqual(text('p[class="clicks"]'), '111', 'onMount ran, then the clicks');
+        S.rows = [{ id: 2, n: 'b' }, { id: 3, n: 'c' }];
+        await settle();
+        assert.strictEqual(text('div[class="inlist"]'), 'bxcx');
+        S.on = false;
+        S.v = null;
+        await settle();
+        const off = $('p[class="ev"]').querySelector('a');
+        assert.strictEqual(off.textContent, 'off');
+        off.click();
+        await settle();
+        assert.strictEqual(text('p[class="clicks"]'), '111', 'the element kept, its handler gone');
+        assert.strictEqual(text('p[class="frag"]'), '');
+        assert.strictEqual($('p[class="field"]').querySelector('input'), null);
+        assert.strictEqual(text('div[class="flat"]'), 'static1.5');
+        assert.strictEqual($('p[class="ev"]').querySelector('a').getAttribute('title'), null, 'an attribute left out is removed');
+        S.on = true;
+        S.mk = true;
+        S.color = 'blue';
+        S.html = '<i>h</i>';
+        S.v = 'b';
+        S.checked = false;
+        await settle();
+        assert.strictEqual($('p[class="style"]').querySelector('span').getAttribute('style'), 'color:blue');
+        assert.strictEqual($('p[class="ev"]').querySelector('a').getAttribute('title'), 'on');
+        assert.strictEqual($('select').value, 'x', 'a new select gets its value');
+        assert.strictEqual(holes().querySelector('u').textContent, 'b', 'a new template with markup in a hole');
+        assert.strictEqual(text('div[class="raw"]'), 'ha');
+        assert.strictEqual(text('p[class="mounted"]'), '2', 'onMount runs for an element the server wrote and for a new one');
+        $('p[class="frag"]').querySelector('i').click();
+        await settle();
+        assert.strictEqual(text('p[class="mounted"]'), '102', 'a new element gets its handler');
+        assert.strictEqual(text('div[class="flat"]'), 'staticb');
+        assert.strictEqual($('p[class="field"]').querySelectorAll('input')[1].checked, false);
+        assert.strictEqual(text('p[class="clicks"]'), '111', 'onMount ran once: the element stayed');
+        S.color = 'green';
+        await settle();
+        assert.strictEqual($('p[class="style"]').querySelector('span').getAttribute('style'), 'color:green', 'a style map is applied each render');
+        S.on = false;
+        await settle();
+        S.on = true;
+        S.v = 'c';
+        await settle();
+        S.v = null;
+        await settle();
+        assert.strictEqual($('p[class="field"]').querySelector('input').value, '');
+
+        // Long lists emptied: at once
+        S.items = [];
+        await settle();
+        assert.strictEqual($('ul[class="many"]').children.length, 0);
+        assert.strictEqual($('div[class="nest"]').querySelector('ul').children.length, 0);
+        S.items = [1, 2];
+        S.map = { c: 'z' };
+        await settle();
+        assert.strictEqual(text('ul[class="many"]'), '12');
+        assert.strictEqual(text('ul[class="assoc"]'), 'z');
+
+        // An element a handler made, kept in state
+        $('button[class="make"]').click();
+        await settle();
+        const hr = $('div[class="node"]').querySelector('hr');
+        assert.ok(hr, 'an element in state is put in the page');
+        S.f = 2;
+        await settle();
+        assert.strictEqual($('div[class="node"]').querySelector('hr'), hr, 'and kept on re-renders');
+        $('button[class="make"]').click();
+        await settle();
+        assert.notStrictEqual($('div[class="node"]').querySelector('hr'), hr, 'another element takes its place');
+        assert.strictEqual($('div[class="node"]').querySelectorAll('hr').length, 1);
+
+        // A block that throws keeps what it showed
+        S.k = 'z';
+        await settle();
+        assert.strictEqual(errors.length, 1, 'the error is reported');
+        assert.strictEqual(errors[0].component, 'BlocksMarkup');
+        assert.strictEqual(text('div[class="match"]'), 'a');
+        S.k = 'b';
+        await settle();
+        assert.strictEqual(text('div[class="match"]'), 'b');
+        JS;
+
+    private const STALE = <<<'JS'
+        assert.strictEqual($('p[class="kind"]').querySelector('b').textContent, 'yes', 'text the server wrote where an element goes is replaced');
+        assert.strictEqual($('p[class="word"]').textContent, 'newerx', 'text the server wrote is brought up to date');
+        assert.strictEqual($('p[class="word"]').querySelector('b').getAttribute('class'), null, 'and attributes it no longer has are removed');
+        assert.deepStrictEqual($('ol[class="short"]').querySelectorAll('input').map((i) => i.value), ['p', 'q'], 'rows the server left out are added');
+        assert.deepStrictEqual($('ul[class="extra"]').querySelectorAll('input').map((i) => i.value), ['p', 'q'], 'rows the server wrote that the state has not are removed');
+        assert.deepStrictEqual($('ul[class="rows"]').querySelectorAll('button').map((b) => b.textContent), ['a', 'b']);
+        assert.strictEqual($('div[class="gone"]').textContent, 'here', 'a block without its markers is left alone');
+        S.on = false;
+        await settle();
+        assert.strictEqual($('div[class="gone"]').textContent, 'here');
+        assert.strictEqual($('p[class="kind"]').textContent, 'no');
+        // Its markers taken out of the page by other code
+        const end = $('div[class="card"]').childNodes.find((n) => n.nodeType === 8 && n.nodeValue.startsWith('/pe:b:'));
+        end.parentNode.removeChild(end);
+        S.on = true;
+        await settle();
+        assert.strictEqual($('div[class="card"]').querySelector('button'), null);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $before, string $scenario): void
+    {
+        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
+        $componentsJs = json_encode("{$dir}/components.js");
+        $htmlJson = json_encode($html);
+        $script = <<<JS
+            const assert = require('assert');
+            const { install, settle } = require({$fakeDom});
+            const { \$, \$\$, errors } = install({$htmlJson});
+            console.error = () => {};
+            {$before}
+            require({$runtime});
+            require({$componentsJs});
+            const S = \$('[data-pe-id]').__peState;
+            (async () => {
+            {$scenario}
+            })().then(() => console.log('ok'), (e) => { console.log(e && e.stack || String(e)); process.exit(1); });
+            JS;
+        $file = "{$dir}/scenario_" . preg_replace('/\W+/', '_', $name) . '.js';
+        file_put_contents($file, $script);
+        $out = [];
+        exec(escapeshellarg($nodeBin) . ' ' . escapeshellarg($file) . ' 2>&1', $out, $rc);
+        Assert::same(0, $rc, "blocks scenario '{$name}' failed:\n" . implode("\n", $out) . "\n\nServer HTML:\n{$html}");
+    }
+}

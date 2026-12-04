@@ -34,10 +34,7 @@ final class PhpEmitter
 
     private function emitComponentCall(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): string
     {
-        $name = $node->tag;
-        if ($state->env !== null) {
-            $name = $this->resolveComponent($node, $state->env)->fqn;
-        }
+        $name = $this->resolveComponent($node, $state->env)->fqn;
 
         $propsPairs = [];
         foreach ($node->attributes as $attr) {
@@ -82,9 +79,7 @@ final class PhpEmitter
                 $attr->offset,
             );
         }
-        if ($insideReactiveBlock) {
-            throw new CompileError("<{$node->tag}> is inside markup that re-renders in the browser, where it can't receive event handlers", $attr->offset);
-        }
+        // Never inside markup that re-renders in the browser: the browser compiler rejects components there first
         $client->beginCapture();
         $js = $client->handler($attr->expr, new Scope(), $attr->name);
         $captures = $client->endCapture();
@@ -179,13 +174,8 @@ final class PhpEmitter
         $forwarded = [];
         foreach ($node->attributes as $attr) {
             if ($attr->isEventHandler() && $attr->expr !== null && self::isBareVariable($attr->expr)) {
-                // A handler received as a prop: the component that wrote it attaches it in the browser
-                if ($insideReactiveBlock) {
-                    throw new CompileError(
-                        "{$attr->name}={" . trim($attr->expr->rawExpr) . "} passes on a handler received as a prop, which can't be done inside markup that re-renders in the browser",
-                        $attr->offset,
-                    );
-                }
+                // A handler received as a prop: the component that wrote it attaches it in the browser. Never
+                // inside markup that re-renders in the browser: the browser compiler rejects it there first.
                 $forwarded[] = '[' . trim($attr->expr->templateExpr) . ', ' . var_export($attr->eventName(), true) . ', ' . var_export($attr->name, true) . ']';
                 continue;
             }

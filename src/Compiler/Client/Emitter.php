@@ -129,20 +129,6 @@ final class Emitter
         }
     }
 
-    /** Compiles a JSX element for client-side rendering. */
-    public function element(JsxElementNode $node, Scope $scope): string
-    {
-        if ($this->frames === []) {
-            $this->pushFrame('render', false);
-            try {
-                return $this->jsxElement($node, $scope);
-            } finally {
-                array_pop($this->frames);
-            }
-        }
-        return $this->jsxElement($node, $scope);
-    }
-
     public function beginCapture(): void
     {
         $this->captureStack[] = [];
@@ -247,15 +233,6 @@ final class Emitter
         return array_merge([str_repeat('  ', $indent) . 'let ' . implode(', ', array_values($frame->lets)) . ';'], $lines);
     }
 
-    private function where(): string
-    {
-        return match ($this->mode()) {
-            'handler' => 'event handlers',
-            'helper' => 'functions compiled for the browser',
-            default => 'markup that updates in the browser',
-        };
-    }
-
     private function componentLabel(): string
     {
         return $this->component !== null ? "<{$this->component->name}>" : 'this function';
@@ -300,11 +277,8 @@ final class Emitter
      *
      * @return array<string, true>
      */
-    private static function varNames(mixed $node, bool $closures = false, bool $inClosure = false, array &$out = []): array
+    private static function varNames(array $node, bool $closures = false, bool $inClosure = false, array &$out = []): array
     {
-        if (!is_array($node)) {
-            return $out;
-        }
         $inClosure = $inClosure || ($node['k'] ?? null) === 'lambda';
         if (($node['k'] ?? null) === 'var' && is_string($node['name'] ?? null) && (!$closures || $inClosure)) {
             $out[$node['name']] = true;
@@ -350,9 +324,6 @@ final class Emitter
         $pad = str_repeat('  ', $indent);
         switch ($s['k']) {
             case 'expr':
-                if ($s['x']['k'] === 'throwexpr') {
-                    return [$pad . 'throw ' . $this->throwValue($s['x']['x'], $scope) . ';'];
-                }
                 return $this->exprStatement($s['x'], $scope, $indent);
             case 'block':
                 return array_merge([$pad . '{'], $this->statements($s['body'], $scope->child(), $indent + 1), [$pad . '}']);
@@ -383,8 +354,15 @@ final class Emitter
                 } else {
                     $head = "for (let {$val} of __pe.php.values({$subject})) {";
                 }
-                // The loop variable is a copy in PHP: changing it in place leaves the array alone
-                $copy = isset(self::mutatedVars($s['body'])[$s['val']]) ? [$pad . "  {$val} = __pe.php.copy({$val});"] : [];
+                // The loop variable is a copy in PHP: changing it in place leaves the array alone, and changing the
+                // array leaves it alone
+                $mutated = self::mutatedVars($s['body']);
+                $root = $s['subject'];
+                while (in_array($root['k'], ['idx', 'prop'], true) && is_array($root['obj'] ?? null)) {
+                    $root = $root['obj'];
+                }
+                $copied = isset($mutated[$s['val']]) || ($root['k'] === 'var' && isset($mutated[$root['name']]));
+                $copy = $copied ? [$pad . "  {$val} = __pe.php.copy({$val});"] : [];
                 return array_merge([$pad . $head], $copy, $this->statements($s['body'], $inner, $indent + 1), [$pad . '}']);
             case 'for':
                 $init = implode(', ', array_map(fn (array $e): string => $this->expr($e, $scope, stmt: true)[0], $s['init']));
@@ -454,26 +432,25 @@ final class Emitter
                 }
                 $lines[] = $pad . '}';
                 return $lines;
-            case 'unset':
-                $lines = [];
-                foreach ($s['xs'] as $target) {
-                    if ($target['k'] === 'idx' && $target['index'] !== null) {
-                        $obj = $this->target($target['obj'], $scope, 'unset an element of');
-                        [$key] = $this->expr($target['index'], $scope);
-                        $lines[] = $pad . "{$obj} = __pe.php.unset({$obj}, {$key});";
-                    } elseif ($target['k'] === 'prop') {
-                        $obj = $this->target($target['obj'], $scope, 'unset a property of');
-                        $lines[] = $pad . "delete {$obj}." . $target['name'] . ';';
-                    } elseif ($target['k'] === 'var') {
-                        $js = $this->target($target, $scope, 'unset');
-                        $lines[] = $pad . "{$js} = null;";
-                    } else {
-                        throw new CompileError('unset() needs a variable, array element or property', $target['p']);
-                    }
-                }
-                return $lines;
         }
-        throw new CompileError("Unsupported statement '{$s['k']}' in browser code", $s['p']);
+        // unset(...), the one kind of statement left
+        $lines = [];
+        foreach ($s['xs'] as $target) {
+            if ($target['k'] === 'idx' && $target['index'] !== null) {
+                $obj = $this->target($target['obj'], $scope, 'unset an element of');
+                [$key] = $this->expr($target['index'], $scope);
+                $lines[] = $pad . "{$obj} = __pe.php.unset({$obj}, {$key});";
+            } elseif ($target['k'] === 'prop') {
+                $obj = $this->target($target['obj'], $scope, 'unset a property of');
+                $lines[] = $pad . "delete {$obj}." . $target['name'] . ';';
+            } elseif ($target['k'] === 'var') {
+                $js = $this->target($target, $scope, 'unset');
+                $lines[] = $pad . "{$js} = null;";
+            } else {
+                throw new CompileError('unset() needs a variable, array element or property', $target['p']);
+            }
+        }
+        return $lines;
     }
 
     private function checkLoopVar(string $name, Scope $scope, int $pos): void
@@ -492,15 +469,26 @@ final class Emitter
         return $this->expr($x, $scope)[0];
     }
 
-    /** @param array<string, mixed> $n */
+    /**
+     * new SomeException($message, $code): an Error, with the code where getCode() reads it (status, which a failed
+     * server call sets too).
+     *
+     * @param array<string, mixed> $n
+     */
     private function newError(array $n, Scope $scope): string
     {
         $msg = '""';
-        if ($n['args'] !== []) {
-            [$js, $type] = $this->expr($n['args'][0]['x'], $scope);
-            $msg = $this->toStr($js, $type);
+        $code = null;
+        foreach ($n['args'] as $i => $arg) {
+            $param = $arg['name'] ?? ['message', 'code'][$i] ?? null;
+            if ($param === 'message') {
+                [$js, $type] = $this->expr($arg['x'], $scope);
+                $msg = $this->toStr($js, $type);
+            } elseif ($param === 'code') {
+                [$code] = $this->expr($arg['x'], $scope);
+            }
         }
-        return "new Error({$msg})";
+        return $code === null ? "new Error({$msg})" : "Object.assign(new Error({$msg}), { status: {$code} })";
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -650,10 +638,9 @@ final class Emitter
                 return [$this->jsxElement($map[$n['id']], $scope), 'any'];
             case 'throwexpr':
                 return ['__pe.php.raise(' . $this->throwValue($n['x'], $scope) . ')', 'any'];
-            case 'newerror':
-                return [$this->newError($n, $scope), 'any'];
         }
-        throw new CompileError("Unsupported expression '{$n['k']}' in browser code", $n['p']);
+        // new SomeException(...), the one kind of expression left
+        return [$this->newError($n, $scope), 'any'];
     }
 
     /** @param array<string, mixed> $n */
@@ -838,7 +825,7 @@ final class Emitter
                 return $hit['js'];
             }
             if (!$this->frame()->allowAssign) {
-                throw new CompileError("Assignments are not allowed in {$this->where()}", $n['p']);
+                throw new CompileError('Assignments are not allowed in markup that updates in the browser', $n['p']);
             }
             return $hit['js'];
         }
@@ -846,7 +833,7 @@ final class Emitter
         $c = $this->component;
         if ($c !== null && isset($c->states[$name])) {
             if ($this->mode() !== 'handler') {
-                throw new CompileError("State \${$name} can only change in event handlers, not in {$this->where()}", $n['p']);
+                throw new CompileError("State \${$name} can only change in event handlers, not in markup that updates in the browser", $n['p']);
             }
             return 's.' . $name;
         }
@@ -866,7 +853,7 @@ final class Emitter
         // A new local variable of the current function
         $frame = $this->frame();
         if (!$frame->allowAssign) {
-            throw new CompileError("Assignments are not allowed in {$this->where()}", $n['p']);
+            throw new CompileError('Assignments are not allowed in markup that updates in the browser', $n['p']);
         }
         $js = Scope::phpVar($name);
         $frame->lets[$name] = $js;
@@ -1035,10 +1022,9 @@ final class Emitter
                     return ["({$l} {$op} {$r})", 'bool'];
                 }
                 return ["(__pe.php.cmp({$l}, {$r}) {$op} 0)", 'bool'];
-            case '<=>':
-                return ["__pe.php.cmp({$l}, {$r})", 'num'];
         }
-        throw new CompileError("Operator '{$op}' is not supported in browser code", $n['p']);
+        // <=>, the one operator left (the parser refuses instanceof)
+        return ["__pe.php.cmp({$l}, {$r})", 'num'];
     }
 
     /**
@@ -1098,23 +1084,116 @@ final class Emitter
                 $this->readVar($use['name'], $use['p'], $scope);
             }
             $params = $this->params($n['params'], $inner);
-            $copies = $this->paramCopies($n['params'], $n['expr'] ?? $n['stmts'], '');
+            $body = $n['expr'] ?? $n['stmts'];
+            [$captured, $resets] = $n['style'] === 'php' ? $this->captures($n, $body, $scope, $inner, $frame) : [[], []];
+            $copies = array_merge($resets, $this->paramCopies($n['params'], $body, ''));
             if ($n['expr'] !== null) {
-                [$body] = $this->expr($n['expr'], $inner);
+                [$expr] = $this->expr($n['expr'], $inner);
                 if ($frame->lets !== [] || $copies !== []) {
                     $lets = $frame->lets !== [] ? 'let ' . implode(', ', array_values($frame->lets)) . '; ' : '';
-                    $js = "({$params}) => { {$lets}" . implode(' ', $copies) . ($copies !== [] ? ' ' : '') . "return {$body}; }";
+                    $js = "({$params}) => { {$lets}" . implode(' ', $copies) . ($copies !== [] ? ' ' : '') . "return {$expr}; }";
                 } else {
-                    $js = "({$params}) => ({$body})";
+                    $js = "({$params}) => ({$expr})";
                 }
             } else {
-                $lines = array_merge($this->paramCopies($n['params'], $n['stmts'], '  '), $this->statements($n['stmts'], $inner, 1));
+                $lines = array_merge(array_map(static fn (string $c): string => '  ' . $c, $copies), $this->statements($n['stmts'], $inner, 1));
                 $js = "({$params}) => {\n" . implode("\n", $this->withLets($frame, $lines, 1)) . "\n}";
             }
-            return ($frame->async ? 'async ' : '') . $js;
+            $js = ($frame->async ? 'async ' : '') . $js;
+            if ($captured === []) {
+                return $js;
+            }
+            return '((' . implode(', ', array_keys($captured)) . ') => ' . $js . ')(' . implode(', ', $captured) . ')';
         } finally {
             array_pop($this->frames);
         }
+    }
+
+    /**
+     * The variables around a PHP closure that it sees: those fn() => ... reads, those function () use (...) names
+     * (by value, unless &). PHP gives the closure their values as they are when it is made, and what the closure
+     * does to them stays inside it. So they come in as arguments of a function around the closure (copied, as
+     * arrays are values), and one the closure changes starts each call from that argument again. A variable that
+     * function () assigns without naming it in use (...) is its own, even if one outside has its name.
+     *
+     * @param array<string, mixed> $n
+     * @param array<mixed> $body
+     * @return array{0: array<string, string>, 1: list<string>} JS parameter => the value it is made with, and the
+     *   statements that start the closure's body
+     */
+    private function captures(array $n, array $body, Scope $outer, Scope $inner, stdClass $frame): array
+    {
+        $own = array_column($n['params'], 'name');
+        $byRef = [];
+        if ($n['uses'] === null) {
+            $names = array_keys(self::varNames($body));
+        } else {
+            $names = [];
+            foreach ($n['uses'] as $use) {
+                if ($use['byRef']) {
+                    $byRef[] = $use['name'];
+                } else {
+                    $names[] = $use['name'];
+                }
+            }
+        }
+        $written = self::writtenVars($body);
+        $mutated = self::mutatedVars($body);
+        $captured = [];
+        $resets = [];
+        foreach ($names as $name) {
+            if (in_array($name, $own, true) || ($outer->lookup($name)['kind'] ?? null) !== 'php') {
+                continue;
+            }
+            $js = Scope::phpVar($name);
+            if (!isset($written[$name])) {
+                $captured[$js] = "__pe.php.copy({$js})";
+                continue;
+            }
+            $captured[$js . '$'] = "__pe.php.copy({$js})";
+            $inner->declare($name, 'php', $js);
+            $resets[] = "let {$js} = " . (isset($mutated[$name]) ? "__pe.php.copy({$js}\$)" : "{$js}\$") . ';';
+        }
+        if ($n['uses'] !== null) {
+            foreach (array_keys($written) as $name) {
+                if (!in_array($name, [...$own, ...$names, ...$byRef], true) && ($outer->lookup($name)['kind'] ?? null) === 'php') {
+                    $js = Scope::phpVar($name);
+                    $frame->lets[$name] = $js;
+                    $inner->declare($name, 'php', $js);
+                }
+            }
+        }
+        return [$captured, $resets];
+    }
+
+    /**
+     * The variables a piece of code assigns, changes or unsets: $a = ..., $a++, $a['x'] = ..., unset($a), sort($a).
+     *
+     * @param array<mixed> $node
+     * @return array<string, true>
+     */
+    private static function writtenVars(array $node, array &$out = []): array
+    {
+        $targets = match ($node['k'] ?? null) {
+            'assign' => [$node['target']],
+            'incdec' => [$node['x']],
+            'unset' => $node['xs'],
+            default => [],
+        };
+        foreach ($targets as $t) {
+            while (in_array($t['k'], ['idx', 'prop'], true)) {
+                $t = $t['obj'];
+            }
+            if ($t['k'] === 'var') {
+                $out[$t['name']] = true;
+            }
+        }
+        foreach ($node as $child) {
+            if (is_array($child)) {
+                self::writtenVars($child, $out);
+            }
+        }
+        return $out + self::mutatedVars($node);
     }
 
     /**
@@ -1123,7 +1202,7 @@ final class Emitter
      * @param list<array{name: string, php: bool, default: array<string, mixed>|null, variadic: bool, p: int}> $params
      * @return list<string>
      */
-    private function paramCopies(array $params, mixed $body, string $pad): array
+    private function paramCopies(array $params, array $body, string $pad): array
     {
         $mutated = self::mutatedVars($body);
         $out = [];
@@ -1174,11 +1253,8 @@ final class Emitter
      *
      * @return array<string, true>
      */
-    private static function mutatedVars(mixed $node, array &$out = []): array
+    private static function mutatedVars(array $node, array &$out = []): array
     {
-        if (!is_array($node)) {
-            return $out;
-        }
         $root = static function (array $t, bool $direct) use (&$out): void {
             if (!$direct && !in_array($t['k'] ?? '', ['idx', 'prop'], true)) {
                 return;
@@ -1193,7 +1269,8 @@ final class Emitter
         switch ($node['k'] ?? null) {
             case 'assign':
                 $t = $node['target'];
-                $t['k'] === 'idx' && $t['index'] === null ? $root($t['obj'], false) : $root($t, false);
+                // $a[] = ... grows a function's own array in place (php.push), so it changes $a itself
+                $t['k'] === 'idx' && $t['index'] === null ? $root($t['obj'], true) : $root($t, false);
                 break;
             case 'incdec':
                 $root($node['x'], false);
@@ -1376,7 +1453,7 @@ final class Emitter
         $count = count($args);
         if (!$hasSpread && ($count < $min || ($max >= 0 && $count > $max))) {
             $expected = $max === $min ? (string) $min : ($max < 0 ? "at least {$min}" : "{$min} to {$max}");
-            throw new CompileError("{$n['name']}() takes {$expected} argument" . ($expected === '1' ? '' : 's') . ", {$count} given", $n['p']);
+            throw new CompileError("{$n['name']}() takes {$expected} argument" . (in_array($expected, ['1', 'at least 1'], true) ? '' : 's') . ", {$count} given", $n['p']);
         }
 
         $out = [];
@@ -1761,10 +1838,8 @@ final class Emitter
                 $parts[] = [[...$path, $i], 2, ''];
                 $values[] = $this->renderExpr($child, $scope);
                 $out[] = 0;
-            } elseif ($child instanceof JsxElementNode) {
-                $out[] = $this->buildTemplateTree($child, [...$path, $i], $parts, $values, $key, $scope, $events, $handlers, $rowParamJs, $rowParamName);
             } else {
-                continue;
+                $out[] = $this->buildTemplateTree($child, [...$path, $i], $parts, $values, $key, $scope, $events, $handlers, $rowParamJs, $rowParamName);
             }
             $i++;
         }

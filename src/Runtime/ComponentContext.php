@@ -84,18 +84,6 @@ final class ComponentContext
         return $this->interactive;
     }
 
-    /** @return array<string, mixed> */
-    public function getState(): array
-    {
-        return $this->state;
-    }
-
-    /** @return array<string, mixed> */
-    public function getProps(): array
-    {
-        return $this->captured;
-    }
-
     public function reactiveText(int $bindingId, mixed $value, array $captures = []): RawHtml
     {
         $this->interactive = true;
@@ -204,15 +192,7 @@ final class ComponentContext
      */
     private function injectRootAttributes(string $html, string $idAttr): ?string
     {
-        if ($html === '' || $html[0] !== '<') {
-            return null;
-        }
-
-        // Do not inject if root starts with a comment or doctype
-        if (str_starts_with($html, '<!--') || str_starts_with(strtolower($html), '<!doctype')) {
-            return null;
-        }
-
+        // Output that doesn't start with an element (text, or a comment such as a block marker) gets a wrapper
         if (!preg_match('/^<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/', $html, $m, PREG_OFFSET_CAPTURE)) {
             return null;
         }

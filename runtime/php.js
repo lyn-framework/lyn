@@ -15,74 +15,45 @@
     return value < 0 ? -r : r;
   }
 
-  function sprintf(format, ...args) {
-    let argIndex = 0;
-    return php.strval(format).replace(/%(?:(\d+)\$)?([-+ 0]|'.)*(\d+)?(?:\.(\d+))?([bcdeEfFgGosuxX%])/g, (match, argnum, _flag, width, precision, conv) => {
-      if (conv === '%') return '%';
-      const flags = (match.match(/^%(?:\d+\$)?((?:[-+ 0]|'.)*)/) || ['', ''])[1];
-      let pad = ' ';
-      let left = false;
-      let plus = false;
-      for (let i = 0; i < flags.length; i++) {
-        const f = flags[i];
-        if (f === '-') left = true;
-        else if (f === '+') plus = true;
-        else if (f === '0') pad = '0';
-        else if (f === ' ') pad = ' ';
-        else if (f === "'") { pad = flags[i + 1]; i++; }
-      }
-      const value = argnum ? args[Number(argnum) - 1] : args[argIndex++];
-      if (value === undefined) throw new Error('sprintf(): too few arguments');
-      let s;
-      switch (conv) {
-        case 'd': {
-          const n = Math.trunc(php.intval(value));
-          s = (n < 0 ? '-' : (plus ? '+' : '')) + String(Math.abs(n));
-          break;
-        }
-        case 'u': s = String(Math.abs(Math.trunc(php.intval(value)))); break;
-        case 'f': case 'F': {
-          const n = php.floatval(value);
-          s = (plus && n >= 0 ? '+' : '') + phpRound(n, precision === undefined ? 6 : Number(precision)).toFixed(precision === undefined ? 6 : Number(precision));
-          break;
-        }
-        case 'e': case 'E': {
-          s = php.floatval(value).toExponential(precision === undefined ? 6 : Number(precision)).replace('e', conv === 'E' ? 'E' : 'e');
-          break;
-        }
-        case 'g': case 'G': s = String(php.floatval(value)); break;
-        case 's': {
-          s = php.strval(value);
-          if (precision !== undefined) s = s.slice(0, Number(precision));
-          break;
-        }
-        case 'x': s = Math.trunc(php.intval(value)).toString(16); break;
-        case 'X': s = Math.trunc(php.intval(value)).toString(16).toUpperCase(); break;
-        case 'o': s = Math.trunc(php.intval(value)).toString(8); break;
-        case 'b': s = Math.trunc(php.intval(value)).toString(2); break;
-        case 'c': s = String.fromCharCode(php.intval(value)); break;
-        default: s = '';
-      }
-      if (width !== undefined && s.length < Number(width)) {
-        const fill = pad.repeat(Number(width) - s.length);
-        if (left) s += pad === '0' ? ' '.repeat(fill.length) : fill;
-        else if (pad === '0' && /^[+-]/.test(s)) s = s[0] + fill + s.slice(1);
-        else s = fill + s;
-      }
-      return s;
-    });
+  // A number for printf's %e and %f, without its sign: PHP rounds to the nearest decimal, and an exact tie to the
+  // even digit (sprintf('%.1f', 0.25) is 0.2), where toExponential and toFixed go away from zero. %f writes
+  // every digit, where toFixed switches to an exponent from 1e21.
+  function printfNumber(n, precision, conv) {
+    const a = Math.abs(n);
+    if (conv === 'f' && a >= 1e21) return BigInt(a) + (precision ? '.' + '0'.repeat(precision) : '');
+    const [exact, exp] = (conv === 'e' ? a.toExponential(100) : a.toFixed(100)).split('e');
+    const cut = exact.indexOf('.') + precision + 1;
+    const kept = exact.slice(0, cut).replace(/\.$/, '');
+    const tie = exact[cut] === '5' && /^0*$/.test(exact.slice(cut + 1));
+    if (tie && /[02468]$/.test(kept)) return kept + (conv === 'e' ? 'e' + exp : '');
+    return conv === 'e' ? a.toExponential(precision) : a.toFixed(precision);
+  }
+
+  // printf's %g, without its sign: precision significant digits, written plainly or, when the exponent is below
+  // -4 or reaches that many digits, as 1.5e+7 (PHP's way, with ".0" when there is one digit), and no trailing zeros
+  function printfShortest(n, precision) {
+    if (n === 0) return '0';
+    const [m, e] = printfNumber(n, precision - 1, 'e').split('e');
+    const digits = m.replace('.', '').replace(/0+$/, '');
+    const exp = Number(e);
+    if (exp < -4 || exp >= precision) return digits[0] + '.' + (digits.slice(1) || '0') + 'e' + e;
+    if (exp < 0) return '0.' + '0'.repeat(-exp - 1) + digits;
+    return digits.length > exp + 1 ? digits.slice(0, exp + 1) + '.' + digits.slice(exp + 1) : digits + '0'.repeat(exp + 1 - digits.length);
   }
 
   // Makes arr (changed in place, for sort() and the like) hold values with keys 0, 1, 2...: a list, or a map
-  // that is one in all but name
-  function relist(arr, values) {
+  // that is one in all but name. A map's entries in rest come after them, with their string keys and their
+  // integer keys numbered on, as array_shift() and array_unshift() renumber them.
+  function relist(arr, values, rest = []) {
     if (Array.isArray(arr)) {
       arr.length = 0;
       arr.push(...values);
       return;
     }
     for (const k of Object.keys(arr)) delete arr[k];
-    for (let i = 0; i < values.length; i++) arr[i] = values[i];
+    let i = 0;
+    for (; i < values.length; i++) arr[i] = values[i];
+    for (const [k, v] of rest) arr[typeof k === 'number' ? i++ : k] = v;
   }
 
   return {
@@ -160,7 +131,8 @@
       const str = php.strval(s);
       const pad = padStr === undefined ? ' ' : php.strval(padStr);
       const total = php.intval(length) - str.length;
-      if (total <= 0 || pad === '') return str;
+      if (pad === '') throw new Error('str_pad(): Argument #3 ($pad_string) must not be empty');
+      if (total <= 0) return str;
       const mode = type === undefined ? 1 : type;
       const make = (n) => pad.repeat(Math.ceil(n / pad.length)).slice(0, n);
       if (mode === 0) return make(total) + str;
@@ -171,7 +143,6 @@
       const str = php.strval(s);
       const size = n === undefined ? 1 : php.intval(n);
       if (size < 1) throw new Error('str_split(): Argument #2 ($length) must be greater than 0');
-      if (str === '') return [''];
       const out = [];
       for (let i = 0; i < str.length; i += size) out.push(str.slice(i, i + size));
       return out;
@@ -220,20 +191,89 @@
     },
     implode(sep, arr) {
       if (arr === undefined) { arr = sep; sep = ''; }
-      if (isArrayLike(sep) && !isArrayLike(arr)) { const t = sep; sep = arr; arr = t; }
+      if (!isArrayLike(arr)) throw new TypeError('implode(): Argument #2 ($array) must be of type ?array, ' + typeName(arr) + ' given');
       return valuesOf(arr).map(php.strval).join(php.strval(sep));
     },
     explode(sep, s, limit) {
       const d = php.strval(sep);
       if (d === '') throw new Error('explode(): Argument #1 ($separator) cannot be empty');
       const parts = php.strval(s).split(d);
-      if (limit === undefined || limit === null) return parts;
+      if (limit === undefined) return parts;
       const l = php.intval(limit);
       if (l > 0) return parts.length > l ? parts.slice(0, l - 1).concat([parts.slice(l - 1).join(d)]) : parts;
       if (l < 0) return parts.slice(0, l);
       return [parts.join(d)];
     },
-    sprintf,
+    sprintf(format, ...args) {
+      const spec = /%(?:(\d+)\$)?((?:[-+ 0]|'.)*)(\d+)?(?:\.(\d+))?([bcdeEfFgGosuxX%])/g;
+      const str = php.strval(format);
+      // PHP checks there are enough arguments before it writes anything
+      let next = 0;
+      let needed = 0;
+      for (const m of str.matchAll(spec)) {
+        if (m[5] !== '%') needed = Math.max(needed, m[1] ? Number(m[1]) : ++next);
+      }
+      if (needed > args.length) {
+        const e = new Error(`${needed + 1} arguments are required, ${args.length + 1} given`);
+        e.name = 'ArgumentCountError';
+        throw e;
+      }
+      // A negative number as %u, %x, %o or %b: its 64 bits, read as an unsigned number
+      const unsigned = (value) => {
+        const n = Math.trunc(php.intval(value));
+        return n < 0 ? BigInt.asUintN(64, BigInt(n)) : n;
+      };
+      let argIndex = 0;
+      return str.replace(spec, (match, argnum, flags, width, precision, conv) => {
+        if (conv === '%') return '%';
+        let pad = ' ';
+        let left = false;
+        let plus = false;
+        for (let i = 0; i < flags.length; i++) {
+          const f = flags[i];
+          if (f === '-') left = true;
+          else if (f === '+') plus = true;
+          else if (f === '0') pad = '0';
+          else if (f === ' ') pad = ' ';
+          else if (f === "'") { pad = flags[i + 1]; i++; }
+        }
+        const value = argnum ? args[Number(argnum) - 1] : args[argIndex++];
+        const p = precision === undefined ? 6 : Number(precision);
+        let s;
+        switch (conv) {
+          case 'd': {
+            const n = Math.trunc(php.intval(value));
+            s = (n < 0 ? '-' : (plus ? '+' : '')) + String(Math.abs(n));
+            break;
+          }
+          case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': {
+            const n = php.floatval(value);
+            const lower = conv.toLowerCase();
+            const body = lower === 'g' ? printfShortest(n, p || 1) : printfNumber(n, p, lower);
+            s = (n < 0 ? '-' : (plus ? '+' : '')) + (conv === 'E' || conv === 'G' ? body.toUpperCase() : body);
+            break;
+          }
+          case 's': {
+            s = php.strval(value);
+            if (precision !== undefined) s = s.slice(0, p);
+            break;
+          }
+          case 'u': s = String(unsigned(value)); break;
+          case 'x': s = unsigned(value).toString(16); break;
+          case 'X': s = unsigned(value).toString(16).toUpperCase(); break;
+          case 'o': s = unsigned(value).toString(8); break;
+          case 'b': s = unsigned(value).toString(2); break;
+          case 'c': s = String.fromCharCode(php.intval(value)); break;
+        }
+        if (width !== undefined && s.length < Number(width)) {
+          const fill = pad.repeat(Number(width) - s.length);
+          if (left) s += pad === '0' ? ' '.repeat(fill.length) : fill;
+          else if (pad === '0' && /^[+-]/.test(s)) s = s[0] + fill + s.slice(1);
+          else s = fill + s;
+        }
+        return s;
+      });
+    },
     number_format(num, decimals, decPoint, thousandsSep) {
       const d = decimals === undefined ? 0 : php.intval(decimals);
       const n = phpRound(php.floatval(num), d);
@@ -252,8 +292,8 @@
     // --- types and JSON
     json_encode(v, flags) {
       const f = flags || 0;
-      let s = JSON.stringify(v === undefined ? null : v, null, (f & 128) ? 4 : undefined);
-      if (s === undefined) return false;
+      // A closure is an object with no properties to PHP: {}
+      let s = JSON.stringify(v === undefined ? null : v, (_, x) => (typeof x === 'function' ? {} : x), (f & 128) ? 4 : undefined);
       if (!(f & 64)) s = s.replace(/\//g, '\\/');
       if (!(f & 256)) s = s.replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
       return s;
@@ -298,7 +338,7 @@
         return out;
       }
       const r = raw(arr);
-      if (cb === null) return valuesOf(r);
+      if (cb === null) return fromEntries(entriesOf(r), true);
       if (Array.isArray(r)) {
         const out = new Array(r.length);
         for (let i = 0; i < r.length; i++) out[i] = cb(r[i]);
@@ -380,21 +420,23 @@
     },
     in_array(needle, arr, strict) { return php.array_search(needle, arr, strict) !== false; },
     array_key_exists(key, arr) {
-      if (Array.isArray(arr)) return Object.prototype.hasOwnProperty.call(arr, String(key));
-      return isPlainObject(arr) && Object.prototype.hasOwnProperty.call(arr, String(key));
+      if (!isArrayLike(arr)) throw new TypeError('array_key_exists(): Argument #2 ($array) must be of type array, ' + typeName(arr) + ' given');
+      return Object.prototype.hasOwnProperty.call(arr, String(key));
     },
     array_column(rows, column, indexKey) {
-      const out = [];
-      const keyed = {};
       const useIndex = indexKey !== undefined && indexKey !== null;
+      const out = useIndex ? {} : [];
+      let next = 0; // the key a row without indexKey gets: one past the largest integer key so far, as PHP's []
       for (const row of valuesOf(rows)) {
         if (!isArrayLike(row)) continue;
         const value = column === null ? row : row[column];
         if (value === undefined) continue;
-        if (useIndex && row[indexKey] !== undefined) keyed[row[indexKey]] = value;
-        else out.push(value);
+        if (!useIndex) { out.push(value); continue; }
+        const key = row[indexKey] === undefined ? next : row[indexKey];
+        out[key] = value;
+        if (/^(0|-?[1-9]\d*)$/.test(String(key))) next = Math.max(next, Number(key) + 1);
       }
-      return useIndex ? keyed : out;
+      return out;
     },
     array_fill(start, count, value) {
       const s = php.intval(start);
@@ -468,12 +510,21 @@
     },
     array_shift(arr) {
       if (Array.isArray(arr)) { const v = arr.shift(); return v === undefined ? null : v; }
-      if (isPlainObject(arr)) { const keys = Object.keys(arr); if (!keys.length) return null; const v = arr[keys[0]]; delete arr[keys[0]]; return v; }
+      if (isPlainObject(arr)) {
+        const e = entriesOf(arr);
+        if (!e.length) return null;
+        relist(arr, [], e.slice(1));
+        return e[0][1];
+      }
       throw new TypeError('array_shift(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');
     },
     array_unshift(arr, ...values) {
       if (Array.isArray(arr)) return arr.unshift(...values);
-      throw new TypeError('array_unshift(): Argument #1 ($array) must be a list in browser code');
+      if (isPlainObject(arr)) {
+        relist(arr, values, entriesOf(arr));
+        return Object.keys(arr).length;
+      }
+      throw new TypeError('array_unshift(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');
     },
     sort(arr) {
       if (!isArrayLike(arr)) throw new TypeError('sort(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');

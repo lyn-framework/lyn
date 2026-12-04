@@ -35,6 +35,7 @@ final class ComponentRegistry
         self::$usedComponents = [];
         self::$contextStack = [];
         self::$instanceCounter = 0;
+        self::$idPrefix = 'pe-';
         self::$expectingRenderEntry = false;
     }
 
@@ -64,18 +65,6 @@ final class ComponentRegistry
         if ($compiledJs !== null && $compiledJs !== '') {
             self::$compiledScripts[$name] = $compiledJs;
         }
-    }
-
-    public static function registerJs(string $name, string $compiledJs): void
-    {
-        if ($compiledJs !== '') {
-            self::$compiledScripts[$name] = $compiledJs;
-        }
-    }
-
-    public static function has(string $name): bool
-    {
-        return isset(self::$components[strtolower(ltrim($name, '\\'))]);
     }
 
     public static function isCapitalizedComponentName(string $name): bool
@@ -160,12 +149,6 @@ final class ComponentRegistry
 
         // What this code uses from the runtime comes first (modules, PHP functions): lyn.js doesn't carry it
         return BrowserRuntime::withComponents(implode("\n\n", $chunks));
-    }
-
-    /** @return array<string, string> */
-    public static function getCompiledScripts(): array
-    {
-        return self::$compiledScripts;
     }
 
     private static function bindArguments(callable $fn, array $props, mixed $children, ComponentContext $context): array

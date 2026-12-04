@@ -22,7 +22,6 @@ final class JsxParser
     private const EXPR_START_TOKENS = [
         '' => true,
         '<?php' => true,
-        '<?=' => true,
         'return' => true,
         'echo' => true,
         'print' => true,
@@ -123,17 +122,11 @@ final class JsxParser
                 continue;
             }
 
-            // PHP open/short-echo tags
+            // PHP open tag (a short echo tag, <?=, needs nothing special: its '=' starts an expression)
             if ($ch === '<' && substr($code, $i, 5) === '<?php') {
                 $out .= '<?php';
                 $i += 5;
                 $lastToken = '<?php';
-                continue;
-            }
-            if ($ch === '<' && substr($code, $i, 3) === '<?=') {
-                $out .= '<?=';
-                $i += 3;
-                $lastToken = '<?=';
                 continue;
             }
 
@@ -267,10 +260,8 @@ final class JsxParser
     private function parseJsxElement(string $code, int &$i): JsxElementNode
     {
         $len = strlen($code);
+        // Callers have checked looksLikeJsxStart(): '<' then '>' or a letter
         $start = $i;
-        if ($code[$i] !== '<') {
-            throw $this->error("Expected '<'", $i);
-        }
         $i++;
 
         // Fragment <>...</>
@@ -286,9 +277,6 @@ final class JsxParser
             $i++;
         }
         $tag = substr($code, $tagStart, $i - $tagStart);
-        if ($tag === '') {
-            throw $this->error('Invalid JSX tag name', $tagStart);
-        }
 
         $attributes = $this->parseJsxAttributes($code, $i, $tag);
         $isComponent = ctype_upper($tag[0]);
@@ -494,11 +482,8 @@ final class JsxParser
     private function parseBracedExpr(string $code, int &$i): ?JsxExprNode
     {
         $len = strlen($code);
-        $open = $i;
-        if ($code[$i] !== '{') {
-            throw $this->error("Expected '{'", $i);
-        }
-        $i++; // skip '{'
+        $open = $i; // callers have checked that $code[$i] is '{'
+        $i++;
         $start = $i;
         $depth = 1;
         $lastToken = '';

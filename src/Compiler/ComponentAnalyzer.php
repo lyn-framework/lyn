@@ -212,7 +212,8 @@ final class ComponentAnalyzer
             }
 
             $nameIdx = $this->nextSignificantIndex($tokens, $i + 1);
-            if ($nameIdx !== null && $tokens[$nameIdx] === '&') {
+            // function &name() returns by reference (PHP tokenizes that & as its own token type)
+            if ($nameIdx !== null && is_array($tokens[$nameIdx]) && $tokens[$nameIdx][0] === T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) {
                 $nameIdx = $this->nextSignificantIndex($tokens, $nameIdx + 1);
             }
             if ($nameIdx !== null && is_array($tokens[$nameIdx]) && $tokens[$nameIdx][0] !== T_STRING
@@ -569,16 +570,6 @@ final class ComponentAnalyzer
     }
 
     /**
-     * Backwards-compatible entry point: components only.
-     *
-     * @return ComponentDefinition[]
-     */
-    public function analyze(string $phpTemplate): array
-    {
-        return $this->analyzeFile($phpTemplate)['components'];
-    }
-
-    /**
      * Classifies the variables of a component body.
      *
      * @param string[] $paramNames
@@ -614,13 +605,14 @@ final class ComponentAnalyzer
         $blockStack = [];
         $stmtStart = 0;
         $lastClosedIfBlock = [];
-        $foreachSubject = null;
         /**
          * Variables local to an arrow function or closure in the body: its parameters, and for a closure
          * everything not brought in with use (...). They are not the component's variables.
          * @var list<array{end: int, names: array<string, true>, except: array<string, true>|null}> $scopes
          */
         $scopes = [];
+        /** @var array<int, true> $closureLocal indexes of the tokens of such variables */
+        $closureLocal = [];
 
         for ($i = 0; $i < $n; $i++) {
             $t = $toks[$i]['t'];
@@ -628,7 +620,7 @@ final class ComponentAnalyzer
             while ($scopes !== [] && $scopes[count($scopes) - 1]['end'] < $i) {
                 array_pop($scopes);
             }
-            if ($t === T_FN || ($t === T_FUNCTION && in_array($toks[$i + 1]['t'] ?? null, ['(', '&'], true))) {
+            if ($t === T_FN || ($t === T_FUNCTION && in_array($toks[$i + 1]['t'] ?? null, ['(', T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG], true))) {
                 $open = $i + 1;
                 while ($open < $n && $toks[$open]['t'] !== '(') {
                     $open++;
@@ -638,6 +630,7 @@ final class ComponentAnalyzer
                 for ($k = $open + 1; $k < $close; $k++) {
                     if ($toks[$k]['t'] === T_VARIABLE) {
                         $names[substr($toks[$k]['v'], 1)] = true;
+                        $closureLocal[$k] = true;
                     }
                 }
                 if ($t === T_FN) {
@@ -676,6 +669,7 @@ final class ComponentAnalyzer
                     }
                 }
                 if ($own) {
+                    $closureLocal[$i] = true;
                     continue;
                 }
             }
@@ -782,9 +776,6 @@ final class ComponentAnalyzer
             if ($opTok === null || !isset(self::ASSIGN_OPS[$opTok])) {
                 continue;
             }
-            if ($opTok === '=' && ($toks[$j + 1]['t'] ?? null) === '&') {
-                $j++;
-            }
             $rhsFrom = $j + 1;
             $rhsTo = $this->statementEnd($toks, $rhsFrom);
             $op = $mutation ? 'mut' : (is_string($opTok) ? $opTok : 'op=');
@@ -841,9 +832,10 @@ final class ComponentAnalyzer
 
         // Fixpoint: which variables depend on state, directly or through if/loop conditions
         $reactive = $states;
-        $refs = function (int $from, int $to) use ($toks, &$reactive): bool {
+        // A closure's own $n is not the state $n: a closure with a local named like a state doesn't depend on it
+        $refs = function (int $from, int $to) use ($toks, &$reactive, $closureLocal): bool {
             for ($k = $from; $k < $to; $k++) {
-                if ($toks[$k]['t'] === T_VARIABLE && isset($reactive[substr($toks[$k]['v'], 1)])) {
+                if ($toks[$k]['t'] === T_VARIABLE && !isset($closureLocal[$k]) && isset($reactive[substr($toks[$k]['v'], 1)])) {
                     return true;
                 }
             }
@@ -943,34 +935,14 @@ final class ComponentAnalyzer
         return $n - 1;
     }
 
-    /** @return string[] */
-    private function extractParamNames(array $tokens, int $startIdx, int $endIdx): array
-    {
-        $names = [];
-        $depth = 0;
-        for ($i = $startIdx; $i < $endIdx; $i++) {
-            $t = $tokens[$i];
-            if ($t === '(' || $t === '[') {
-                $depth++;
-            } elseif ($t === ')' || $t === ']') {
-                $depth--;
-            } elseif ($depth === 0 && is_array($t) && $t[0] === T_VARIABLE) {
-                $names[] = substr($t[1], 1);
-            }
-        }
-        return $names;
-    }
-
+    /** The token before $idx, skipping whitespace and comments (token 0, the open tag or inline HTML, ends the search). */
     private function prevSignificant(array $tokens, int $idx): mixed
     {
-        for ($i = $idx - 1; $i >= 0; $i--) {
-            $t = $tokens[$i];
-            if (is_array($t) && ($t[0] === T_WHITESPACE || $t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT)) {
-                continue;
-            }
-            return is_array($t) ? $t[0] : $t;
+        $i = $idx - 1;
+        while ($i > 0 && is_array($tokens[$i]) && in_array($tokens[$i][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            $i--;
         }
-        return null;
+        return is_array($tokens[$i]) ? $tokens[$i][0] : $tokens[$i];
     }
 
     private function nextSignificantIndex(array $tokens, int $start): ?int

@@ -64,9 +64,6 @@ final class Parser
     /** @return array<string, mixed> */
     public function parseExpressionOnly(): array
     {
-        if ($this->n === 0) {
-            throw $this->error('Expected an expression', 0);
-        }
         $expr = $this->parseExpr(0);
         if ($this->i < $this->n) {
             $tok = $this->toks[$this->i];
@@ -76,19 +73,6 @@ final class Parser
             throw $this->errorAt("Unexpected '{$tok['v']}'", $tok);
         }
         return $expr;
-    }
-
-    /** @return list<array<string, mixed>> */
-    public function parseStatementsOnly(): array
-    {
-        $stmts = [];
-        while ($this->i < $this->n) {
-            $stmt = $this->parseStatement();
-            if ($stmt !== null) {
-                $stmts[] = $stmt;
-            }
-        }
-        return $stmts;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -119,6 +103,11 @@ final class Parser
                 if ($id === T_CLOSE_TAG || $id === T_INLINE_HTML || $id === T_OPEN_TAG || $id === T_OPEN_TAG_WITH_ECHO) {
                     throw $this->error('PHP open/close tags are not allowed here', $start);
                 }
+                // PHP 8.1 tells & before a variable (a reference: &$x, fn(&$x)) from other & (fn&(), $a & $b);
+                // both are '&' here, as before
+                if ($id === T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG || $id === T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) {
+                    $id = '&';
+                }
                 $this->toks[] = ['t' => $id, 'v' => $text, 'p' => $start];
             } else {
                 $this->toks[] = ['t' => $text, 'v' => $text, 'p' => $start];
@@ -137,12 +126,6 @@ final class Parser
     {
         $tok = $this->toks[$this->i + $k] ?? null;
         return $tok !== null && $tok['t'] === $type;
-    }
-
-    private function isWord(string $word, int $k = 0): bool
-    {
-        $tok = $this->toks[$this->i + $k] ?? null;
-        return $tok !== null && $tok['t'] === T_STRING && strtolower($tok['v']) === $word;
     }
 
     /** @return array{t: int|string, v: string, p: int} */
@@ -192,12 +175,13 @@ final class Parser
         return $this->error($message, $tok['p']);
     }
 
-    /** Operator text of the current token, normalized (case-insensitive keywords lowercased). */
-    private function opText(?array $tok): ?string
+    /**
+     * Operator text of a token, normalized (case-insensitive keywords lowercased).
+     *
+     * @param array{t: int|string, v: string, p: int} $tok
+     */
+    private function opText(array $tok): string
     {
-        if ($tok === null) {
-            return null;
-        }
         return match ($tok['t']) {
             T_LOGICAL_OR => 'or',
             T_LOGICAL_AND => 'and',
@@ -599,7 +583,7 @@ final class Parser
                 continue;
             }
 
-            if ($op === null || !isset(self::INFIX[$op])) {
+            if (!isset(self::INFIX[$op])) {
                 break;
             }
             [$lbp, $rbp] = self::INFIX[$op];
@@ -926,11 +910,12 @@ final class Parser
             $this->i++;
             $this->expect('(', "'(' after use");
             while (!$this->is(')')) {
-                if ($this->is('&')) {
+                $byRef = $this->is('&');
+                if ($byRef) {
                     $this->i++;
                 }
                 $v = $this->expect(T_VARIABLE, 'a $variable in use (...)');
-                $uses[] = ['name' => substr($v['v'], 1), 'p' => $this->src($v['p'])];
+                $uses[] = ['name' => substr($v['v'], 1), 'byRef' => $byRef, 'p' => $this->src($v['p'])];
                 if (!$this->is(')')) {
                     $this->expect(',', "',' or ')'");
                 }
@@ -1230,12 +1215,10 @@ final class Parser
                     $this->i++;
                     $keyTok = $this->next();
                     $key = match ($keyTok['t']) {
-                        T_NUM_STRING => ctype_digit($keyTok['v']) || ($keyTok['v'][0] === '-' && ctype_digit(substr($keyTok['v'], 1)))
-                            ? ['k' => 'num', 'v' => (string) (int) $keyTok['v'], 'p' => $this->src($keyTok['p'])]
-                            : ['k' => 'str', 'v' => $keyTok['v'], 'p' => $this->src($keyTok['p'])],
+                        T_NUM_STRING => self::interpolatedNumberKey($keyTok['v'], $this->src($keyTok['p'])),
                         T_STRING => ['k' => 'str', 'v' => $keyTok['v'], 'p' => $this->src($keyTok['p'])],
                         T_VARIABLE => ['k' => 'var', 'name' => substr($keyTok['v'], 1), 'p' => $this->src($keyTok['p'])],
-                        '-' => ['k' => 'num', 'v' => '-' . $this->next()['v'], 'p' => $this->src($keyTok['p'])],
+                        '-' => self::interpolatedNumberKey('-' . $this->expect(T_NUM_STRING, 'a number')['v'], $this->src($keyTok['p'])),
                         default => throw $this->errorAt('Unsupported array key in string interpolation', $keyTok),
                     };
                     $this->expect(']', "']'");
@@ -1253,12 +1236,21 @@ final class Parser
                 $this->expect('}', "'}'");
                 continue;
             }
-            if ($t === T_DOLLAR_OPEN_CURLY_BRACES) {
-                throw $this->errorAt('The "${var}" interpolation syntax is not supported in browser code; use "{$var}"', $tok);
-            }
-            throw $this->errorAt("Unexpected '{$tok['v']}' in string", $tok);
+            // "${var}", the one thing left that PHP's tokenizer puts in a string
+            throw $this->errorAt('The "${var}" interpolation syntax is not supported in browser code; use "{$var}"', $tok);
         }
         return ['k' => 'tpl', 'parts' => $parts, 'p' => $p];
+    }
+
+    /**
+     * The key of "$a[12]": an integer only when written as PHP writes integers, so "$a[01]" and "$a[-0]" read the
+     * string keys '01' and '-0', as in PHP.
+     *
+     * @return array<string, mixed>
+     */
+    private static function interpolatedNumberKey(string $text, int $p): array
+    {
+        return (string) (int) $text === $text ? ['k' => 'num', 'v' => $text, 'p' => $p] : ['k' => 'str', 'v' => $text, 'p' => $p];
     }
 
     // ---------------------------------------------------------------------------------------------

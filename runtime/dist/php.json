@@ -2,8 +2,9 @@
  "params": "{php,global,entriesOf,fromEntries,isArrayLike,isNumericString,isPlainObject,keysOf,raw,toNumber,typeName,utf8Length,valuesOf}",
  "helpers": {
   "phpRound": "function phpRound(o,t){const n=t||0,r=Math.pow(10,n),a=Math.abs(o)*r,h=Number(a.toPrecision(15)),u=Math.floor(h+.5)/r;return o<0?-u:u}",
-  "sprintf": "function sprintf(t,...e){let a=0;return php.strval(t).replace(/%(?:(\\d+)\\$)?([-+ 0]|'.)*(\\d+)?(?:\\.(\\d+))?([bcdeEfFgGosuxX%])/g,(t,r,n,c,p,o)=>{if(\"%\"===o)return\"%\";const s=(t.match(/^%(?:\\d+\\$)?((?:[-+ 0]|'.)*)/)||[\"\",\"\"])[1];let i=\" \",h=!1,l=!1;for(let t=0;t<s.length;t++){const e=s[t];\"-\"===e?h=!0:\"+\"===e?l=!0:\"0\"===e?i=\"0\":\" \"===e?i=\" \":\"'\"===e&&(i=s[t+1],t++)}const b=r?e[Number(r)-1]:e[a++];if(void 0===b)throw new Error(\"sprintf(): too few arguments\");let u;switch(o){case\"d\":{const t=Math.trunc(php.intval(b));u=(t<0?\"-\":l?\"+\":\"\")+String(Math.abs(t));break}case\"u\":u=String(Math.abs(Math.trunc(php.intval(b))));break;case\"f\":case\"F\":{const t=php.floatval(b);u=(l&&t>=0?\"+\":\"\")+phpRound(t,void 0===p?6:Number(p)).toFixed(void 0===p?6:Number(p));break}case\"e\":case\"E\":u=php.floatval(b).toExponential(void 0===p?6:Number(p)).replace(\"e\",\"E\"===o?\"E\":\"e\");break;case\"g\":case\"G\":u=String(php.floatval(b));break;case\"s\":u=php.strval(b),void 0!==p&&(u=u.slice(0,Number(p)));break;case\"x\":u=Math.trunc(php.intval(b)).toString(16);break;case\"X\":u=Math.trunc(php.intval(b)).toString(16).toUpperCase();break;case\"o\":u=Math.trunc(php.intval(b)).toString(8);break;case\"b\":u=Math.trunc(php.intval(b)).toString(2);break;case\"c\":u=String.fromCharCode(php.intval(b));break;default:u=\"\"}if(void 0!==c&&u.length<Number(c)){const t=i.repeat(Number(c)-u.length);h?u+=\"0\"===i?\" \".repeat(t.length):t:u=\"0\"===i&&/^[+-]/.test(u)?u[0]+t+u.slice(1):t+u}return u})}",
-  "relist": "function relist(e,r){if(Array.isArray(e))return e.length=0,void e.push(...r);for(const r of Object.keys(e))delete e[r];for(let t=0;t<r.length;t++)e[t]=r[t]}"
+  "printfNumber": "function printfNumber(e,t,n){const i=Math.abs(e);if(\"f\"===n&&i>=1e21)return BigInt(i)+(t?\".\"+\"0\".repeat(t):\"\");const[o,r]=(\"e\"===n?i.toExponential(100):i.toFixed(100)).split(\"e\"),s=o.indexOf(\".\")+t+1,a=o.slice(0,s).replace(/\\.$/,\"\");return\"5\"===o[s]&&/^0*$/.test(o.slice(s+1))&&/[02468]$/.test(a)?a+(\"e\"===n?\"e\"+r:\"\"):\"e\"===n?i.toExponential(t):i.toFixed(t)}",
+  "printfShortest": "function printfShortest(e,r){if(0===e)return\"0\";const[t,n]=printfNumber(e,r-1,\"e\").split(\"e\"),i=t.replace(\".\",\"\").replace(/0+$/,\"\"),l=Number(n);return l<-4||l>=r?i[0]+\".\"+(i.slice(1)||\"0\")+\"e\"+n:l<0?\"0.\"+\"0\".repeat(-l-1)+i:i.length>l+1?i.slice(0,l+1)+\".\"+i.slice(l+1):i+\"0\".repeat(l+1-i.length)}",
+  "relist": "function relist(e,r,t=[]){if(Array.isArray(e))return e.length=0,void e.push(...r);for(const r of Object.keys(e))delete e[r];let o=0;for(;o<r.length;o++)e[o]=r[o];for(const[r,f]of t)e[\"number\"==typeof r?o++:r]=f}"
  },
  "functions": {
   "strlen": "strlen:t=>utf8Length(php.strval(t))",
@@ -26,8 +27,8 @@
   "str_ends_with": "str_ends_with:(s,t)=>php.strval(s).endsWith(php.strval(t))",
   "str_replace": "str_replace(r,s,e){if(isArrayLike(e))return fromEntries(entriesOf(e).map(([e,t])=>[e,php.str_replace(r,s,t)]),!0);let t=php.strval(e);const a=isArrayLike(r)?valuesOf(r):[r],p=isArrayLike(s)?valuesOf(s):null;return a.forEach((r,e)=>{const a=php.strval(r);if(\"\"===a)return;const i=p?php.strval(void 0===p[e]?\"\":p[e]):php.strval(s);t=t.split(a).join(i)}),t}",
   "str_repeat": "str_repeat:(a,p)=>php.strval(a).repeat(Math.max(0,php.intval(p)))",
-  "str_pad": "str_pad(t,r,a,e){const l=php.strval(t),h=void 0===a?\" \":php.strval(a),p=php.intval(r)-l.length;if(p<=0||\"\"===h)return l;const i=void 0===e?1:e,n=t=>h.repeat(Math.ceil(t/h.length)).slice(0,t);return 0===i?n(p)+l:2===i?n(Math.floor(p/2))+l+n(Math.ceil(p/2)):l+n(p)}",
-  "str_split": "str_split(t,r){const e=php.strval(t),n=void 0===r?1:php.intval(r);if(n<1)throw new Error(\"str_split(): Argument #2 ($length) must be greater than 0\");if(\"\"===e)return[\"\"];const s=[];for(let t=0;t<e.length;t+=n)s.push(e.slice(t,t+n));return s}",
+  "str_pad": "str_pad(t,r,e,a){const n=php.strval(t),p=void 0===e?\" \":php.strval(e),o=php.intval(r)-n.length;if(\"\"===p)throw new Error(\"str_pad(): Argument #3 ($pad_string) must not be empty\");if(o<=0)return n;const h=void 0===a?1:a,i=t=>p.repeat(Math.ceil(t/p.length)).slice(0,t);return 0===h?i(o)+n:2===h?i(Math.floor(o/2))+n+i(Math.ceil(o/2)):n+i(o)}",
+  "str_split": "str_split(t,r){const e=php.strval(t),s=void 0===r?1:php.intval(r);if(s<1)throw new Error(\"str_split(): Argument #2 ($length) must be greater than 0\");const n=[];for(let t=0;t<e.length;t+=s)n.push(e.slice(t,t+s));return n}",
   "substr": "substr(t,l,n){const e=php.strval(t);let r=php.intval(l);if(r<0&&(r=Math.max(0,e.length+r)),r>e.length)return\"\";if(null==n)return e.slice(r);const h=php.intval(n),s=h<0?e.length+h:r+h;return s<=r?\"\":e.slice(r,s)}",
   "mb_substr": "mb_substr(t,n,l){const e=[...php.strval(t)];let i=php.intval(n);if(i<0&&(i=Math.max(0,e.length+i)),null==l)return e.slice(i).join(\"\");const r=php.intval(l),s=r<0?e.length+r:i+r;return s<=i?\"\":e.slice(i,s).join(\"\")}",
   "strpos": "strpos(t,p,n){const r=php.strval(t);let s=void 0===n?0:php.intval(n);s<0&&(s+=r.length);const l=r.indexOf(php.strval(p),s);return-1!==l&&l}",
@@ -37,13 +38,13 @@
   "strcmp": "strcmp(r,p){const t=php.strval(r),s=php.strval(p);return t<s?-1:t>s?1:0}",
   "strcasecmp": "strcasecmp:(p,r)=>php.strcmp(php.strtolower(p),php.strtolower(r))",
   "substr_count": "substr_count(t,r){const n=php.strval(r);if(\"\"===n)throw new Error(\"substr_count(): Argument #2 ($needle) cannot be empty\");return php.strval(t).split(n).length-1}",
-  "implode": "implode(r,i){if(void 0===i&&(i=r,r=\"\"),isArrayLike(r)&&!isArrayLike(i)){const a=r;r=i,i=a}return valuesOf(i).map(php.strval).join(php.strval(r))}",
-  "explode": "explode(t,e,n){const r=php.strval(t);if(\"\"===r)throw new Error(\"explode(): Argument #1 ($separator) cannot be empty\");const o=php.strval(e).split(r);if(null==n)return o;const l=php.intval(n);return l>0?o.length>l?o.slice(0,l-1).concat([o.slice(l-1).join(r)]):o:l<0?o.slice(0,l):[o.join(r)]}",
-  "sprintf": "sprintf",
+  "implode": "implode(r,e){if(void 0===e&&(e=r,r=\"\"),!isArrayLike(e))throw new TypeError(\"implode(): Argument #2 ($array) must be of type ?array, \"+typeName(e)+\" given\");return valuesOf(e).map(php.strval).join(php.strval(r))}",
+  "explode": "explode(t,e,n){const o=php.strval(t);if(\"\"===o)throw new Error(\"explode(): Argument #1 ($separator) cannot be empty\");const r=php.strval(e).split(o);if(void 0===n)return r;const p=php.intval(n);return p>0?r.length>p?r.slice(0,p-1).concat([r.slice(p-1).join(o)]):r:p<0?r.slice(0,p):[r.join(o)]}",
+  "sprintf": "sprintf(e,...t){const r=/%(?:(\\d+)\\$)?((?:[-+ 0]|'.)*)(\\d+)?(?:\\.(\\d+))?([bcdeEfFgGosuxX%])/g,a=php.strval(e);let n=0,s=0;for(const e of a.matchAll(r))\"%\"!==e[5]&&(s=Math.max(s,e[1]?Number(e[1]):++n));if(s>t.length){const e=new Error(`${s+1} arguments are required, ${t.length+1} given`);throw e.name=\"ArgumentCountError\",e}const o=e=>{const t=Math.trunc(php.intval(e));return t<0?BigInt.asUintN(64,BigInt(t)):t};let c=0;return a.replace(r,(e,r,a,n,s,i)=>{if(\"%\"===i)return\"%\";let l=\" \",g=!1,p=!1;for(let e=0;e<a.length;e++){const t=a[e];\"-\"===t?g=!0:\"+\"===t?p=!0:\"0\"===t?l=\"0\":\" \"===t?l=\" \":\"'\"===t&&(l=a[e+1],e++)}const h=r?t[Number(r)-1]:t[c++],u=void 0===s?6:Number(s);let b;switch(i){case\"d\":{const e=Math.trunc(php.intval(h));b=(e<0?\"-\":p?\"+\":\"\")+String(Math.abs(e));break}case\"e\":case\"E\":case\"f\":case\"F\":case\"g\":case\"G\":{const e=php.floatval(h),t=i.toLowerCase(),r=\"g\"===t?printfShortest(e,u||1):printfNumber(e,u,t);b=(e<0?\"-\":p?\"+\":\"\")+(\"E\"===i||\"G\"===i?r.toUpperCase():r);break}case\"s\":b=php.strval(h),void 0!==s&&(b=b.slice(0,u));break;case\"u\":b=String(o(h));break;case\"x\":b=o(h).toString(16);break;case\"X\":b=o(h).toString(16).toUpperCase();break;case\"o\":b=o(h).toString(8);break;case\"b\":b=o(h).toString(2);break;case\"c\":b=String.fromCharCode(php.intval(h))}if(void 0!==n&&b.length<Number(n)){const e=l.repeat(Number(n)-b.length);g?b+=\"0\"===l?\" \".repeat(e.length):e:b=\"0\"===l&&/^[+-]/.test(b)?b[0]+e+b.slice(1):e+b}return b})}",
   "number_format": "number_format(t,a,p,o){const r=void 0===a?0:php.intval(a),l=phpRound(php.floatval(t),r),v=Math.abs(l).toFixed(Math.max(0,r));let[d,e]=v.split(\".\");const h=void 0===o?\",\":php.strval(o);d=d.replace(/\\B(?=(\\d{3})+(?!\\d))/g,h);const n=void 0===p?\".\":php.strval(p);return(l<0&&0!==Number(v)?\"-\":\"\")+d+(e?n+e:\"\")}",
   "htmlspecialchars": "htmlspecialchars:e=>php.strval(e).replace(/&/g,\"&amp;\").replace(/</g,\"&lt;\").replace(/>/g,\"&gt;\").replace(/\"/g,\"&quot;\").replace(/'/g,\"&#039;\")",
   "nl2br": "nl2br:r=>php.strval(r).replace(/(\\r\\n|\\n\\r|\\n|\\r)/g,\"<br />$1\")",
-  "json_encode": "json_encode(e,o){const r=o||0;let t=JSON.stringify(void 0===e?null:e,null,128&r?4:void 0);return void 0!==t&&(64&r||(t=t.replace(/\\//g,\"\\\\/\")),256&r||(t=t.replace(/[\\u0080-￿]/g,e=>\"\\\\u\"+e.charCodeAt(0).toString(16).padStart(4,\"0\"))),t)}",
+  "json_encode": "json_encode(t,e){const o=e||0;let n=JSON.stringify(void 0===t?null:t,(t,e)=>\"function\"==typeof e?{}:e,128&o?4:void 0);return 64&o||(n=n.replace(/\\//g,\"\\\\/\")),256&o||(n=n.replace(/[\\u0080-￿]/g,t=>\"\\\\u\"+t.charCodeAt(0).toString(16).padStart(4,\"0\"))),n}",
   "json_decode": "json_decode(r){try{return JSON.parse(php.strval(r))}catch(r){return null}}",
   "is_numeric": "is_numeric:i=>\"number\"==typeof i||isNumericString(i)",
   "is_string": "is_string:i=>\"string\"==typeof i",
@@ -54,7 +55,7 @@
   "is_null": "is_null:l=>null==l",
   "is_scalar": "is_scalar:a=>[\"string\",\"number\",\"boolean\"].includes(typeof a)",
   "count": "count(e,r){const t=raw(e);if(Array.isArray(t)){const n=t!==e?t.length:Object.keys(t).length;return 1===r?valuesOf(t).reduce((e,r)=>e+(isArrayLike(r)?php.count(r,1):0),n):n}if(!isPlainObject(t))throw new TypeError(\"count(): Argument #1 ($value) must be of type Countable|array, \"+typeName(e)+\" given\");const n=Object.keys(t).length;return 1===r?valuesOf(t).reduce((e,r)=>e+(isArrayLike(r)?php.count(r,1):0),n):n}",
-  "array_map": "array_map(r,n,...t){if(t.length>0){const e=[n,...t].map(valuesOf),a=Math.max(...e.map(r=>r.length)),l=[];for(let n=0;n<a;n++){const t=e.map(r=>n<r.length?r[n]:null);l.push(null===r?t:r(...t))}return l}const e=raw(n);if(null===r)return valuesOf(e);if(Array.isArray(e)){const n=new Array(e.length);for(let t=0;t<e.length;t++)n[t]=r(e[t]);return n}return fromEntries(entriesOf(e).map(([n,t])=>[n,r(t)]),!0)}",
+  "array_map": "array_map(r,n,...t){if(t.length>0){const e=[n,...t].map(valuesOf),a=Math.max(...e.map(r=>r.length)),l=[];for(let n=0;n<a;n++){const t=e.map(r=>n<r.length?r[n]:null);l.push(null===r?t:r(...t))}return l}const e=raw(n);if(null===r)return fromEntries(entriesOf(e),!0);if(Array.isArray(e)){const n=new Array(e.length);for(let t=0;t<e.length;t++)n[t]=r(e[t]);return n}return fromEntries(entriesOf(e).map(([n,t])=>[n,r(t)]),!0)}",
   "array_filter": "array_filter(r,t){const e=raw(r),l=null==t?php.bool:r=>php.bool(t(r));if(Array.isArray(e)){const r={};let t=!0;for(let o=0;o<e.length;o++)l(e[o])?r[o]=e[o]:t=!1;return t?e.slice():r}const o=entriesOf(e).filter(([,r])=>l(r));return fromEntries(o,!0)}",
   "array_reduce": "array_reduce:(e,r,a)=>valuesOf(e).reduce((e,a)=>r(e,a),void 0===a?null:a)",
   "array_values": "array_values(r){const a=raw(r);return Array.isArray(a)?a.slice():valuesOf(a)}",
@@ -67,8 +68,8 @@
   "array_unique": "array_unique(r){const e=new Set,t=entriesOf(r).filter(([,r])=>{const t=php.strval(r);return!e.has(t)&&(e.add(t),!0)});return fromEntries(t,!0)}",
   "array_search": "array_search(r,e,a){for(const[f,n]of entriesOf(e))if(a?php.same(n,r):php.eq(n,r))return f;return!1}",
   "in_array": "in_array:(a,r,h)=>!1!==php.array_search(a,r,h)",
-  "array_key_exists": "array_key_exists:(r,a)=>(Array.isArray(a)||isPlainObject(a))&&Object.prototype.hasOwnProperty.call(a,String(r))",
-  "array_column": "array_column(o,n,r){const u=[],i={},l=null!=r;for(const s of valuesOf(o)){if(!isArrayLike(s))continue;const o=null===n?s:s[n];void 0!==o&&(l&&void 0!==s[r]?i[s[r]]=o:u.push(o))}return l?i:u}",
+  "array_key_exists": "array_key_exists(r,e){if(!isArrayLike(e))throw new TypeError(\"array_key_exists(): Argument #2 ($array) must be of type array, \"+typeName(e)+\" given\");return Object.prototype.hasOwnProperty.call(e,String(r))}",
+  "array_column": "array_column(n,o,t){const i=null!=t,r=i?{}:[];let u=0;for(const e of valuesOf(n)){if(!isArrayLike(e))continue;const n=null===o?e:e[o];if(void 0===n)continue;if(!i){r.push(n);continue}const c=void 0===e[t]?u:e[t];r[c]=n,/^(0|-?[1-9]\\d*)$/.test(String(c))&&(u=Math.max(u,Number(c)+1))}return r}",
   "array_fill": "array_fill(r,l,n){const t=php.intval(r),a=php.intval(l);if(0===t)return new Array(a).fill(n);const i={};for(let r=0;r<a;r++)i[t+r]=n;return i}",
   "array_chunk": "array_chunk(r,e,n){const t=php.intval(e);if(t<1)throw new Error(\"array_chunk(): Argument #2 ($length) must be greater than 0\");const a=entriesOf(r),o=[];for(let r=0;r<a.length;r+=t)o.push(fromEntries(a.slice(r,r+t),Boolean(n)));return o}",
   "array_diff": "array_diff(r,...a){const t=new Set(a.flatMap(r=>valuesOf(r).map(php.strval))),e=entriesOf(r).filter(([,r])=>!t.has(php.strval(r)));return fromEntries(e,!0)}",
@@ -81,8 +82,8 @@
   "range": "range(t,r,e){const o=void 0===e?1:Math.abs(toNumber(e));if(0===o)throw new Error(\"range(): Argument #3 ($step) cannot be 0\");if(\"string\"==typeof t&&\"string\"==typeof r&&1===t.length&&1===r.length&&!/\\d/.test(t+r)){const e=t.charCodeAt(0),n=r.charCodeAt(0),s=[];for(let t=e;e<=n?t<=n:t>=n;t+=e<=n?o:-o)s.push(String.fromCharCode(t));return s}const n=toNumber(t),s=toNumber(r),a=[];for(let t=n;n<=s?t<=s:t>=s;t+=n<=s?o:-o)a.push(t);return a}",
   "array_push": "array_push(r,...e){if(Array.isArray(r))return r.push(...e);if(isPlainObject(r)){for(const t of e){const e=Object.keys(r).filter(r=>/^(0|-?[1-9]\\d*)$/.test(r)).map(Number);r[e.length?Math.max(...e)+1:0]=t}return Object.keys(r).length}throw new TypeError(\"array_push(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
   "array_pop": "array_pop(r){if(Array.isArray(r)){const e=r.pop();return void 0===e?null:e}if(isPlainObject(r)){const e=Object.keys(r);if(!e.length)return null;const t=e[e.length-1],n=r[t];return delete r[t],n}throw new TypeError(\"array_pop(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
-  "array_shift": "array_shift(r){if(Array.isArray(r)){const e=r.shift();return void 0===e?null:e}if(isPlainObject(r)){const e=Object.keys(r);if(!e.length)return null;const t=r[e[0]];return delete r[e[0]],t}throw new TypeError(\"array_shift(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
-  "array_unshift": "array_unshift(r,...a){if(Array.isArray(r))return r.unshift(...a);throw new TypeError(\"array_unshift(): Argument #1 ($array) must be a list in browser code\")}",
+  "array_shift": "array_shift(r){if(Array.isArray(r)){const e=r.shift();return void 0===e?null:e}if(isPlainObject(r)){const e=entriesOf(r);return e.length?(relist(r,[],e.slice(1)),e[0][1]):null}throw new TypeError(\"array_shift(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
+  "array_unshift": "array_unshift(r,...e){if(Array.isArray(r))return r.unshift(...e);if(isPlainObject(r))return relist(r,e,entriesOf(r)),Object.keys(r).length;throw new TypeError(\"array_unshift(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
   "sort": "sort(r){if(!isArrayLike(r))throw new TypeError(\"sort(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\");return relist(r,valuesOf(r).sort(php.cmp)),!0}",
   "rsort": "rsort(r){if(!isArrayLike(r))throw new TypeError(\"rsort(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\");return relist(r,valuesOf(r).sort((r,e)=>php.cmp(e,r))),!0}",
   "usort": "usort(r,e){if(!isArrayLike(r))throw new TypeError(\"usort(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\");return relist(r,valuesOf(r).sort((r,t)=>php.intval(e(r,t)))),!0}",
@@ -103,7 +104,10 @@
  },
  "needs": {
   "phpRound": [],
-  "sprintf": [],
+  "printfNumber": [],
+  "printfShortest": [
+   "printfNumber"
+  ],
   "relist": [],
   "strlen": [],
   "mb_strlen": [],
@@ -153,6 +157,10 @@
   "substr_count": [],
   "implode": [],
   "explode": [],
+  "sprintf": [
+   "printfNumber",
+   "printfShortest"
+  ],
   "number_format": [
    "phpRound"
   ],
@@ -198,8 +206,12 @@
   "range": [],
   "array_push": [],
   "array_pop": [],
-  "array_shift": [],
-  "array_unshift": [],
+  "array_shift": [
+   "relist"
+  ],
+  "array_unshift": [
+   "relist"
+  ],
   "sort": [
    "relist"
   ],

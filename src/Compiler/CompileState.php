@@ -39,31 +39,26 @@ final class CompileState
     public readonly ?Emitter $client;
 
     /**
-     * @param ClientEnv|null $env the file's names and session; null only for markup compiled without a file
+     * @param ComponentDefinition|null $component null for markup outside components
+     * @param ClientEnv $env the file's names and session
      */
     public function __construct(
-        public readonly ?ComponentDefinition $component = null,
-        public readonly ?ClientEnv $env = null,
+        public readonly ?ComponentDefinition $component,
+        public readonly ClientEnv $env,
     ) {
-        $this->client = $component !== null && $env !== null ? new Emitter($env, $component) : null;
+        $this->client = $component !== null ? new Emitter($env, $component) : null;
     }
 
-    /** The component's fully qualified name, as registered and as used in the browser. */
+    /** The component's fully qualified name, as registered and as used in the browser ('' outside components). */
     public function componentFqn(): string
     {
-        if ($this->component === null) {
-            return '';
-        }
-        return $this->env !== null ? $this->env->unit->qualify($this->component->name) : $this->component->name;
+        return $this->component !== null ? $this->env->unit->qualify($this->component->name) : '';
     }
 
     /** Whether the expression reads state, or values computed from state, and so must update in the browser. */
     public function isReactiveExpression(JsxExprNode|string $expr): bool
     {
-        if ($this->component === null) {
-            return false;
-        }
-        $reactive = array_flip($this->component->reactiveNames());
+        $reactive = array_flip($this->component?->reactiveNames() ?? []);
         if ($reactive === []) {
             return false;
         }

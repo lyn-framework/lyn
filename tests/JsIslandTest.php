@@ -169,6 +169,22 @@ function IslandPicker(array $options, string $initial): mixed
     </div>;
 }
 
+function IslandShift(): mixed
+{
+    $items = state([['id' => 1, 'badge' => true, 'tags' => ['x', 'y'], 'w' => 10], ['id' => 2, 'badge' => false, 'tags' => [], 'w' => 20]]);
+    return <div>
+        <ul class="keyed">{array_map(fn($r) => <li key={$r['id']}><b>{$r['id']}</b>{$r['badge'] ? <i>new</i> : null}<span>{array_map(fn($t) => <em>{$t}</em>, $r['tags'])}</span><s style={'width:' . $r['w'] . 'px'}></s></li>, $items)}</ul>
+        <ol class="plain">{array_map(fn($r) => <li><b>{$r['id']}</b>{$r['badge'] ? <i>new</i> : null}<span>{array_map(fn($t) => <em>{$t}</em>, $r['tags'])}</span><s style={'width:' . $r['w'] . 'px'}></s></li>, $items)}</ol>
+        <button class="flip" onClick={() => {
+            foreach ($items as $k => $r) {
+                $items[$k]['badge'] = !$r['badge'];
+                $items[$k]['tags'] = $r['badge'] ? ['z'] : ['p', 'q', 'r'];
+                $items[$k]['w'] = $r['w'] + 1;
+            }
+        }}>flip</button>
+    </div>;
+}
+
 function IslandRows(): mixed
 {
     $rows = state([['id' => 1, 'name' => 'a', 'done' => false], ['id' => 2, 'name' => 'b', 'done' => false]]);
@@ -191,6 +207,23 @@ PHP;
 
     /** component => [props, scenario JS (async body; has $, $$, errors, settle, assert, fetchCalls, nextFetch)] */
     private const SCENARIOS = [
+        'IslandShift' => [[], <<<'JS'
+            // Each row as its elements: a badge that comes and goes moves the parts after it
+            const shape = (list) => $(list).querySelectorAll('li').map((li) => li.childNodes.filter((n) => n.nodeType === 1).map((n) =>
+                n.tagName === 'SPAN' ? 'span[' + n.querySelectorAll('em').map((e) => e.textContent).join(',') + ']'
+                : n.tagName === 'S' ? 's:' + n.getAttribute('style') : n.tagName.toLowerCase()).join(' ')).join(' | ');
+            const both = (expected, why) => {
+                assert.strictEqual(shape('ul[class="keyed"]'), expected, 'keyed rows: ' + why);
+                assert.strictEqual(shape('ol[class="plain"]'), expected, 'rows without keys: ' + why);
+            };
+            both('b i span[x,y] s:width:10px | b span[] s:width:20px', 'from the server');
+            $('button[class="flip"]').click();
+            await settle();
+            both('b span[z] s:width:11px | b i span[p,q,r] s:width:21px', 'a badge going and coming');
+            $('button[class="flip"]').click();
+            await settle();
+            both('b i span[p,q,r] s:width:12px | b span[z] s:width:22px', 'and back, with the parts after it updated');
+        JS],
         'IslandRows' => [[], <<<'JS'
             const ems = () => $('ul').querySelectorAll('em');
             const spans = () => $('ul').querySelectorAll('span');

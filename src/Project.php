@@ -439,10 +439,7 @@ final class Project implements SymbolSource
             $out[] = $problem;
         }
         foreach ($this->serverFunctions() as $fqn => $info) {
-            $symbol = $this->table?->get($fqn);
-            if ($symbol === null) {
-                continue;
-            }
+            $symbol = $this->tableOrRefresh()->get($fqn); // serverFunctions() lists only declared functions
             foreach ($symbol->params as $param) {
                 $problem = self::browserParamProblem($param);
                 if ($problem === null) {
@@ -691,11 +688,8 @@ final class Project implements SymbolSource
 
     private function requireFile(string $path): void
     {
-        $manifest = $this->manifestOrRefresh();
-        $entry = $manifest['files'][$path] ?? null;
-        if ($entry === null) {
-            throw new RuntimeException("{$path} is not part of the Lyn project");
-        }
+        // $path is a symbol's file, and symbols come from the manifest's files
+        $entry = $this->manifestOrRefresh()['files'][$path];
         if ($entry['error'] !== null) {
             throw self::errorFromArray($entry['error']);
         }
@@ -786,7 +780,6 @@ final class Project implements SymbolSource
                 $manifest['files'][$path]['compiledHash'] = null; // recompile now that it is usable
             }
         }
-        $this->table = $table;
 
         // 3. Compile what is stale
         foreach ($manifest['files'] as $path => $entry) {
@@ -812,7 +805,9 @@ final class Project implements SymbolSource
         if ($changed || $this->manifest === null) {
             $this->writeManifest($manifest);
         }
+        // Set together, once the manifest is written: every symbol's file is in the manifest
         $this->manifest = $manifest;
+        $this->table = $table;
     }
 
     /**
@@ -1014,7 +1009,8 @@ final class Project implements SymbolSource
     private function writeAtomic(string $path, string $contents): void
     {
         $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
-        if (file_put_contents($tmp, $contents) === false || !rename($tmp, $path)) {
+        // A failure is reported by the exception below, not by PHP's warning
+        if (@file_put_contents($tmp, $contents) === false || !@rename($tmp, $path)) {
             @unlink($tmp);
             throw new RuntimeException("Cannot write {$path}");
         }

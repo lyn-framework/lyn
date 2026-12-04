@@ -52,11 +52,7 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
     let next = fp;
     while (next) {
       hmr.pending = null;
-      try {
-        await hmrApply(next);
-      } catch (_) {
-        // the page couldn't be fetched: the next change tries again
-      }
+      await hmrApply(next); // a page that can't be fetched leaves things as they are: the next change tries again
       next = hmr.pending;
     }
   }
@@ -125,6 +121,7 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
     }
   }
 
+  /** A copy of an island's state as JSON has it; undefined when it has none (it stayed static) or holds what JSON can't (the window). */
   function plain(value) {
     try {
       return JSON.parse(JSON.stringify(value));
@@ -139,13 +136,13 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
   }
 
   function clock() {
-    return global.performance && typeof global.performance.now === 'function' ? global.performance.now() : Date.now();
+    return global.performance.now();
   }
 
   /** Milliseconds by name from a Server-Timing header ("lyn-compile;dur=1.2, lyn-render;dur=0.4"). */
   function serverTiming(header) {
     const out = {};
-    for (const part of String(header || '').split(',')) {
+    for (const part of header.split(',')) {
       const m = /^\s*lyn-([a-z]+).*?;\s*dur=([\d.]+)/.exec(part);
       if (m) out[m[1]] = +m[2];
     }
@@ -167,7 +164,7 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
       showOverlay(next ? errorText(next) : 'HTTP ' + page.status);
       return;
     }
-    if (!next.querySelector('meta[name="lyn-hmr"]') || !next.body || !document.body) {
+    if (!next.querySelector('meta[name="lyn-hmr"]')) {
       global.location.reload(); // not a page Lyn rendered as a whole (a Blade view): reload it
       return;
     }
@@ -177,7 +174,7 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
     const saved = Object.create(null);
     for (const el of Array.from(document.querySelectorAll('[data-pe-id]'))) {
       const comp = el.getAttribute('data-pe-comp');
-      (saved[comp] = saved[comp] || []).push(el.__peState ? plain(el.__peState) : null);
+      (saved[comp] = saved[comp] || []).push(plain(el.__peState));
     }
     const restored = [];
     const seen = Object.create(null);
@@ -185,16 +182,12 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
       const comp = el.getAttribute('data-pe-comp');
       const index = seen[comp] = (seen[comp] || 0) + 1;
       const old = saved[comp] && saved[comp][index - 1];
+      if (!old) continue; // a new island, or one whose state can't be kept
+      // Every island has its state script, as Lyn\Runtime\ComponentContext writes it
       const script = next.querySelector('script[type="application/json"][data-pe-state="' + el.getAttribute('data-pe-id') + '"]');
-      if (!old || !script) continue;
-      let data;
-      try {
-        data = JSON.parse(script.textContent || '{}');
-      } catch (_) {
-        continue;
-      }
+      const data = JSON.parse(script.textContent);
       let changed = false;
-      for (const key of Object.keys(data.state || {})) {
+      for (const key of Object.keys(data.state)) {
         if (key in old && sameShape(old[key], data.state[key]) && JSON.stringify(old[key]) !== JSON.stringify(data.state[key])) {
           data.state[key] = old[key];
           changed = true;
@@ -208,15 +201,15 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
 
     const x = global.scrollX || 0;
     const y = global.scrollY || 0;
-    document.title = next.title || (next.querySelector('title') ? next.querySelector('title').textContent : '');
+    document.title = next.title;
     for (const meta of Array.from(next.querySelectorAll('meta[name]'))) {
-      if (meta.getAttribute('name').indexOf('lyn-') === 0) setMeta(meta.getAttribute('name'), meta.getAttribute('content') || '');
+      if (meta.getAttribute('name').indexOf('lyn-') === 0) setMeta(meta.getAttribute('name'), meta.getAttribute('content'));
     }
     mergeHead(next);
 
     const body = document.body;
     for (const node of Array.from(body.childNodes)) {
-      if (node === nav.announcer || node === hmr.overlay) continue;
+      if (node === nav.announcer) continue; // (the error overlay is already gone)
       if (node.nodeType === 1 && node.tagName === 'SCRIPT' && node.hasAttribute('data-lyn-runtime')) continue;
       body.removeChild(node);
     }
@@ -260,12 +253,11 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
     const title = doc.querySelector('title') ? doc.querySelector('title').textContent.trim() : '';
     if (title && title !== 'Lyn error') return title;
     const pre = doc.querySelector('pre');
-    const text = (pre ? pre.textContent : (doc.body ? doc.body.textContent : '')) || '';
+    const text = pre ? pre.textContent : doc.body.textContent;
     return text.replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000) || 'The server answered with an error';
   }
 
   function showOverlay(message) {
-    if (!document.body) return;
     if (!hmr.overlay) {
       const el = document.createElement('div');
       el.setAttribute('data-lyn-hmr-overlay', '');

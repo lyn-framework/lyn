@@ -33,11 +33,7 @@ final class HmrBinary
 
     public static function os(): string
     {
-        return match (PHP_OS_FAMILY) {
-            'Darwin' => 'darwin',
-            'Windows' => 'windows',
-            default => 'linux',
-        };
+        return ['Darwin' => 'darwin', 'Windows' => 'windows'][PHP_OS_FAMILY] ?? 'linux';
     }
 
     public static function arch(): string
@@ -142,7 +138,7 @@ final class HmrBinary
             @sapi_windows_set_ctrl_handler(static function (): void {}, true);
         }
         // No descriptors given: the command inherits this terminal's (passing STDOUT would rewind a log file)
-        $process = proc_open($command, [], $pipes);
+        $process = @proc_open($command, [], $pipes); // (its warning would only repeat the error below)
         if (!is_resource($process)) {
             throw new RuntimeException('Could not start ' . $command[0]);
         }
@@ -186,12 +182,13 @@ final class HmrBinary
         }
 
         $dir ??= self::installDir();
-        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+        // (@: PHP's warnings would only repeat these errors)
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
             throw new RuntimeException("Can't create {$dir}");
         }
         $path = $dir . DIRECTORY_SEPARATOR . $name;
         $tmp = $path . '.download';
-        if (file_put_contents($tmp, $binary) === false || !rename($tmp, $path)) {
+        if (@file_put_contents($tmp, $binary) === false || !@rename($tmp, $path)) {
             @unlink($tmp);
             throw new RuntimeException("Can't write {$path}");
         }

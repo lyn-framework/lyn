@@ -247,14 +247,15 @@
     if (Number.isNaN(v)) return 'NAN';
     if (v === Infinity) return 'INF';
     if (v === -Infinity) return '-INF';
-    if (Number.isInteger(v) && Math.abs(v) < 1e15) return String(v);
-    let s = String(v);
-    if (s.includes('e')) {
-      let [mant, exp] = s.split('e');
-      if (!mant.includes('.')) mant += '.0';
-      s = mant + 'E' + (exp[0] === '-' ? '-' : '+') + exp.replace(/^[+-]/, '');
-    }
-    return s;
+    // A whole number is written as an int: JSON gives the browser the same number for PHP's 2 and 2.0
+    if (Number.isInteger(v) && Math.abs(v) < 1e21) return String(v);
+    // Other numbers as PHP writes a float (its precision setting, 14): 14 significant digits, so 0.1 + 0.2 is
+    // "0.3", in exponent form below 0.0001 and from 1e14 on ("1.5E-7")
+    const [mant, e] = v.toExponential(13).split('e');
+    const exp = Number(e);
+    if (exp >= -4 && exp < 14) return String(Number(mant + 'e' + exp));
+    const digits = mant.replace(/\.?0+$/, '');
+    return (digits.includes('.') ? digits : digits + '.0') + 'E' + (exp < 0 ? '-' : '+') + Math.abs(exp);
   }
 
   function utf8Length(s) {
@@ -311,15 +312,13 @@
           const m = s.match(LEADING_NUMERIC_RE);
           return m ? Math.trunc(Number(m[0])) : 0;
         }
+        // Prefixes as PHP reads them: 0x with base 16, 0b with base 2, and with base 0 those and a leading 0 (octal)
         let radix = b;
-        if (b === 0 || b === 16) {
-          if (/^[+-]?0x/i.test(s)) { s = s.replace(/0x/i, ''); radix = 16; }
-          else if (b === 0 && /^[+-]?0b/i.test(s)) { s = s.replace(/0b/i, ''); radix = 2; }
-          else if (b === 0 && /^[+-]?0o?[0-7]/i.test(s)) { s = s.replace(/0o?/i, ''); radix = 8; }
-          else if (b === 0) radix = 10;
-        }
+        if ((b === 0 || b === 16) && /^[+-]?0x/i.test(s)) { s = s.replace(/0x/i, ''); radix = 16; }
+        else if ((b === 0 || b === 2) && /^[+-]?0b/i.test(s)) { s = s.replace(/0b/i, ''); radix = 2; }
+        else if (b === 0) radix = /^[+-]?0/.test(s) ? 8 : 10;
         const n = parseInt(s, radix);
-        return Number.isNaN(n) ? 0 : n;
+        return n || 0; // not NaN or -0
       }
       if (v === true) return 1;
       if (isArrayLike(v)) return php.bool(v) ? 1 : 0;
@@ -471,7 +470,8 @@
       const set = (obj, i) => {
         if (obj === null || obj === undefined) obj = [];
         if (typeof obj !== 'object') throw new TypeError('Cannot use a scalar value as an array');
-        const key = keys[i];
+        // PHP's keys: true is 1, false is 0, null is ''
+        const key = keys[i] === true ? 1 : keys[i] === false ? 0 : (keys[i] === null || keys[i] === undefined ? '' : keys[i]);
         const last = i === keys.length - 1;
         const cur = obj[key];
         if (last && onlyIfNull && cur !== null && cur !== undefined) return obj;
@@ -483,7 +483,7 @@
             return obj;
           }
           const map = Object.assign({}, obj);
-          map[key === null || key === undefined ? '' : (key === true ? 1 : (key === false ? 0 : key))] = v;
+          map[key] = v;
           return map;
         }
         obj[key] = v;
@@ -597,8 +597,13 @@
   // ---------------------------------------------------------------------------------------------
   // Islands
 
+  /** What a text binding shows, as the server writes it (Html::text): nothing for a bool, an array's values. */
+  function textOf(v) {
+    if (typeof v === 'boolean') return '';
+    return v !== null && typeof v === 'object' && isArrayLike(v) ? valuesOf(v).map(textOf).join('') : php.strval(v);
+  }
+
   function findStateScript(id) {
-    if (typeof document.querySelector !== 'function') return null;
     const sel = 'script[type="application/json"][data-pe-state="' + (global.CSS && CSS.escape ? CSS.escape(id) : id) + '"]';
     return document.querySelector(sel);
   }
@@ -614,7 +619,7 @@
     let initial = { state: {}, props: {} };
     if (stateScript) {
       try {
-        initial = JSON.parse(stateScript.textContent || '{}');
+        initial = JSON.parse(stateScript.textContent);
       } catch (err) {
         report(err, compName, 'reading the server state (the island stays static)');
         return;
@@ -665,11 +670,11 @@
       const marked = Array.from(rootEl.querySelectorAll('[data-pe-h]'));
       if (rootEl.hasAttribute('data-pe-h')) marked.push(rootEl);
       for (const el of marked) {
-        for (const token of (el.getAttribute('data-pe-h') || '').split(/\s+/)) {
+        for (const token of el.getAttribute('data-pe-h').split(/\s+/)) {
           const parts = token.split(':');
           if (parts.length !== 3 || parts[0] !== id) continue;
+          // The compiler gives def.handlers every handler id this island's markup marks elements with
           const fn = def.handlers[parts[1]];
-          if (typeof fn !== 'function') continue;
           el.addEventListener(parts[2], (e) => runHandler(fn, [state, props, e], compName, parts[2] + ' handler'));
         }
       }
@@ -687,7 +692,7 @@
       if (parentEl && parentEl.closest('[data-pe-id]') !== rootEl) {
         continue;
       }
-      const text = comment.nodeValue || '';
+      const text = comment.nodeValue;
       if (text.startsWith('pe:t:')) {
         const slotId = text.slice(5);
         let next = comment.nextSibling;
@@ -714,7 +719,7 @@
         const node = textSlots.get(slotId);
         if (!node) continue;
         try {
-          const str = php.strval(fn(state, props));
+          const str = textOf(fn(state, props));
           if (node.nodeValue !== str) {
             node.nodeValue = str;
           }

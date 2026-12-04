@@ -6,8 +6,24 @@
 php tests/run.php
 ```
 
+`php tests/run.php Compiler Parity` runs only the suites whose names contain one of those words.
+
 Node.js is needed for the browser, parity and island tests; they are skipped without it. The Laravel adapter is
-tested against stand-ins for the few Laravel classes it uses; Laravel itself is not a dependency.
+tested against stand-ins for the few Laravel classes it uses (`tests/laravel`); Laravel itself is not a
+dependency.
+
+### Coverage
+
+```bash
+php tests/coverage.php             # every file's coverage, then the lines no test runs
+php tests/coverage.php --min=100   # fails below 100%
+```
+
+It covers both halves: `src/` (PHP, recorded by phpdbg, which comes with PHP: no Xdebug or PCOV needed) and
+the browser runtime in `runtime/` (recorded by V8 in the Node processes the tests start, which run an
+unminified build of it). A runtime line counts as run only when all of it ran: a `||` fallback or a ternary
+branch that no test takes leaves its line uncovered. `--only=src/Compiler` limits the report to files under
+that path, and suite names work as they do for `tests/run.php`.
 
 ## The browser runtime
 
