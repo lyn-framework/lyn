@@ -118,9 +118,13 @@ class FakeElement extends FakeNode {
   }
   dispatchEvent(ev) {
     ev.target = ev.target || this;
-    ev.currentTarget = this;
     ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
-    for (const fn of [...(this.listeners.get(ev.type) || [])]) fn(ev);
+    ev.stopPropagation = ev.stopPropagation || (() => { ev.cancelBubble = true; });
+    for (let cur = this; cur && !ev.cancelBubble; cur = cur.parentNode) {
+      if (cur.nodeType !== 1) continue;
+      ev.currentTarget = cur;
+      for (const fn of [...(cur.listeners.get(ev.type) || [])]) fn(ev);
+    }
     return true;
   }
   click() { return this.dispatchEvent({ type: 'click' }); }

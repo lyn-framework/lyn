@@ -73,6 +73,18 @@
     });
   }
 
+  // Makes arr (changed in place, for sort() and the like) hold values with keys 0, 1, 2...: a list, or a map
+  // that is one in all but name
+  function relist(arr, values) {
+    if (Array.isArray(arr)) {
+      arr.length = 0;
+      arr.push(...values);
+      return;
+    }
+    for (const k of Object.keys(arr)) delete arr[k];
+    for (let i = 0; i < values.length; i++) arr[i] = values[i];
+  }
+
   return {
     // --- strings
     strlen(s) { return utf8Length(php.strval(s)); },
@@ -260,11 +272,17 @@
 
     // --- arrays
     count(v, mode) {
-      if (!isArrayLike(v)) {
+      const r = raw(v);
+      if (Array.isArray(r)) {
+        const n = r !== v ? r.length : Object.keys(r).length;
+        if (mode === 1) return valuesOf(r).reduce((acc, item) => acc + (isArrayLike(item) ? php.count(item, 1) : 0), n);
+        return n;
+      }
+      if (!isPlainObject(r)) {
         throw new TypeError('count(): Argument #1 ($value) must be of type Countable|array, ' + typeName(v) + ' given');
       }
-      const n = Object.keys(raw(v)).length; // raw: a state list's keys without going through its proxy
-      if (mode === 1) return valuesOf(v).reduce((acc, item) => acc + (isArrayLike(item) ? php.count(item, 1) : 0), n);
+      const n = Object.keys(r).length;
+      if (mode === 1) return valuesOf(r).reduce((acc, item) => acc + (isArrayLike(item) ? php.count(item, 1) : 0), n);
       return n;
     },
     array_map(cb, arr, ...more) {
@@ -279,19 +297,37 @@
         }
         return out;
       }
-      if (cb === null) return valuesOf(arr);
-      if (Array.isArray(arr) && arr.length === Object.keys(raw(arr)).length) return arr.map((v) => cb(v));
-      return fromEntries(entriesOf(arr).map(([k, v]) => [k, cb(v)]), true);
+      const r = raw(arr);
+      if (cb === null) return valuesOf(r);
+      if (Array.isArray(r)) {
+        const out = new Array(r.length);
+        for (let i = 0; i < r.length; i++) out[i] = cb(r[i]);
+        return out;
+      }
+      return fromEntries(entriesOf(r).map(([k, v]) => [k, cb(v)]), true);
     },
     array_filter(arr, cb) {
+      const r = raw(arr);
       const test = cb === undefined || cb === null ? php.bool : (v) => php.bool(cb(v));
-      const kept = entriesOf(arr).filter(([, v]) => test(v));
+      if (Array.isArray(r)) {
+        const out = {};
+        let all = true;
+        for (let i = 0; i < r.length; i++) {
+          if (test(r[i])) out[i] = r[i];
+          else all = false;
+        }
+        return all ? r.slice() : out;
+      }
+      const kept = entriesOf(r).filter(([, v]) => test(v));
       return fromEntries(kept, true);
     },
     array_reduce(arr, cb, initial) {
       return valuesOf(arr).reduce((acc, v) => cb(acc, v), initial === undefined ? null : initial);
     },
-    array_values(arr) { return valuesOf(arr); },
+    array_values(arr) {
+      const r = raw(arr);
+      return Array.isArray(r) ? r.slice() : valuesOf(r);
+    },
     array_keys(arr) { return keysOf(arr); },
     array_merge(...arrays) {
       if (arrays.every((a) => Array.isArray(a))) return [].concat(...arrays.map(valuesOf));
@@ -440,24 +476,18 @@
       throw new TypeError('array_unshift(): Argument #1 ($array) must be a list in browser code');
     },
     sort(arr) {
-      if (!Array.isArray(arr)) throw new TypeError('sort(): Argument #1 ($array) must be a list in browser code');
-      const sorted = valuesOf(arr).sort(php.cmp);
-      arr.length = 0;
-      arr.push(...sorted);
+      if (!isArrayLike(arr)) throw new TypeError('sort(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');
+      relist(arr, valuesOf(arr).sort(php.cmp));
       return true;
     },
     rsort(arr) {
-      if (!Array.isArray(arr)) throw new TypeError('rsort(): Argument #1 ($array) must be a list in browser code');
-      const sorted = valuesOf(arr).sort((a, b) => php.cmp(b, a));
-      arr.length = 0;
-      arr.push(...sorted);
+      if (!isArrayLike(arr)) throw new TypeError('rsort(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');
+      relist(arr, valuesOf(arr).sort((a, b) => php.cmp(b, a)));
       return true;
     },
     usort(arr, cb) {
-      if (!Array.isArray(arr)) throw new TypeError('usort(): Argument #1 ($array) must be a list in browser code');
-      const sorted = valuesOf(arr).sort((a, b) => php.intval(cb(a, b)));
-      arr.length = 0;
-      arr.push(...sorted);
+      if (!isArrayLike(arr)) throw new TypeError('usort(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');
+      relist(arr, valuesOf(arr).sort((a, b) => php.intval(cb(a, b))));
       return true;
     },
 
@@ -487,8 +517,8 @@
     pi() { return Math.PI; },
     rand(min, max) {
       if (min === undefined) return Math.floor(Math.random() * 2147483648);
-      const lo = php.intval(min);
-      const hi = php.intval(max);
+      const lo = typeof min === 'number' ? Math.trunc(min) : php.intval(min);
+      const hi = typeof max === 'number' ? Math.trunc(max) : php.intval(max);
       return lo + Math.floor(Math.random() * (hi - lo + 1));
     },
     random_int(min, max) {

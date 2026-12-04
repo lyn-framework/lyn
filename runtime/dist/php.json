@@ -2,7 +2,8 @@
  "params": "{php,global,entriesOf,fromEntries,isArrayLike,isNumericString,isPlainObject,keysOf,raw,toNumber,typeName,utf8Length,valuesOf}",
  "helpers": {
   "phpRound": "function phpRound(o,t){const n=t||0,r=Math.pow(10,n),a=Math.abs(o)*r,h=Number(a.toPrecision(15)),u=Math.floor(h+.5)/r;return o<0?-u:u}",
-  "sprintf": "function sprintf(t,...e){let a=0;return php.strval(t).replace(/%(?:(\\d+)\\$)?([-+ 0]|'.)*(\\d+)?(?:\\.(\\d+))?([bcdeEfFgGosuxX%])/g,(t,r,n,c,p,o)=>{if(\"%\"===o)return\"%\";const s=(t.match(/^%(?:\\d+\\$)?((?:[-+ 0]|'.)*)/)||[\"\",\"\"])[1];let i=\" \",h=!1,l=!1;for(let t=0;t<s.length;t++){const e=s[t];\"-\"===e?h=!0:\"+\"===e?l=!0:\"0\"===e?i=\"0\":\" \"===e?i=\" \":\"'\"===e&&(i=s[t+1],t++)}const b=r?e[Number(r)-1]:e[a++];if(void 0===b)throw new Error(\"sprintf(): too few arguments\");let u;switch(o){case\"d\":{const t=Math.trunc(php.intval(b));u=(t<0?\"-\":l?\"+\":\"\")+String(Math.abs(t));break}case\"u\":u=String(Math.abs(Math.trunc(php.intval(b))));break;case\"f\":case\"F\":{const t=php.floatval(b);u=(l&&t>=0?\"+\":\"\")+phpRound(t,void 0===p?6:Number(p)).toFixed(void 0===p?6:Number(p));break}case\"e\":case\"E\":u=php.floatval(b).toExponential(void 0===p?6:Number(p)).replace(\"e\",\"E\"===o?\"E\":\"e\");break;case\"g\":case\"G\":u=String(php.floatval(b));break;case\"s\":u=php.strval(b),void 0!==p&&(u=u.slice(0,Number(p)));break;case\"x\":u=Math.trunc(php.intval(b)).toString(16);break;case\"X\":u=Math.trunc(php.intval(b)).toString(16).toUpperCase();break;case\"o\":u=Math.trunc(php.intval(b)).toString(8);break;case\"b\":u=Math.trunc(php.intval(b)).toString(2);break;case\"c\":u=String.fromCharCode(php.intval(b));break;default:u=\"\"}if(void 0!==c&&u.length<Number(c)){const t=i.repeat(Number(c)-u.length);h?u+=\"0\"===i?\" \".repeat(t.length):t:u=\"0\"===i&&/^[+-]/.test(u)?u[0]+t+u.slice(1):t+u}return u})}"
+  "sprintf": "function sprintf(t,...e){let a=0;return php.strval(t).replace(/%(?:(\\d+)\\$)?([-+ 0]|'.)*(\\d+)?(?:\\.(\\d+))?([bcdeEfFgGosuxX%])/g,(t,r,n,c,p,o)=>{if(\"%\"===o)return\"%\";const s=(t.match(/^%(?:\\d+\\$)?((?:[-+ 0]|'.)*)/)||[\"\",\"\"])[1];let i=\" \",h=!1,l=!1;for(let t=0;t<s.length;t++){const e=s[t];\"-\"===e?h=!0:\"+\"===e?l=!0:\"0\"===e?i=\"0\":\" \"===e?i=\" \":\"'\"===e&&(i=s[t+1],t++)}const b=r?e[Number(r)-1]:e[a++];if(void 0===b)throw new Error(\"sprintf(): too few arguments\");let u;switch(o){case\"d\":{const t=Math.trunc(php.intval(b));u=(t<0?\"-\":l?\"+\":\"\")+String(Math.abs(t));break}case\"u\":u=String(Math.abs(Math.trunc(php.intval(b))));break;case\"f\":case\"F\":{const t=php.floatval(b);u=(l&&t>=0?\"+\":\"\")+phpRound(t,void 0===p?6:Number(p)).toFixed(void 0===p?6:Number(p));break}case\"e\":case\"E\":u=php.floatval(b).toExponential(void 0===p?6:Number(p)).replace(\"e\",\"E\"===o?\"E\":\"e\");break;case\"g\":case\"G\":u=String(php.floatval(b));break;case\"s\":u=php.strval(b),void 0!==p&&(u=u.slice(0,Number(p)));break;case\"x\":u=Math.trunc(php.intval(b)).toString(16);break;case\"X\":u=Math.trunc(php.intval(b)).toString(16).toUpperCase();break;case\"o\":u=Math.trunc(php.intval(b)).toString(8);break;case\"b\":u=Math.trunc(php.intval(b)).toString(2);break;case\"c\":u=String.fromCharCode(php.intval(b));break;default:u=\"\"}if(void 0!==c&&u.length<Number(c)){const t=i.repeat(Number(c)-u.length);h?u+=\"0\"===i?\" \".repeat(t.length):t:u=\"0\"===i&&/^[+-]/.test(u)?u[0]+t+u.slice(1):t+u}return u})}",
+  "relist": "function relist(e,r){if(Array.isArray(e))return e.length=0,void e.push(...r);for(const r of Object.keys(e))delete e[r];for(let t=0;t<r.length;t++)e[t]=r[t]}"
  },
  "functions": {
   "strlen": "strlen:t=>utf8Length(php.strval(t))",
@@ -52,11 +53,11 @@
   "is_array": "is_array:r=>isArrayLike(r)",
   "is_null": "is_null:l=>null==l",
   "is_scalar": "is_scalar:a=>[\"string\",\"number\",\"boolean\"].includes(typeof a)",
-  "count": "count(e,r){if(!isArrayLike(e))throw new TypeError(\"count(): Argument #1 ($value) must be of type Countable|array, \"+typeName(e)+\" given\");const t=Object.keys(raw(e)).length;return 1===r?valuesOf(e).reduce((e,r)=>e+(isArrayLike(r)?php.count(r,1):0),t):t}",
-  "array_map": "array_map(a,r,...e){if(e.length>0){const l=[r,...e].map(valuesOf),n=Math.max(...l.map(a=>a.length)),t=[];for(let r=0;r<n;r++){const e=l.map(a=>r<a.length?a[r]:null);t.push(null===a?e:a(...e))}return t}return null===a?valuesOf(r):Array.isArray(r)&&r.length===Object.keys(raw(r)).length?r.map(r=>a(r)):fromEntries(entriesOf(r).map(([r,e])=>[r,a(e)]),!0)}",
-  "array_filter": "array_filter(r,o){const e=null==o?php.bool:r=>php.bool(o(r)),l=entriesOf(r).filter(([,r])=>e(r));return fromEntries(l,!0)}",
+  "count": "count(e,r){const t=raw(e);if(Array.isArray(t)){const n=t!==e?t.length:Object.keys(t).length;return 1===r?valuesOf(t).reduce((e,r)=>e+(isArrayLike(r)?php.count(r,1):0),n):n}if(!isPlainObject(t))throw new TypeError(\"count(): Argument #1 ($value) must be of type Countable|array, \"+typeName(e)+\" given\");const n=Object.keys(t).length;return 1===r?valuesOf(t).reduce((e,r)=>e+(isArrayLike(r)?php.count(r,1):0),n):n}",
+  "array_map": "array_map(r,n,...t){if(t.length>0){const e=[n,...t].map(valuesOf),a=Math.max(...e.map(r=>r.length)),l=[];for(let n=0;n<a;n++){const t=e.map(r=>n<r.length?r[n]:null);l.push(null===r?t:r(...t))}return l}const e=raw(n);if(null===r)return valuesOf(e);if(Array.isArray(e)){const n=new Array(e.length);for(let t=0;t<e.length;t++)n[t]=r(e[t]);return n}return fromEntries(entriesOf(e).map(([n,t])=>[n,r(t)]),!0)}",
+  "array_filter": "array_filter(r,t){const e=raw(r),l=null==t?php.bool:r=>php.bool(t(r));if(Array.isArray(e)){const r={};let t=!0;for(let o=0;o<e.length;o++)l(e[o])?r[o]=e[o]:t=!1;return t?e.slice():r}const o=entriesOf(e).filter(([,r])=>l(r));return fromEntries(o,!0)}",
   "array_reduce": "array_reduce:(e,r,a)=>valuesOf(e).reduce((e,a)=>r(e,a),void 0===a?null:a)",
-  "array_values": "array_values:a=>valuesOf(a)",
+  "array_values": "array_values(r){const a=raw(r);return Array.isArray(a)?a.slice():valuesOf(a)}",
   "array_keys": "array_keys:a=>keysOf(a)",
   "array_merge": "array_merge(...r){if(r.every(r=>Array.isArray(r)))return[].concat(...r.map(valuesOf));const e={};let t=0;for(const o of r)for(const[r,a]of entriesOf(o))\"number\"==typeof r?e[t++]=a:e[r]=a;return fromEntries(Object.keys(e).map(r=>[/^(0|[1-9]\\d*)$/.test(r)?Number(r):r,e[r]]),!0)}",
   "array_slice": "array_slice(t,e,n,a){const l=entriesOf(t);let r=php.intval(e);r<0&&(r=Math.max(0,l.length+r));let s=l.length;if(null!=n){const t=php.intval(n);s=t<0?l.length+t:r+t}const i=l.slice(r,Math.max(r,s));return a||i.some(([t])=>\"string\"==typeof t)?fromEntries(i.map(([t,e])=>[t,e]),!0):i.map(([,t])=>t)}",
@@ -82,9 +83,9 @@
   "array_pop": "array_pop(r){if(Array.isArray(r)){const e=r.pop();return void 0===e?null:e}if(isPlainObject(r)){const e=Object.keys(r);if(!e.length)return null;const t=e[e.length-1],n=r[t];return delete r[t],n}throw new TypeError(\"array_pop(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
   "array_shift": "array_shift(r){if(Array.isArray(r)){const e=r.shift();return void 0===e?null:e}if(isPlainObject(r)){const e=Object.keys(r);if(!e.length)return null;const t=r[e[0]];return delete r[e[0]],t}throw new TypeError(\"array_shift(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\")}",
   "array_unshift": "array_unshift(r,...a){if(Array.isArray(r))return r.unshift(...a);throw new TypeError(\"array_unshift(): Argument #1 ($array) must be a list in browser code\")}",
-  "sort": "sort(r){if(!Array.isArray(r))throw new TypeError(\"sort(): Argument #1 ($array) must be a list in browser code\");const s=valuesOf(r).sort(php.cmp);return r.length=0,r.push(...s),!0}",
-  "rsort": "rsort(r){if(!Array.isArray(r))throw new TypeError(\"rsort(): Argument #1 ($array) must be a list in browser code\");const s=valuesOf(r).sort((r,s)=>php.cmp(s,r));return r.length=0,r.push(...s),!0}",
-  "usort": "usort(r,t){if(!Array.isArray(r))throw new TypeError(\"usort(): Argument #1 ($array) must be a list in browser code\");const s=valuesOf(r).sort((r,s)=>php.intval(t(r,s)));return r.length=0,r.push(...s),!0}",
+  "sort": "sort(r){if(!isArrayLike(r))throw new TypeError(\"sort(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\");return relist(r,valuesOf(r).sort(php.cmp)),!0}",
+  "rsort": "rsort(r){if(!isArrayLike(r))throw new TypeError(\"rsort(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\");return relist(r,valuesOf(r).sort((r,e)=>php.cmp(e,r))),!0}",
+  "usort": "usort(r,e){if(!isArrayLike(r))throw new TypeError(\"usort(): Argument #1 ($array) must be of type array, \"+typeName(r)+\" given\");return relist(r,valuesOf(r).sort((r,t)=>php.intval(e(r,t)))),!0}",
   "min": "min(...e){const n=1===e.length&&isArrayLike(e[0])?valuesOf(e[0]):e;if(!n.length)throw new Error(\"min(): Argument #1 ($value) must contain at least one element\");return n.reduce((e,n)=>php.cmp(n,e)<0?n:e)}",
   "max": "max(...e){const r=1===e.length&&isArrayLike(e[0])?valuesOf(e[0]):e;if(!r.length)throw new Error(\"max(): Argument #1 ($value) must contain at least one element\");return r.reduce((e,r)=>php.cmp(r,e)>0?r:e)}",
   "abs": "abs:a=>Math.abs(toNumber(a))",
@@ -96,13 +97,14 @@
   "sqrt": "sqrt:r=>Math.sqrt(toNumber(r))",
   "pow": "pow:(o,r)=>Math.pow(toNumber(o),toNumber(r))",
   "pi": "pi:()=>Math.PI",
-  "rand": "rand(a,r){if(void 0===a)return Math.floor(2147483648*Math.random());const o=php.intval(a),t=php.intval(r);return o+Math.floor(Math.random()*(t-o+1))}",
+  "rand": "rand(t,r){if(void 0===t)return Math.floor(2147483648*Math.random());const a=\"number\"==typeof t?Math.trunc(t):php.intval(t),n=\"number\"==typeof r?Math.trunc(r):php.intval(r);return a+Math.floor(Math.random()*(n-a+1))}",
   "random_int": "random_int(o,t){const n=php.intval(o),r=php.intval(t);if(n>r)throw new Error(\"random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)\");const a=r-n+1;if(global.crypto&&\"function\"==typeof global.crypto.getRandomValues&&a<=4294967296){const o=new Uint32Array(1),t=Math.floor(4294967296/a)*a;do{global.crypto.getRandomValues(o)}while(o[0]>=t);return n+o[0]%a}return n+Math.floor(Math.random()*a)}",
   "time": "time:()=>Math.floor(Date.now()/1e3)"
  },
  "needs": {
   "phpRound": [],
   "sprintf": [],
+  "relist": [],
   "strlen": [],
   "mb_strlen": [],
   "trim": [
@@ -198,9 +200,15 @@
   "array_pop": [],
   "array_shift": [],
   "array_unshift": [],
-  "sort": [],
-  "rsort": [],
-  "usort": [],
+  "sort": [
+   "relist"
+  ],
+  "rsort": [
+   "relist"
+  ],
+  "usort": [
+   "relist"
+  ],
   "min": [],
   "max": [],
   "abs": [],

@@ -15,6 +15,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
   // The island whose block is rendering: elements described now call their handlers with its state
   let activeContext = null;
+  // Set when non-template elements or html= are created/patched so hydrateAll() only runs when needed
+  let sawNewDom = false;
 
   /** An element (tag), a text (tag null, text) or an existing DOM node (tag '#node', el). */
   function VNode(tag, attrs, children, key, text, ctx) {
@@ -36,6 +38,9 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (value === null || value === undefined || typeof value === 'boolean') return;
     if (value instanceof VNode) {
       out.push(value);
+    } else if (value instanceof ListDesc) {
+      const vnodes = listToVNodes(value);
+      for (let i = 0; i < vnodes.length; i++) out.push(vnodes[i]);
     } else if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++) add(out, value[i]);
     } else if (typeof Node !== 'undefined' && value instanceof Node) {
@@ -66,12 +71,79 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   // Templates: markup of a fixed shape, built once and cloned; a re-render compares only its values
 
   const templates = new Map();
+  let nextTplId = 0;
+
+  function stepGet(idx) {
+    if (idx === 0) return (n) => n.firstChild;
+    if (idx === 1) return (n) => n.firstChild.nextSibling;
+    if (idx === 2) return (n) => n.firstChild.nextSibling.nextSibling;
+    return (n) => {
+      n = n.firstChild;
+      for (let j = idx; j > 0; j--) n = n.nextSibling;
+      return n;
+    };
+  }
+
+  function compilePath(path) {
+    const len = path.length;
+    if (len === 0) return (n) => n;
+    if (len === 1) return stepGet(path[0]);
+    if (len === 2) {
+      if (path[0] === 0 && path[1] === 0) return (n) => n.firstChild.firstChild;
+      if (path[0] === 1 && path[1] === 0) return (n) => n.firstChild.nextSibling.firstChild;
+      const a = stepGet(path[0]);
+      const b = stepGet(path[1]);
+      return (n) => b(a(n));
+    }
+    if (len === 3) {
+      if (path[0] === 1 && path[1] === 0 && path[2] === 0) return (n) => n.firstChild.nextSibling.firstChild.firstChild;
+      const a = stepGet(path[0]);
+      const b = stepGet(path[1]);
+      const c = stepGet(path[2]);
+      return (n) => c(b(a(n)));
+    }
+    return (n) => {
+      for (let i = 0; i < len; i++) {
+        n = n.firstChild;
+        for (let j = path[i]; j > 0; j--) n = n.nextSibling;
+      }
+      return n;
+    };
+  }
 
   function Template(src) {
     const d = JSON.parse(src);
+    this.id = nextTplId++;
     this.root = build(d.tree);
+    this.tagUpper = this.root.tagName;
     this.parts = d.parts; // [path, kind (0 attribute, 1 handler, 2 hole), name]
+    this.gets = d.parts.map((p) => compilePath(p[0]));
+    this.pKinds = d.parts.map((p) => (p[1] === 0 ? (p[2] === 'class' || p[2] === 'className' ? 0 : 1) : (p[1] === 1 ? 3 : 2)));
+    this.pNames = d.parts.map((p) => p[2]);
     this.holes = d.parts.some((p) => p[1] === 2);
+    this.tmp = new Array(d.parts.length);
+    this.events = d.events || null; // [[path, eventName], ...]
+    this.evGets = this.events ? this.events.map((ev) => compilePath(ev[0])) : null;
+    this.eventTypes = null;
+    this.fullSrc = null;
+    if (this.events) {
+      const types = new Set();
+      for (let i = 0; i < this.events.length; i++) {
+        const ev = this.events[i][1];
+        types.add(ev);
+        const el = this.evGets[i](this.root);
+        const prev = el.getAttribute('data-pe-re');
+        const token = ev + ':' + this.id + ':' + i;
+        el.setAttribute('data-pe-re', prev ? prev + ' ' + token : token);
+      }
+      this.eventTypes = Array.from(types);
+    }
+  }
+
+  function getTpl(src) {
+    let tpl = templates.get(src);
+    if (tpl === undefined) templates.set(src, (tpl = new Template(src)));
+    return tpl;
   }
 
   function build(node) {
@@ -85,27 +157,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   }
 
   const t = function (src, key, vals) {
-    let tpl = templates.get(src);
-    if (tpl === undefined) templates.set(src, (tpl = new Template(src)));
+    const tpl = getTpl(src);
     const v = new VNode('#tpl', null, null, key !== undefined && key !== null ? key : undefined, null, activeContext);
     v.tpl = tpl;
     v.vals = vals;
     return v;
   };
 
-  function locate(root, path) {
-    let node = root;
-    for (let i = 0; i < path.length; i++) {
-      node = node.firstChild;
-      for (let j = path[i]; j > 0; j--) node = node.nextSibling;
-    }
-    return node;
-  }
-
   /** What a hole shows as text, or null when it holds markup (elements, lists). */
   function holeText(val) {
     if (val === null || val === undefined || typeof val === 'boolean') return '';
     if (typeof val === 'string') return val;
+    if (typeof val === 'number') return Number.isInteger(val) && Math.abs(val) < 1e15 ? '' + val : php.strval(val);
     if (typeof val === 'object' || typeof val === 'function') return null;
     return php.strval(val);
   }
@@ -114,12 +177,13 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     const tpl = v.tpl;
     const el = (v.el = tpl.root.cloneNode(true));
     const parts = tpl.parts;
+    const gets = tpl.gets;
     const vals = v.vals;
     const nodes = (v.nodes = new Array(parts.length));
     const holes = (v.holes = tpl.holes ? new Array(parts.length) : null);
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
-      const node = (nodes[i] = locate(el, part[0]));
+      const node = (nodes[i] = gets[i](el));
       const val = vals[i];
       if (part[1] === 0) {
         // A new element has none of these attributes yet
@@ -130,7 +194,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       } else {
         const text = holeText(val);
         if (text !== null) {
-          node.nodeValue = text;
+          if (text !== '') node.nodeValue = text;
           holes[i] = null;
         } else {
           const list = [];
@@ -254,6 +318,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     const attrs = v.attrs;
     let selectValue;
     if (attrs) {
+      if ('data-pe-id' in attrs || 'html' in attrs) sawNewDom = true;
       for (const name in attrs) {
         const val = attrs[name];
         if (name === 'key') continue;
@@ -388,6 +453,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let selectValue;
     let props = false;
     if (b) {
+      if ('data-pe-id' in b || 'html' in b) sawNewDom = true;
       for (const name in b) {
         const val = b[name];
         if (name === 'key') continue;
@@ -598,6 +664,691 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return out;
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // Keyed lists: compiled row templates with flat value diffs and delegated row events
+
+  function ListDesc(src, items, keyFn, fillFn, handlers, ctx) {
+    this.src = src;
+    this.items = items;
+    this.keyFn = keyFn;
+    this.fillFn = fillFn;
+    this.handlers = handlers;
+    this.ctx = ctx;
+  }
+
+  const l = function (src, items, keyFn, fillFn, handlers) {
+    return new ListDesc(src, items, keyFn, fillFn, handlers, activeContext);
+  };
+
+  function normalizeItems(rawItems) {
+    if (rawItems === null || rawItems === undefined) return [];
+    if (Array.isArray(rawItems)) return rawItems;
+    if (isPlainObject(rawItems)) return Object.values(rawItems);
+    return [];
+  }
+
+  function listToVNodes(list) {
+    const tpl = getTpl(list.src);
+    if (!tpl.fullSrc) {
+      const d = JSON.parse(list.src);
+      if (d.events) {
+        for (let i = 0; i < d.events.length; i++) {
+          const ev = d.events[i][1];
+          d.parts.push([d.events[i][0], 1, 'on' + ev[0].toUpperCase() + ev.slice(1)]);
+        }
+        delete d.events;
+      }
+      tpl.fullSrc = JSON.stringify(d);
+    }
+    const fullTpl = getTpl(tpl.fullSrc);
+    const items = normalizeItems(list.items);
+    const K = tpl.parts.length;
+    const H = tpl.events ? tpl.events.length : 0;
+    const out = new Array(items.length);
+    const tmp = tpl.tmp;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (list.fillFn) list.fillFn(item, tmp, 0);
+      const vals = new Array(K + H);
+      for (let k = 0; k < K; k++) vals[k] = tmp[k];
+      for (let h = 0; h < H; h++) {
+        const fn = list.handlers[h];
+        vals[K + h] = (s, p, e) => fn(s, p, e, item);
+      }
+      const k = list.keyFn(item);
+      const v = new VNode('#tpl', null, null, k !== undefined && k !== null ? k : undefined, null, list.ctx);
+      v.tpl = fullTpl;
+      v.vals = vals;
+      out[i] = v;
+    }
+    return out;
+  }
+
+  const NON_BUBBLING = new Set([
+    'focus', 'blur', 'mouseenter', 'mouseleave', 'pointerenter', 'pointerleave',
+    'scroll', 'load', 'error'
+  ]);
+
+  function delegatedDispatch(e) {
+    const parent = e.currentTarget;
+    const del = parent && parent.__lynDel;
+    const map = del && del.get(e.type);
+    if (!map) return;
+    let cur = e.target;
+    while (cur && cur !== parent && !e.cancelBubble) {
+      const attr = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-pe-re') : null;
+      if (attr) {
+        if (attr.indexOf(' ') < 0) {
+          const c1 = attr.indexOf(':');
+          if (attr.slice(0, c1) === e.type) {
+            const c2 = attr.indexOf(':', c1 + 1);
+            const slot = map.get(Number(attr.slice(c1 + 1, c2)));
+            if (slot) invokeRowHandler(parent, cur, slot, Number(attr.slice(c2 + 1)), e);
+          }
+        } else {
+          const tokens = attr.split(' ');
+          for (let i = 0; i < tokens.length && !e.cancelBubble; i++) {
+            const p = tokens[i].split(':');
+            if (p[0] === e.type) {
+              const slot = map.get(Number(p[1]));
+              if (slot) invokeRowHandler(parent, cur, slot, Number(p[2]), e);
+            }
+          }
+        }
+      }
+      cur = cur.parentNode;
+    }
+  }
+
+  function invokeRowHandler(parent, targetEl, slot, hIdx, e) {
+    let rowEl = targetEl;
+    while (rowEl && rowEl.parentNode !== parent) rowEl = rowEl.parentNode;
+    if (!rowEl) return;
+    const idx = slot.els.indexOf(rowEl);
+    if (idx < 0) return;
+    const fn = slot.handlers && slot.handlers[hIdx];
+    if (!fn) return;
+    const ctx = slot.ctx;
+    if (ctx) runHandler(fn, [ctx.state, ctx.props, e, slot.items[idx]], ctx.component, e.type + ' handler');
+    else runHandler(fn, [{}, {}, e, slot.items[idx]], null, e.type + ' handler');
+  }
+
+  function ensureDelegated(parent, tpl, slot) {
+    let del = parent.__lynDel;
+    if (!del) del = parent.__lynDel = new Map();
+    const types = tpl.eventTypes;
+    for (let i = 0; i < types.length; i++) {
+      const ev = types[i];
+      let byTpl = del.get(ev);
+      if (!byTpl) {
+        byTpl = new Map();
+        del.set(ev, byTpl);
+        parent.addEventListener(ev, delegatedDispatch, NON_BUBBLING.has(ev));
+      }
+      byTpl.set(tpl.id, slot);
+    }
+  }
+
+  function setRowHole(slot, rowIdx, el, tpl, k, list) {
+    if (!slot.holes) slot.holes = new Array(slot.els.length).fill(null);
+    let rowHoles = slot.holes[rowIdx];
+    if (!rowHoles) rowHoles = slot.holes[rowIdx] = {};
+    rowHoles[k] = list;
+    if (!slot.rowNodes) slot.rowNodes = new Array(slot.els.length).fill(null);
+    if (!slot.rowNodes[rowIdx]) slot.rowNodes[rowIdx] = tpl.gets.map((g) => g(el));
+  }
+
+  function createRow(tpl, item, rowIdx, fillFn, vals, off, slot, mounts) {
+    const el = tpl.root.cloneNode(true);
+    const K = tpl.parts.length;
+    if (K > 0) {
+      fillFn(item, vals, off);
+      const gets = tpl.gets;
+      const pKinds = tpl.pKinds;
+      const pNames = tpl.pNames;
+      for (let k = 0; k < K; k++) {
+        const v = vals[off + k];
+        const kind = pKinds[k];
+        if (kind === 0) {
+          if (typeof v === 'string') {
+            if (v !== '') {
+              const n = gets[k](el);
+              if (typeof n.className === 'string') n.className = v;
+              else n.setAttribute('class', v);
+            }
+          } else if (v !== null && v !== undefined && v !== false) {
+            applyAttr(gets[k](el), 'class', v);
+          }
+        } else if (kind === 1) {
+          if (v !== null && v !== undefined && v !== false) {
+            applyAttr(gets[k](el), pNames[k], v);
+          }
+        } else {
+          if (typeof v === 'string') {
+            if (v !== '') gets[k](el).nodeValue = v;
+          } else if (typeof v === 'number') {
+            gets[k](el).nodeValue = Number.isInteger(v) && Math.abs(v) < 1e15 ? '' + v : php.strval(v);
+          } else if (v !== null && v !== undefined && typeof v !== 'boolean') {
+            const text = holeText(v);
+            const node = gets[k](el);
+            if (text !== null) {
+              if (text !== '') node.nodeValue = text;
+            } else {
+              setRowHole(slot, rowIdx, el, tpl, k, null);
+              const list = [];
+              add(list, v);
+              insertAll(node.parentNode, list, node, mounts);
+              slot.holes[rowIdx][k] = list;
+            }
+          }
+        }
+      }
+    }
+    return el;
+  }
+
+  function patchRowAt(el, rowIdx, tpl, item, fillFn, vals, tmp, slot, mounts) {
+    const K = tpl.parts.length;
+    if (K === 0) return;
+    fillFn(item, tmp, 0);
+    const off = rowIdx * K;
+    const gets = tpl.gets;
+    const pKinds = tpl.pKinds;
+    const pNames = tpl.pNames;
+    for (let k = 0; k < K; k++) {
+      const v = tmp[k];
+      const prev = vals[off + k];
+      if (v === prev && (v === null || typeof v !== 'object')) continue;
+      vals[off + k] = v;
+      const kind = pKinds[k];
+      if (kind === 0) {
+        const n = gets[k](el);
+        if (typeof v === 'string') {
+          if (v === '') n.removeAttribute('class');
+          else if (typeof n.className === 'string') n.className = v;
+          else n.setAttribute('class', v);
+        } else {
+          applyAttr(n, 'class', v);
+        }
+      } else if (kind === 1) {
+        applyAttr(gets[k](el), pNames[k], v);
+      } else {
+        const nodes = slot.rowNodes && slot.rowNodes[rowIdx];
+        const node = nodes ? nodes[k] : gets[k](el);
+        const rowHoles = slot.holes && slot.holes[rowIdx];
+        const oldList = rowHoles ? rowHoles[k] : null;
+        if (typeof v === 'string') {
+          if (oldList) {
+            for (let j = 0; j < oldList.length; j++) remove(node.parentNode, oldList[j]);
+            rowHoles[k] = null;
+          }
+          if (node.nodeValue !== v) node.nodeValue = v;
+        } else if (typeof v === 'number') {
+          if (oldList) {
+            for (let j = 0; j < oldList.length; j++) remove(node.parentNode, oldList[j]);
+            rowHoles[k] = null;
+          }
+          const t = Number.isInteger(v) && Math.abs(v) < 1e15 ? '' + v : php.strval(v);
+          if (node.nodeValue !== t) node.nodeValue = t;
+        } else {
+          const text = holeText(v);
+          if (text !== null) {
+            if (oldList) {
+              for (let j = 0; j < oldList.length; j++) remove(node.parentNode, oldList[j]);
+              rowHoles[k] = null;
+            }
+            if (node.nodeValue !== text) node.nodeValue = text;
+          } else {
+            if (!nodes) setRowHole(slot, rowIdx, el, tpl, k, null);
+            const next = [];
+            add(next, v);
+            if (oldList) {
+              patchChildren(node.parentNode, oldList, next, node, node, mounts);
+            } else {
+              node.nodeValue = '';
+              insertAll(node.parentNode, next, node, mounts);
+            }
+            slot.holes[rowIdx][k] = next;
+          }
+        }
+      }
+    }
+  }
+
+  function swapRowData(vals, K, a, b, holes, rowNodes) {
+    if (K > 0) {
+      const oa = a * K;
+      const ob = b * K;
+      for (let k = 0; k < K; k++) {
+        const t = vals[oa + k];
+        vals[oa + k] = vals[ob + k];
+        vals[ob + k] = t;
+      }
+    }
+    if (holes) {
+      const th = holes[a];
+      holes[a] = holes[b];
+      holes[b] = th;
+    }
+    if (rowNodes) {
+      const tn = rowNodes[a];
+      rowNodes[a] = rowNodes[b];
+      rowNodes[b] = tn;
+    }
+  }
+
+  function clearBetween(parent, start, end, els) {
+    const fills = parent.firstChild === start && parent.lastChild === end;
+    if (fills && els && els.length > 8) {
+      for (let i = 0; i < els.length; i++) unmount(els[i]);
+      parent.textContent = '';
+      parent.appendChild(start);
+      parent.appendChild(end);
+      return;
+    }
+    let cur = start.nextSibling;
+    while (cur && cur !== end) {
+      const next = cur.nextSibling;
+      parent.removeChild(cur);
+      unmount(cur);
+      cur = next;
+    }
+  }
+
+  function fillNewList(parent, slot, tpl, items, keyFn, fillFn, mounts) {
+    const len = items.length;
+    const K = tpl.parts.length;
+    const els = (slot.els = new Array(len));
+    const keys = (slot.keys = new Array(len));
+    const vals = (slot.vals = new Array(len * K));
+    const keptItems = (slot.items = new Array(len));
+    slot.holes = null;
+    slot.rowNodes = null;
+    if (len === 0) return;
+
+    const fills = parent.firstChild === slot.start && parent.lastChild === slot.end;
+    const host = fills && len > 500 && parent.parentNode;
+    if (host && host.nodeType === 1) {
+      const next = parent.nextSibling;
+      parent.remove();
+      for (let i = 0; i < len; i++) {
+        const item = items[i];
+        keys[i] = keyFn(item);
+        keptItems[i] = item;
+        const el = (els[i] = createRow(tpl, item, i, fillFn, vals, i * K, slot, mounts));
+        parent.insertBefore(el, slot.end);
+      }
+      host.insertBefore(parent, next);
+    } else if (len > 1 && parent.parentNode && typeof document.createDocumentFragment === 'function') {
+      const f = document.createDocumentFragment();
+      for (let i = 0; i < len; i++) {
+        const item = items[i];
+        keys[i] = keyFn(item);
+        keptItems[i] = item;
+        const el = (els[i] = createRow(tpl, item, i, fillFn, vals, i * K, slot, mounts));
+        f.appendChild(el);
+      }
+      parent.insertBefore(f, slot.end);
+    } else {
+      for (let i = 0; i < len; i++) {
+        const item = items[i];
+        keys[i] = keyFn(item);
+        keptItems[i] = item;
+        const el = (els[i] = createRow(tpl, item, i, fillFn, vals, i * K, slot, mounts));
+        parent.insertBefore(el, slot.end);
+      }
+    }
+  }
+
+  function fallbackToVNodes(parent, slot, list, mounts) {
+    const vnodes = listToVNodes(list);
+    const oldVnodes = new Array(slot.els.length);
+    for (let i = 0; i < slot.els.length; i++) {
+      const v = new VNode('#node', null, null, slot.keys[i], null, null);
+      v.el = slot.els[i];
+      oldVnodes[i] = v;
+    }
+    slot.list = false;
+    slot.els = null;
+    slot.keys = null;
+    slot.vals = null;
+    slot.items = null;
+    slot.holes = null;
+    slot.rowNodes = null;
+    slot.tpl = null;
+    patchChildren(parent, oldVnodes, vnodes, slot.start, slot.end, mounts);
+    slot.vnodes = vnodes;
+  }
+
+  function adoptList(parent, slot, list, mounts) {
+    const tpl = getTpl(list.src);
+    const items = normalizeItems(list.items);
+    slot.list = true;
+    slot.tpl = tpl;
+    slot.handlers = list.handlers;
+    slot.ctx = list.ctx;
+    slot.els = [];
+    slot.keys = [];
+    slot.vals = [];
+    slot.items = [];
+    slot.holes = null;
+    slot.rowNodes = null;
+    if (tpl.eventTypes) ensureDelegated(parent, tpl, slot);
+    // The server's rows are replaced by the template's: the focused element's row and place in it, to focus its copy
+    let focusRow = -1;
+    let focus = null;
+    for (let cur = slot.start.nextSibling, i = 0; cur && cur !== slot.end; cur = cur.nextSibling) {
+      if (cur.nodeType !== 1) continue;
+      if (focusRow < 0 && (focus = focusPath(cur))) focusRow = i;
+      i++;
+    }
+    if (slot.start.nextSibling !== slot.end) clearBetween(parent, slot.start, slot.end, null);
+    if (items.length > 0) fillNewList(parent, slot, tpl, items, list.keyFn, list.fillFn, mounts);
+    if (focus && slot.els[focusRow]) refocus(slot.els[focusRow], focus);
+  }
+
+  function patchList(parent, slot, list, mounts) {
+    const tpl = getTpl(list.src);
+    if (slot.tpl !== tpl) {
+      clearBetween(parent, slot.start, slot.end, slot.els);
+      slot.tpl = tpl;
+      slot.els = [];
+      slot.keys = [];
+      slot.vals = [];
+      slot.items = [];
+      slot.holes = null;
+      slot.rowNodes = null;
+    }
+    slot.handlers = list.handlers;
+    slot.ctx = list.ctx;
+    if (tpl.eventTypes) ensureDelegated(parent, tpl, slot);
+
+    const items = normalizeItems(list.items);
+    const oldEls = slot.els;
+    const oldLen = oldEls.length;
+    const newLen = items.length;
+    const keyFn = list.keyFn;
+    const fillFn = list.fillFn;
+    const K = tpl.parts.length;
+
+    if (newLen === 0) {
+      if (oldLen > 0) {
+        clearBetween(parent, slot.start, slot.end, oldEls);
+        slot.els = [];
+        slot.keys = [];
+        slot.vals = [];
+        slot.items = [];
+        slot.holes = null;
+        slot.rowNodes = null;
+      }
+      return;
+    }
+
+    if (oldLen === 0) {
+      fillNewList(parent, slot, tpl, items, keyFn, fillFn, mounts);
+      return;
+    }
+
+    const oldKeys = slot.keys;
+    const oldVals = slot.vals;
+    const oldItems = slot.items;
+    const tmp = tpl.tmp;
+    let s = 0;
+    let ea = oldLen;
+    let eb = newLen;
+
+    for (;;) {
+      while (s < ea && s < eb) {
+        const item = items[s];
+        const nk = keyFn(item);
+        if (nk === undefined || nk === null || nk !== oldKeys[s]) break;
+        patchRowAt(oldEls[s], s, tpl, item, fillFn, oldVals, tmp, slot, mounts);
+        oldItems[s] = item;
+        s++;
+      }
+      while (ea > s && eb > s) {
+        const item = items[eb - 1];
+        const nk = keyFn(item);
+        if (nk === undefined || nk === null || nk !== oldKeys[ea - 1]) break;
+        patchRowAt(oldEls[ea - 1], ea - 1, tpl, item, fillFn, oldVals, tmp, slot, mounts);
+        oldItems[ea - 1] = item;
+        ea--;
+        eb--;
+      }
+      if (ea - s > 1 && eb - s > 1) {
+        const itemA = items[s];
+        const itemB = items[eb - 1];
+        const nkA = keyFn(itemA);
+        const nkB = keyFn(itemB);
+        if (nkA !== undefined && nkA !== null && nkB !== undefined && nkB !== null && nkA === oldKeys[ea - 1] && nkB === oldKeys[s]) {
+          const x = oldEls[s];
+          const y = oldEls[ea - 1];
+          const after = y.nextSibling;
+          parent.insertBefore(y, x);
+          parent.insertBefore(x, after);
+          oldEls[s] = y;
+          oldEls[ea - 1] = x;
+          oldKeys[s] = nkA;
+          oldKeys[ea - 1] = nkB;
+          swapRowData(oldVals, K, s, ea - 1, slot.holes, slot.rowNodes);
+          patchRowAt(y, s, tpl, itemA, fillFn, oldVals, tmp, slot, mounts);
+          patchRowAt(x, ea - 1, tpl, itemB, fillFn, oldVals, tmp, slot, mounts);
+          oldItems[s] = itemA;
+          oldItems[ea - 1] = itemB;
+          s++;
+          ea--;
+          eb--;
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (s === ea && s === eb) return;
+
+    // Only removals in [s, ea)
+    if (s === eb) {
+      for (let i = ea - 1; i >= s; i--) {
+        parent.removeChild(oldEls[i]);
+        unmount(oldEls[i]);
+      }
+      oldEls.splice(s, ea - s);
+      oldKeys.splice(s, ea - s);
+      oldItems.splice(s, ea - s);
+      if (K > 0) oldVals.splice(s * K, (ea - s) * K);
+      if (slot.holes) slot.holes.splice(s, ea - s);
+      if (slot.rowNodes) slot.rowNodes.splice(s, ea - s);
+      return;
+    }
+
+    const stop = ea < oldLen ? oldEls[ea] : slot.end;
+
+    // Only insertions in [s, eb)
+    if (s === ea) {
+      const addCount = eb - s;
+      const append = ea === oldLen;
+      const startIdx = append ? oldLen : s;
+      if (append) {
+        oldEls.length = oldLen + addCount;
+        oldKeys.length = oldLen + addCount;
+        oldItems.length = oldLen + addCount;
+        if (K > 0) oldVals.length = (oldLen + addCount) * K;
+        if (slot.holes) slot.holes.length = oldLen + addCount;
+        if (slot.rowNodes) slot.rowNodes.length = oldLen + addCount;
+        if (addCount > 1 && typeof document.createDocumentFragment === 'function') {
+          const f = document.createDocumentFragment();
+          for (let i = 0; i < addCount; i++) {
+            const idx = startIdx + i;
+            const item = items[s + i];
+            oldKeys[idx] = keyFn(item);
+            oldItems[idx] = item;
+            const el = (oldEls[idx] = createRow(tpl, item, idx, fillFn, oldVals, idx * K, slot, mounts));
+            f.appendChild(el);
+          }
+          parent.insertBefore(f, stop);
+        } else {
+          for (let i = 0; i < addCount; i++) {
+            const idx = startIdx + i;
+            const item = items[s + i];
+            oldKeys[idx] = keyFn(item);
+            oldItems[idx] = item;
+            const el = (oldEls[idx] = createRow(tpl, item, idx, fillFn, oldVals, idx * K, slot, mounts));
+            parent.insertBefore(el, stop);
+          }
+        }
+        return;
+      }
+      const addEls = new Array(addCount);
+      const addKeys = new Array(addCount);
+      const addItems = new Array(addCount);
+      const addVals = new Array(addCount * K);
+      const f = addCount > 1 && typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+      // Temporarily collect holes into slot if needed by shifting first
+      if (slot.holes) slot.holes.splice(s, 0, ...new Array(addCount).fill(null));
+      if (slot.rowNodes) slot.rowNodes.splice(s, 0, ...new Array(addCount).fill(null));
+      for (let i = 0; i < addCount; i++) {
+        const item = items[s + i];
+        addKeys[i] = keyFn(item);
+        addItems[i] = item;
+        const el = (addEls[i] = createRow(tpl, item, s + i, fillFn, addVals, i * K, slot, mounts));
+        if (f) f.appendChild(el);
+        else parent.insertBefore(el, stop);
+      }
+      if (f) parent.insertBefore(f, stop);
+      oldEls.splice(s, 0, ...addEls);
+      oldKeys.splice(s, 0, ...addKeys);
+      oldItems.splice(s, 0, ...addItems);
+      if (K > 0) oldVals.splice(s * K, 0, ...addVals);
+      return;
+    }
+
+    // Middle diff
+    const midNewKeys = new Array(eb - s);
+    const keyToNew = new Map();
+    for (let i = s; i < eb; i++) {
+      const k = keyFn(items[i]);
+      if (k === undefined || k === null || keyToNew.has(k)) {
+        fallbackToVNodes(parent, slot, list, mounts);
+        return;
+      }
+      midNewKeys[i - s] = k;
+      keyToNew.set(k, i);
+    }
+
+    if (s === 0 && ea === oldLen) {
+      let kept = false;
+      for (let i = 0; i < oldLen && !kept; i++) kept = keyToNew.has(oldKeys[i]);
+      if (!kept) {
+        const fills = parent.firstChild === slot.start && parent.lastChild === slot.end;
+        const host = fills && newLen > 500 && parent.parentNode;
+        if (host && host.nodeType === 1) {
+          const next = parent.nextSibling;
+          parent.remove();
+          clearBetween(parent, slot.start, slot.end, oldEls);
+          fillNewList(parent, slot, tpl, items, keyFn, fillFn, mounts);
+          host.insertBefore(parent, next);
+        } else {
+          clearBetween(parent, slot.start, slot.end, oldEls);
+          fillNewList(parent, slot, tpl, items, keyFn, fillFn, mounts);
+        }
+        return;
+      }
+    }
+
+    const count = eb - s;
+    const newToOld = new Int32Array(count).fill(-1);
+    const tail = oldLen - ea;
+    const newEls = new Array(newLen);
+    const newKeys = new Array(newLen);
+    const newItems = new Array(newLen);
+    const newVals = new Array(newLen * K);
+    const oldHoles = slot.holes;
+    const newHoles = oldHoles ? new Array(newLen).fill(null) : null;
+    const oldRowNodes = slot.rowNodes;
+    const newRowNodes = oldRowNodes ? new Array(newLen).fill(null) : null;
+
+    // Copy matched prefix [0, s) and suffix [ea, oldLen) into new arrays
+    for (let i = 0; i < s; i++) {
+      newEls[i] = oldEls[i];
+      newKeys[i] = oldKeys[i];
+      newItems[i] = oldItems[i];
+      if (oldHoles) newHoles[i] = oldHoles[i];
+      if (oldRowNodes) newRowNodes[i] = oldRowNodes[i];
+    }
+    if (K > 0 && s > 0) {
+      for (let i = 0; i < s * K; i++) newVals[i] = oldVals[i];
+    }
+    for (let i = 0; i < tail; i++) {
+      const oi = ea + i;
+      const ni = eb + i;
+      newEls[ni] = oldEls[oi];
+      newKeys[ni] = oldKeys[oi];
+      newItems[ni] = oldItems[oi];
+      if (oldHoles) newHoles[ni] = oldHoles[oi];
+      if (oldRowNodes) newRowNodes[ni] = oldRowNodes[oi];
+      if (K > 0) {
+        const ob = oi * K;
+        const nb = ni * K;
+        for (let k = 0; k < K; k++) newVals[nb + k] = oldVals[ob + k];
+      }
+    }
+
+    let moved = false;
+    let last = 0;
+    for (let i = s; i < ea; i++) {
+      const j = keyToNew.get(oldKeys[i]);
+      if (j === undefined || newToOld[j - s] !== -1) {
+        parent.removeChild(oldEls[i]);
+        unmount(oldEls[i]);
+        continue;
+      }
+      newToOld[j - s] = i;
+      if (j < last) moved = true;
+      else last = j;
+      const el = (newEls[j] = oldEls[i]);
+      newKeys[j] = midNewKeys[j - s];
+      newItems[j] = items[j];
+      if (oldHoles) newHoles[j] = oldHoles[i];
+      if (oldRowNodes) newRowNodes[j] = oldRowNodes[i];
+      if (K > 0) {
+        const ob = i * K;
+        const nb = j * K;
+        for (let k = 0; k < K; k++) newVals[nb + k] = oldVals[ob + k];
+      }
+    }
+
+    slot.els = newEls;
+    slot.keys = newKeys;
+    slot.vals = newVals;
+    slot.items = newItems;
+    slot.holes = newHoles;
+    slot.rowNodes = newRowNodes;
+
+    for (let i = 0; i < count; i++) {
+      if (newToOld[i] !== -1) {
+        const j = i + s;
+        patchRowAt(newEls[j], j, tpl, items[j], fillFn, newVals, tmp, slot, mounts);
+      }
+    }
+
+    const stay = moved ? increasing(newToOld) : null;
+    let si = stay ? stay.length - 1 : -1;
+    for (let i = count - 1; i >= 0; i--) {
+      const j = i + s;
+      const ref = j + 1 < newLen ? newEls[j + 1] : stop;
+      if (newToOld[i] === -1) {
+        const item = items[j];
+        newKeys[j] = midNewKeys[i];
+        newItems[j] = item;
+        const el = (newEls[j] = createRow(tpl, item, j, fillFn, newVals, j * K, slot, mounts));
+        parent.insertBefore(el, ref);
+      } else if (moved) {
+        if (si >= 0 && stay[si] === i) si--;
+        else parent.insertBefore(newEls[j], ref);
+      }
+    }
+  }
+
   /**
    * Renders an island's blocks again. state is what handlers get (it records changes); view, the same values
    * read without that bookkeeping, is what the markup reads.
@@ -605,27 +1356,62 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   function update(defs, slots, state, props, compName, view) {
     const prevCtx = activeContext;
     activeContext = { state, props, component: compName };
+    sawNewDom = false;
     try {
       for (const slotId in defs) {
         const slot = slots.get(slotId);
         if (!slot || !slot.end.parentNode) continue;
-        const vnodes = [];
+        let res;
         try {
-          add(vnodes, defs[slotId](view || state, props));
+          res = defs[slotId](view || state, props);
         } catch (err) {
           report(err, compName, 'rendering block ' + slotId);
           continue; // keep the previous content
         }
         const parent = slot.end.parentNode;
         const mounts = [];
-        if (slot.vnodes === undefined) {
-          adoptChildren(parent, slot.start, slot.end, vnodes, mounts);
+        if (res instanceof ListDesc) {
+          if (slot.vnodes === undefined && !slot.list) {
+            adoptList(parent, slot, res, mounts);
+          } else {
+            if (!slot.list) {
+              clear(parent, slot.vnodes, slot.start, slot.end);
+              slot.vnodes = undefined;
+              slot.list = true;
+              slot.els = [];
+              slot.keys = [];
+              slot.vals = [];
+              slot.items = [];
+              slot.holes = null;
+              slot.rowNodes = null;
+            }
+            patchList(parent, slot, res, mounts);
+          }
         } else {
-          patchChildren(parent, slot.vnodes, vnodes, slot.start, slot.end, mounts);
+          if (slot.list) {
+            clearBetween(parent, slot.start, slot.end, slot.els);
+            slot.list = false;
+            slot.els = null;
+            slot.keys = null;
+            slot.vals = null;
+            slot.items = null;
+            slot.holes = null;
+            slot.rowNodes = null;
+            slot.tpl = null;
+            slot.vnodes = [];
+          }
+          const vnodes = [];
+          add(vnodes, res);
+          if (slot.vnodes === undefined) {
+            adoptChildren(parent, slot.start, slot.end, vnodes, mounts);
+          } else {
+            patchChildren(parent, slot.vnodes, vnodes, slot.start, slot.end, mounts);
+          }
+          slot.vnodes = vnodes;
         }
-        slot.vnodes = vnodes;
-        runMounts(mounts);
+        if (mounts.length > 0) runMounts(mounts);
       }
+      return sawNewDom;
     } finally {
       activeContext = prevCtx;
     }
@@ -634,8 +1420,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   lyn.h = h;
   lyn.frag = frag;
   lyn.t = t;
+  lyn.l = l;
   global.__pe.h = h;
   global.__pe.frag = frag;
   global.__pe.t = t;
+  global.__pe.l = l;
   return { update };
 });

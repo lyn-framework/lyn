@@ -76,8 +76,8 @@ final class Emitter
         }
     }
 
-    /** Compiles an event handler attribute into "(s, p, e) => { ... }". */
-    public function handler(JsxExprNode $expr, Scope $scope, string $attrName): string
+    /** Compiles an event handler attribute into "(s, p, e) => { ... }" (with row param when inside a keyed list). */
+    public function handler(JsxExprNode $expr, Scope $scope, string $attrName, ?string $rowParamJs = null, ?string $rowParamName = null): string
     {
         $ast = $this->parse($expr)->parseExpressionOnly();
         if ($ast['k'] === 'var') {
@@ -114,8 +114,15 @@ final class Emitter
             $lines = $ast['stmts'] !== null
                 ? $this->statements($ast['stmts'], $inner, 1)
                 : $this->exprStatement($ast['expr'], $inner, 1);
+            $extraParam = '';
+            if ($rowParamJs !== null && $eventJs !== $rowParamJs) {
+                $extraParam = ", {$rowParamJs}";
+                if ($rowParamName !== null && isset(self::mutatedVars($ast['stmts'] ?? $ast['expr'])[$rowParamName])) {
+                    array_unshift($lines, "  {$rowParamJs} = __pe.php.copy({$rowParamJs});");
+                }
+            }
             $body = $this->withLets($frame, $lines, 1);
-            return ($frame->async ? 'async ' : '') . "(s, p, {$eventJs}) => {\n" . implode("\n", $body) . "\n}";
+            return ($frame->async ? 'async ' : '') . "(s, p, {$eventJs}{$extraParam}) => {\n" . implode("\n", $body) . "\n}";
         } finally {
             array_pop($this->frames);
             array_pop($this->jsxStack);
@@ -893,6 +900,34 @@ final class Emitter
         }
 
         [$value, $vType] = $this->expr($n['value'], $scope);
+
+        // $local['key'] = ... on a function's own array: through php.put, which turns a list given a key a list
+        // can't hold (a string, or past its end) into a map, as PHP does. State does this in its proxy.
+        if ($stmt && $targetNode['k'] === 'idx' && in_array($op, ['=', '??=', '.=', '+='], true)) {
+            $keys = [];
+            $root = $targetNode;
+            while ($root['k'] === 'idx' && $root['index'] !== null) {
+                array_unshift($keys, $root['index']);
+                $root = $root['obj'];
+            }
+            $simple = array_filter($keys, static fn (array $k): bool => !in_array($k['k'], ['var', 'num', 'str'], true)) === [];
+            if ($root['k'] === 'var' && ($op === '=' || $op === '??=' || $simple)) {
+                $base = $this->target($root, $scope, 'assign to');
+                if (($scope->lookup($root['name'])['kind'] ?? null) === 'php') {
+                    $keysJs = '[' . implode(', ', array_map(fn (array $k): string => $this->expr($k, $scope)[0], $keys)) . ']';
+                    $target = $this->target($targetNode, $scope, 'assign to');
+                    $item = match ($op) {
+                        '=' => $this->lastUse($n['value'], $scope) ? $value : $this->copied($value, $vType, $n['value'], $scope),
+                        '??=' => $this->copied($value, $vType, $n['value'], $scope),
+                        '.=' => "(__pe.php.strval({$target}) + " . $this->toStr($value, $vType) . ')',
+                        '+=' => "__pe.php.add({$target}, {$value})",
+                    };
+                    $js = "{$base} = __pe.php.put({$base}, {$keysJs}, {$item}" . ($op === '??=' ? ', true' : '') . ')';
+                    return [$js, $op === '=' ? $vType : ($op === '.=' ? 'str' : 'any')];
+                }
+            }
+        }
+
         $target = $this->target($targetNode, $scope, 'assign to');
 
         $js = match ($op) {
@@ -1293,6 +1328,12 @@ final class Emitter
 
         $builtin = $qualified ? null : Builtins::get($lower);
         if ($builtin !== null) {
+            if ($lower === 'array_map' && $this->mode() === 'render') {
+                $listJs = $this->tryKeyedList($n, $scope);
+                if ($listJs !== null) {
+                    return [$listJs, 'arr'];
+                }
+            }
             return $this->builtinCall($n, $lower, $builtin, $scope);
         }
 
@@ -1549,6 +1590,109 @@ final class Emitter
     }
 
     /**
+     * Compiles `array_map(fn($row) => <tag key={...}>...</tag>, $items)` over a templatable element into
+     * `__pe.l(...)` so the browser clones the row template directly without per-row VNodes or closures.
+     *
+     * @param array<string, mixed> $n
+     */
+    private function tryKeyedList(array $n, Scope $scope): ?string
+    {
+        $args = $n['args'];
+        if (count($args) !== 2 || $args[0]['spread'] || $args[1]['spread'] || $args[0]['name'] !== null || $args[1]['name'] !== null) {
+            return null;
+        }
+        $cb = $args[0]['x'];
+        if ($cb['k'] !== 'lambda' || $cb['async'] || count($cb['params']) !== 1) {
+            return null;
+        }
+        $param = $cb['params'][0];
+        if ($param['default'] !== null || $param['variadic']) {
+            return null;
+        }
+        $ret = $cb['expr'];
+        if ($ret === null) {
+            if ($cb['stmts'] === null || count($cb['stmts']) !== 1 || $cb['stmts'][0]['k'] !== 'return' || $cb['stmts'][0]['x'] === null) {
+                return null;
+            }
+            $ret = $cb['stmts'][0]['x'];
+        }
+        if ($ret['k'] !== 'jsx') {
+            return null;
+        }
+        $jsxMap = $this->jsxStack[count($this->jsxStack) - 1] ?? [];
+        $node = $jsxMap[$ret['id']] ?? null;
+        if (!$node instanceof JsxElementNode) {
+            return null;
+        }
+        $elements = 0;
+        if (!self::templatable($node, true, $elements)) {
+            return null;
+        }
+        $keyAttr = null;
+        foreach ($node->attributes as $attr) {
+            if ($attr->name === 'key') {
+                $keyAttr = $attr;
+                break;
+            }
+        }
+        if ($keyAttr === null) {
+            return null;
+        }
+        foreach ($cb['uses'] ?? [] as $use) {
+            $this->readVar($use['name'], $use['p'], $scope);
+        }
+
+        [$arrJs] = $this->expr($args[1]['x'], $scope);
+        $rowScope = $scope->child();
+        $paramJs = $param['php'] ? Scope::phpVar($param['name']) : $param['name'];
+        $rowScope->declare($param['name'], $param['php'] ? 'php' : 'js', $paramJs);
+
+        $keyJs = match ($keyAttr->kind) {
+            JsxAttributeNode::KIND_BOOL => 'true',
+            JsxAttributeNode::KIND_STRING => self::json($keyAttr->value),
+            default => $this->renderExpr($keyAttr->expr, $rowScope),
+        };
+
+        $parts = [];
+        $values = [];
+        $events = [];
+        $handlers = [];
+        $dummyKey = 'null';
+        $tree = $this->buildTemplateTree(
+            $node,
+            [],
+            $parts,
+            $values,
+            $dummyKey,
+            $rowScope,
+            $events,
+            $handlers,
+            $paramJs,
+            $param['php'] ? $param['name'] : null,
+        );
+
+        $tplData = ['tree' => $tree, 'parts' => $parts];
+        if ($events !== []) {
+            $tplData['events'] = $events;
+        }
+        $src = json_encode($tplData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+
+        if ($values === []) {
+            $fillJs = 'null';
+        } else {
+            $assigns = [];
+            foreach ($values as $idx => $valJs) {
+                $slotRef = $idx === 0 ? '__lo' : '__lo+' . $idx;
+                $assigns[] = "__lv[{$slotRef}]={$valJs}";
+            }
+            $fillJs = "({$paramJs},__lv,__lo)=>{" . implode(';', $assigns) . '}';
+        }
+        $handlersJs = $handlers === [] ? 'null' : '[' . implode(',', $handlers) . ']';
+
+        return '__pe.l(' . self::json($src) . ",{$arrJs},({$paramJs})=>({$keyJs}),{$fillJs},{$handlersJs})";
+    }
+
+    /**
      * The template's element: [tag, {static attributes}, ...children], a child being a text, an element, or 0 for
      * a hole (an empty text node: a value's text, or the place its markup goes before). Each part is
      * [path, kind, name], kind 0 an attribute, 1 an event handler, 2 a hole; values gets its JavaScript.
@@ -1560,17 +1704,49 @@ final class Emitter
      */
     private function templateTree(JsxElementNode $node, array $path, array &$parts, array &$values, string &$key, Scope $scope): array
     {
+        $events = null;
+        $handlers = null;
+        return $this->buildTemplateTree($node, $path, $parts, $values, $key, $scope, $events, $handlers, null, null);
+    }
+
+    /**
+     * @param list<int> $path
+     * @param list<array{0: list<int>, 1: int, 2: string}> $parts
+     * @param list<string> $values
+     * @param list<array{0: list<int>, 1: string}>|null $events
+     * @param list<string>|null $handlers
+     * @return list<mixed>
+     */
+    private function buildTemplateTree(
+        JsxElementNode $node,
+        array $path,
+        array &$parts,
+        array &$values,
+        string &$key,
+        Scope $scope,
+        ?array &$events,
+        ?array &$handlers,
+        ?string $rowParamJs,
+        ?string $rowParamName,
+    ): array {
         $static = [];
         foreach ($node->attributes as $attr) {
             if ($attr->name === 'key') {
-                $key = $attr->kind === JsxAttributeNode::KIND_STRING ? self::json($attr->value) : $this->renderExpr($attr->expr, $scope);
+                if ($events === null) {
+                    $key = $attr->kind === JsxAttributeNode::KIND_STRING ? self::json($attr->value) : $this->renderExpr($attr->expr, $scope);
+                }
             } elseif ($attr->kind === JsxAttributeNode::KIND_BOOL) {
                 $static[$attr->name] = true;
             } elseif ($attr->kind === JsxAttributeNode::KIND_STRING) {
                 $static[$attr->name] = $attr->value;
             } elseif ($attr->isEventHandler()) {
-                $parts[] = [$path, 1, $attr->name];
-                $values[] = $this->handler($attr->expr, $scope, $attr->name);
+                if ($events !== null) {
+                    $events[] = [$path, $attr->eventName()];
+                    $handlers[] = $this->handler($attr->expr, $scope, $attr->name, $rowParamJs, $rowParamName);
+                } else {
+                    $parts[] = [$path, 1, $attr->name];
+                    $values[] = $this->handler($attr->expr, $scope, $attr->name);
+                }
             } else {
                 $parts[] = [$path, 0, $attr->name];
                 $values[] = $this->renderExpr($attr->expr, $scope);
@@ -1586,7 +1762,7 @@ final class Emitter
                 $values[] = $this->renderExpr($child, $scope);
                 $out[] = 0;
             } elseif ($child instanceof JsxElementNode) {
-                $out[] = $this->templateTree($child, [...$path, $i], $parts, $values, $key, $scope);
+                $out[] = $this->buildTemplateTree($child, [...$path, $i], $parts, $values, $key, $scope, $events, $handlers, $rowParamJs, $rowParamName);
             } else {
                 continue;
             }

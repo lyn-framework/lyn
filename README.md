@@ -47,7 +47,7 @@ That's the whole feature:
 - **One language, one file.** Markup, browser behaviour and server logic sit side by side in PHP. There are
   no API endpoints to keep in sync and no JSON shapes to agree on.
 - **JavaScript only where it pays.** A component with no state ships no JavaScript at all. Interactive
-  ones ship their own few lines on top of a 4.8 KB runtime (minified and gzipped, no dependencies, the same
+  ones ship their own few lines on top of a 5.1 KB runtime (minified and gzipped, no dependencies, the same
   file on every page). Lists, shared context, server calls, SPA navigation and the PHP functions a page calls come only
   with the pages that use them, because the compiler knows which those are. Livewire with Alpine is 86 KB.
   See the [benchmarks](bench/README.md).

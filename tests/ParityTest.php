@@ -216,6 +216,13 @@ final class ParityTest
         '$f = function ($xs) { $xs["z"] = 1; sort($xs); return $xs; }; $a = [3, 1]; $b = $f($a); return [$a, $b];',
         '$a = [2, 1]; $b = $a; sort($b); unset($b[0]); return [$a, $b];',
         '$m = ["x" => ["y" => 1]]; $g = fn($v) => $v; $c = $g($m); $c["x"]["y"] = 2; return [$m, $c];',
+        // A list given a string key is a map from then on
+        '$xs = []; $xs["z"] = 1; return [(bool) $xs, $xs ? "yes" : "no", count($xs), array_values($xs), array_map(fn($v) => $v + 1, $xs)];',
+        '$xs = [1]; $xs["z"] = 2; return [count($xs), array_values($xs), array_filter($xs)];',
+        '$xs = [1, 2]; $xs[5] = 3; $xs[] = 4; return [$xs, count($xs)];',
+        '$c = []; foreach (["a", "b", "a"] as $w) { $c[$w] ??= 0; $c[$w] = $c[$w] + 1; } return $c;',
+        '$m = []; $m["k"]["n"] = 1; $m["k"]["s"] = "x"; $m["k"]["s"] .= "y"; $m["k"]["n"] += 2; return $m;',
+        '$m = ["b" => 2, "a" => 1, "c" => 3]; sort($m); $r = ["x" => 1, "y" => 2]; rsort($r); return [$m, $r];',
     ];
 
     public function run(): void

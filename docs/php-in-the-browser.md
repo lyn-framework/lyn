@@ -54,16 +54,16 @@ gzipped:
 
 | What | Size | When the page gets it |
 | --- | --- | --- |
-| Core: islands, state, text and attribute updates, PHP's operators | 4.8 KB | Islands on the page; the same file everywhere, cached once |
-| Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, keyed lists, row templates) | 3.7 KB | A component has such markup |
+| Core: islands, state, text and attribute updates, PHP's operators | 5.1 KB | Islands on the page; the same file everywhere, cached once |
+| Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, keyed lists, row templates) | 7.3 KB | A component has such markup |
 | Context: `context('cart', ...)` shared across islands | 0.5 KB | A component uses `context()` |
 | Server calls: handlers calling server functions | 0.8 KB | A handler calls one |
 | PHP functions (`number_format()`, `array_map()`, ...) | about 0.2 to 0.8 KB each | A component calls them in the browser |
 | Navigation in place | 3.0 KB | `"navigation": "spa"` |
 | Hot reloading | 2.4 KB | Development only |
 
-So a counter is about 4.9 KB of JavaScript in all. A server-rendered shop page with a cart shared across
-islands and SPA navigation is about 8.8 KB: the example site's pages load 4.8 KB of core, 3.0 KB of
+So a counter is about 5.2 KB of JavaScript in all. A server-rendered shop page with a cart shared across
+islands and SPA navigation is about 9.1 KB: the example site's pages load 5.1 KB of core, 3.0 KB of
 navigation and about 1 KB of components with what they use. Navigation and hot reloading are files of their
 own (`lyn.js?part=nav`, `lyn.js?part=hmr`), cached like the core. The rest comes inline, in front of the
 page's component code, which the compiler also stores minified. A page that arrives by navigation brings what its components need, and code the browser

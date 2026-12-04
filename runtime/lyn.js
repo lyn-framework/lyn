@@ -154,6 +154,8 @@
       }
       if (cls === '') {
         el.removeAttribute('class');
+      } else if (typeof el.className === 'string') {
+        el.className = cls;
       } else {
         el.setAttribute('class', cls);
       }
@@ -174,6 +176,7 @@
 
   function isPlainObject(v) {
     if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+    if (v.constructor === Object) return true;
     const proto = Object.getPrototypeOf(v);
     return proto === Object.prototype || proto === null;
   }
@@ -209,22 +212,24 @@
 
   function valuesOf(v) {
     if (v === null || v === undefined) return [];
-    if (Array.isArray(v)) {
-      return v.length === Object.keys(raw(v)).length ? v.slice() : Object.values(v);
+    const r = raw(v);
+    if (Array.isArray(r)) {
+      return r.length === Object.keys(r).length ? r.slice() : Object.values(r);
     }
-    if (isPlainObject(v)) return Object.values(v);
+    if (isPlainObject(r)) return Object.values(r);
     return [];
   }
 
   function entriesOf(v) {
     if (v === null || v === undefined) return [];
-    if (Array.isArray(v)) {
-      const out = [];
-      v.forEach((item, i) => out.push([i, item]));
+    const r = raw(v);
+    if (Array.isArray(r)) {
+      const out = new Array(r.length);
+      for (let i = 0; i < r.length; i++) out[i] = [i, r[i]];
       return out;
     }
-    if (isPlainObject(v)) {
-      return Object.keys(v).map((k) => [/^(0|-?[1-9]\d*)$/.test(k) ? Number(k) : k, v[k]]);
+    if (isPlainObject(r)) {
+      return Object.keys(r).map((k) => [/^(0|-?[1-9]\d*)$/.test(k) ? Number(k) : k, r[k]]);
     }
     return [];
   }
@@ -281,18 +286,19 @@
       if (v === true) return true;
       if (typeof v === 'number') return v !== 0;
       if (typeof v === 'string') return v !== '' && v !== '0';
-      if (Array.isArray(v)) return v.length > 0 || Object.keys(raw(v)).length > 0;
-      if (isPlainObject(v)) {
-        for (const k in raw(v)) return true;
+      const r = raw(v);
+      if (Array.isArray(r)) return r.length > 0;
+      if (isPlainObject(r)) {
+        for (const k in r) return true;
         return false;
       }
       return true;
     },
     strval(v) {
+      if (typeof v === 'string') return v;
       if (v === null || v === undefined || v === false) return '';
       if (v === true) return '1';
       if (typeof v === 'number') return formatFloat(v);
-      if (typeof v === 'string') return v;
       if (isArrayLike(v)) return 'Array';
       return String(v);
     },
@@ -334,6 +340,7 @@
       return [v];
     },
     add(a, b) {
+      if (typeof a === 'number' && typeof b === 'number') return a + b;
       if (isArrayLike(a) && isArrayLike(b)) {
         const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : Object.assign({}, a);
         for (const [k, v] of entriesOf(b)) {
@@ -369,9 +376,11 @@
       return false;
     },
     same(a, b) {
+      if (a === b) return true;
       if (a === undefined) a = null;
       if (b === undefined) b = null;
       if (a === b) return true;
+      if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
       if (isArrayLike(a) && isArrayLike(b)) {
         const ea = entriesOf(a);
         const eb = entriesOf(b);
@@ -419,13 +428,20 @@
       if (v === null || typeof v !== 'object') return v;
       v = raw(v); // copy state's own objects, without wrapping each one in a proxy on the way
       if (Array.isArray(v)) {
-        const out = new Array(v.length);
-        for (let i = 0; i < v.length; i++) out[i] = php.copy(v[i]);
+        const len = v.length;
+        const out = new Array(len);
+        for (let i = 0; i < len; i++) {
+          const x = v[i];
+          out[i] = x !== null && typeof x === 'object' ? php.copy(x) : x;
+        }
         return out;
       }
       if (isPlainObject(v)) {
         const out = {};
-        for (const k in v) out[k] = php.copy(v[k]);
+        for (const k in v) {
+          const x = v[k];
+          out[k] = x !== null && typeof x === 'object' ? php.copy(x) : x;
+        }
         return out;
       }
       return v;
@@ -447,6 +463,33 @@
         return Object.assign({}, arr, { [next]: value });
       }
       throw new TypeError('Cannot use [] on a value of type ' + typeName(arr));
+    },
+    // $a[k1][k2]... = value on a function's own array (onlyIfNull: ??=). A list takes a key at or below its
+    // length; any other key (a string, or one past its end) turns it into a map, as PHP's arrays work. Returns the
+    // array, which is a new object when the outermost list became a map.
+    put(root, keys, value, onlyIfNull) {
+      const set = (obj, i) => {
+        if (obj === null || obj === undefined) obj = [];
+        if (typeof obj !== 'object') throw new TypeError('Cannot use a scalar value as an array');
+        const key = keys[i];
+        const last = i === keys.length - 1;
+        const cur = obj[key];
+        if (last && onlyIfNull && cur !== null && cur !== undefined) return obj;
+        const v = last ? value : set(cur, i + 1);
+        if (Array.isArray(obj)) {
+          const k = typeof key === 'number' ? key : (INDEX.test(String(key)) ? Number(key) : -1);
+          if (Number.isInteger(k) && k >= 0 && k <= obj.length) {
+            obj[k] = v;
+            return obj;
+          }
+          const map = Object.assign({}, obj);
+          map[key === null || key === undefined ? '' : (key === true ? 1 : (key === false ? 0 : key))] = v;
+          return map;
+        }
+        obj[key] = v;
+        return obj;
+      };
+      return set(root, 0);
     },
     // The array without obj[key]. A list stays a list when its last item goes; otherwise it becomes a map
     // with its other keys, as in PHP ([2, 1] without key 0 is [1 => 1], not [null, 1])
@@ -509,13 +552,14 @@
       let proxy = proxies.get(obj);
       if (proxy) return proxy;
       proxy = new Proxy(obj, {
-        get(t, key, receiver) {
-          const value = Reflect.get(t, key, receiver);
+        get(t, key) {
+          const value = t[key];
+          if (value === null || typeof value !== 'object') return value;
           if (Array.isArray(value) && typeof key === 'string') parents.set(value, { obj: t, key });
           return wrap(value);
         },
-        set(t, key, value, receiver) {
-          const rawValue = raws.get(value) || value;
+        set(t, key, value) {
+          const rawValue = typeof value === 'object' && value !== null ? (raws.get(value) || value) : value;
           if (Array.isArray(t) && typeof key === 'string' && key !== 'length' && !INDEX.test(key)) {
             const map = Object.assign({}, t);
             map[key] = rawValue;
@@ -531,9 +575,9 @@
             }
           }
           if (t[key] === rawValue && key !== 'length') return true;
-          const ok = Reflect.set(t, key, rawValue);
+          t[key] = rawValue;
           onChange();
-          return ok;
+          return true;
         },
         deleteProperty(t, key) {
           if (!Object.prototype.hasOwnProperty.call(t, key)) return true;
@@ -665,7 +709,8 @@
     }
 
     function updateTexts() {
-      for (const [slotId, fn] of Object.entries(def.texts || {})) {
+      if (!def.texts) return;
+      for (const [slotId, fn] of Object.entries(def.texts)) {
         const node = textSlots.get(slotId);
         if (!node) continue;
         try {
@@ -680,27 +725,31 @@
     }
 
     function updateAttrs() {
-      for (const item of def.attrs || []) {
+      if (!def.attrs) return false;
+      let mayHaveIslands = false;
+      for (const item of def.attrs) {
         const el = elementsById.get(String(item.el));
         if (!el) continue;
         try {
           applyAttr(el, item.attr, item.fn(state, props));
+          if (item.attr === 'html') mayHaveIslands = true;
         } catch (err) {
           report(err, compName, 'updating attribute ' + item.attr);
         }
       }
+      return mayHaveIslands;
     }
 
     const blocks = def.blocks && Object.keys(def.blocks).length > 0 ? need('blocks', compName) : null;
     function updateBlocks() {
-      if (blocks) blocks.update(def.blocks, blockSlots, state, props, compName, target);
+      return blocks ? blocks.update(def.blocks, blockSlots, state, props, compName, target) : false;
     }
 
     function update() {
       updateTexts();
-      updateAttrs();
-      updateBlocks();
-      hydrateAll();
+      const htmlChanged = updateAttrs();
+      const blocksChanged = updateBlocks();
+      if (htmlChanged || blocksChanged) hydrateAll();
     }
 
     rootEl.__peUpdate = update;

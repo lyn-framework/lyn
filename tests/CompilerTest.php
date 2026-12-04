@@ -221,12 +221,14 @@ PHP;
 function Rows(): mixed {
     $rows = state([]);
     return <table><tbody>{array_map(fn($r) => <tr key={$r['id']}><td class="id">{$r['id']}</td><td><a onClick={() => $rows = []}>{$r['label']}</a></td></tr>, $rows)}</tbody>
+        <tfoot>{array_map(fn($r) => <tr><td class="id">{$r['id']}</td><td>{$r['label']}</td></tr>, $rows)}</tfoot>
         <ul>{array_map(fn($r) => <li><input value={$r['label']} /></li>, $rows)}</ul></table>;
 }
 PHP;
         $js = Lyn::compileSource($src)->jsCode;
-        Assert::contains('__pe.t("{\"tree\":[\"tr\",{},[\"td\",{\"class\":\"id\"},0],[\"td\",{},[\"a\",{},0]]]', $js, 'A row of fixed shape is built once and cloned');
-        Assert::contains('[[0,0],2,\"\"],[[1,0],1,\"onClick\"],[[1,0,0],2,\"\"]]}", $r["id"], [', $js, 'Its values: holes and handlers, by path');
+        Assert::contains('__pe.l("{\"tree\":[\"tr\",{},[\"td\",{\"class\":\"id\"},0],[\"td\",{},[\"a\",{},0]]]', $js, 'A keyed row of fixed shape compiles to a delegated list template');
+        Assert::contains('\"events\":[[[1,0],\"click\"]]}",s.rows,($r)=>($r["id"]),', $js, 'Keyed list separates row values from delegated handlers');
+        Assert::contains('__pe.t("{\"tree\":[\"tr\",{},[\"td\",{\"class\":\"id\"},0],[\"td\",{},0]]', $js, 'A non-keyed element of fixed shape is built once and cloned');
         Assert::contains('__pe.h("li", null, __pe.h("input"', $js, 'Form fields stay out of templates, so the first render keeps what the user typed');
     }
 
