@@ -1,8 +1,9 @@
 # Lyn
 
-**Interactive web apps in plain PHP.** Write components as PHP functions with JSX. Lyn renders them on the
-server, compiles the parts that change into small JavaScript, and turns the PHP functions your buttons call
-into server calls. You don't write a JavaScript framework, an API, or routes for any of it.
+**Reclaiming Old Glory of PHP.** Interactive web apps in plain PHP: write components as PHP functions with
+JSX. Lyn renders them on the server, compiles the parts that change into small JavaScript, and turns the PHP
+functions your buttons call into server calls. You don't write a JavaScript framework, an API, or routes for
+any of it.
 
 ```php
 <?php

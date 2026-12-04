@@ -13,7 +13,7 @@ use const Docs\Ui\Lib\REPO;
 function Index(): mixed
 {
     $doc = renderDoc('README.md') ?? Page::notFound();
-    Page::title('Lyn: interactive web apps in plain PHP');
+    Page::title('Lyn: Reclaiming Old Glory of PHP');
     $first = docsIndex()[0]['links'][0] ?? null;
     return <Article doc={$doc} next={$first} source={REPO . '/blob/main/README.md'} />;
 }

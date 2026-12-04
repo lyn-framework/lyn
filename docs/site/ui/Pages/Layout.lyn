@@ -17,7 +17,7 @@ function Layout(mixed $children = null): mixed
         <div class="shell">
             <header class="top">
                 <a class="brand" href="/"><span class="logo" aria-hidden="true">◆</span> Lyn</a>
-                <span class="tagline">Interactive web apps in plain PHP</span>
+                <span class="tagline">Reclaiming Old Glory of PHP</span>
                 <nav class="top-links">
                     <a href="/getting-started">Get started</a>
                     <a href="https://github.com/lyn-framework/lyn" rel="noopener">GitHub</a>
