@@ -1,0 +1,68 @@
+<?php
+// A virtual list of 100,000 rows: only the rows in view, and a few around them, are in the page. Rows differ in
+// shape: a badge comes and goes, a row has 0 to 4 tags, a meter shows a level. "Update" changes every row's
+// content and some rows' shape; the version cycles through 4 values, so the page can return to the same state.
+
+/** What row $i shows at $version (the same in PHP and in the browser). */
+function row(int $i, int $version): array
+{
+    $h = ($i * 7919 + $version * 104729) % 100003;
+    $words = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel'];
+    $tags = [];
+    for ($t = 0; $t < $h % 5; $t++) {
+        $tags[] = $words[($h + $t * 3) % 8];
+    }
+    return [
+        'id' => $i,
+        'title' => 'Row ' . number_format($i) . ' ' . $words[$h % 8],
+        'badge' => $h % 3 === 0 ? ($h % 2 === 0 ? 'new' : 'hot') : null,
+        'tags' => $tags,
+        'level' => $h % 101,
+    ];
+}
+
+function Virtual(): mixed
+{
+    $top = state(0);
+    $version = state(0);
+    $picked = state(-1);
+
+    $total = 100000;
+    $rowHeight = 36;
+    $visible = 17;
+    $overscan = 5;
+
+    $first = max(0, $top - $overscan);
+    $last = min($total - 1, $top + $visible + $overscan);
+    $rows = array_map(fn($i) => row($i, $version), range($first, $last));
+
+    return (
+        <div class="app">
+            <div class="bar">
+                <button id="jump" onClick={() => {
+                    $to = mt_rand(0, $total - $visible);
+                    document.getElementById('viewport').scrollTop = $to * $rowHeight;
+                    $top = $to;
+                }}>Jump</button>
+                <button id="update" onClick={() => $version = ($version + 1) % 4}>Update</button>
+                <span id="status">Rows {$first} to {$last} of {number_format($total)}, version {$version}, picked {$picked}</span>
+            </div>
+            <div id="viewport" class="viewport" onScroll={(e) => $top = (int) floor(e.target.scrollTop / $rowHeight)}>
+                <div class="spacer" style={'height:' . ($total * $rowHeight) . 'px'}>
+                    <div class="rows" style={'transform:translateY(' . ($first * $rowHeight) . 'px)'}>
+                        {array_map(fn($r) => (
+                            <div key={$r['id']} class={$r['id'] === $picked ? 'row picked' : ($r['level'] > 90 ? 'row high' : 'row')}>
+                                <span class="id">#{$r['id']}</span>
+                                <span class="title">{$r['title']}</span>
+                                {$r['badge'] !== null ? <span class={'badge ' . $r['badge']}>{$r['badge']}</span> : null}
+                                <span class="tags">{array_map(fn($t) => <span class="tag">{$t}</span>, $r['tags'])}</span>
+                                <span class="meter"><span class="fill" style={'width:' . $r['level'] . '%'}></span></span>
+                                <button class="pick" onClick={() => $picked = $r['id']}>pick</button>
+                            </div>
+                        ), $rows)}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}

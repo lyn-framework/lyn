@@ -1,5 +1,9 @@
 # Lyn vs Laravel: benchmark
 
+Two more benchmarks measure the browser side:
+[js-framework-benchmark](js-framework-benchmark) (Lyn's entry for the standard table-of-rows benchmark) and
+[virtual](virtual) (a 100,000-row virtual list, its timings and a memory leak check).
+
 The same page built four ways, measured with `wrk` behind the same nginx + php-fpm.
 
 The page is a shop: 50 products in a table, rendered on the server, and a cart with a "+1" counter and an
