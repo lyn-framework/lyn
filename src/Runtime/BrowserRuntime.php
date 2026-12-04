@@ -9,13 +9,15 @@ use InvalidArgumentException;
 /**
  * The browser runtime's files, and which of them a page needs.
  *
- *  - runtime/lyn.js is the core every page with islands loads: one file, the same for every page and app,
+ * Pages get the minified files in runtime/dist, built from the sources in runtime/ by `npm run build`.
+ *
+ *  - lyn.js is the core every page with islands loads: one file, the same for every page and app,
  *    so browsers cache it once.
  *  - Parts are files of their own, loaded after it with ?part=: nav (navigation on 'spa' pages) and hmr (hot
  *    reloading, development only; it uses nav).
  *  - Modules come inline, in front of the components that use them: blocks (markup built in the browser),
  *    context and server (server function calls). So do the PHP functions those components call
- *    (BrowserFunctions).
+ *    (BrowserFunctions, from dist/php.json).
  */
 final class BrowserRuntime
 {
@@ -29,12 +31,13 @@ final class BrowserRuntime
         'server' => '/__lyn\.callServer\(/',
     ];
 
+    /** Where the built files are. */
     public static function dir(): string
     {
-        return dirname(__DIR__, 2) . '/runtime';
+        return dirname(__DIR__, 2) . '/runtime/dist';
     }
 
-    /** The core, a part or a module. */
+    /** The built core, part or module. */
     public static function path(string $name = 'lyn'): string
     {
         if ($name !== 'lyn' && !in_array($name, self::PARTS, true) && !in_array($name, self::MODULES, true)) {
@@ -65,7 +68,7 @@ final class BrowserRuntime
         return $hot ? ['nav', 'hmr'] : ($spa ? ['nav'] : []);
     }
 
-    /** @return list<string> every file of the runtime, PHP functions included (what its version covers) */
+    /** @return list<string> every built file of the runtime, PHP functions included (what its version covers) */
     public static function files(): array
     {
         $files = [self::path()];
@@ -96,7 +99,7 @@ final class BrowserRuntime
         }
         $code = [];
         foreach (self::modulesFor($componentJs) as $module) {
-            $code[] = rtrim(self::module($module));
+            $code[] = rtrim((string) file_get_contents(self::path($module)));
         }
         $functions = BrowserFunctions::for($componentJs);
         if ($functions !== '') {
@@ -104,12 +107,6 @@ final class BrowserRuntime
         }
         $code[] = $componentJs;
         return implode("\n\n", $code);
-    }
-
-    /** A module without its comment header (the page carries it on every load). */
-    private static function module(string $name): string
-    {
-        return (string) preg_replace('~\A/\*.*?\*/\s*~s', '', (string) file_get_contents(self::path($name)));
     }
 
     /**

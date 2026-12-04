@@ -228,7 +228,7 @@ PHP;
     private function runScenario(string $nodeBin, string $dir, string $component, string $html, string $scenario): void
     {
         $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
-        $runtime = json_encode(dirname(__DIR__) . '/runtime/lyn.js');
+        $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $componentsJs = json_encode("{$dir}/components.js");
         $htmlJson = json_encode($html);
         $script = <<<JS

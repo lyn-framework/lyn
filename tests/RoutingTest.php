@@ -207,7 +207,7 @@ final class RoutingTest
 
         $runtime = $app->handle('GET', '/_lyn/lyn.js');
         Assert::true(!str_contains($runtime->body, 'function startNavigation'), 'the core runtime has no navigation');
-        Assert::contains('function startNavigation', $app->handle('GET', '/_lyn/lyn.js?part=nav')->body, 'navigation is a part of its own');
+        Assert::contains('__lyn.extend("nav"', $app->handle('GET', '/_lyn/lyn.js?part=nav')->body, 'navigation is a part of its own');
         Assert::same(404, $app->handle('GET', '/_lyn/lyn.js?part=nope')->status);
         $rpc = $app->handle('POST', '/_lyn/rpc', ['content-type' => 'application/json', 'x-lyn-rpc' => '1'], '{"fn":"nope","args":[]}');
         Assert::same(404, $rpc->status, 'server function calls go to the RPC endpoint');
@@ -358,7 +358,7 @@ final class RoutingTest
         $dir = $this->tempDir();
         file_put_contents("{$dir}/pages.json", json_encode($pages));
         $browser = json_encode(__DIR__ . '/js/fake-browser.js');
-        $runtime = json_encode(dirname(__DIR__) . '/runtime/lyn.js');
+        $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $pagesJson = json_encode("{$dir}/pages.json");
         $script = <<<JS
             const assert = require('assert');

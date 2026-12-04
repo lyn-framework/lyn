@@ -83,7 +83,7 @@ final class IntegrationTest
         Assert::contains('<script data-lyn-components nonce="abc123">', $scripts);
         Assert::notContains('<script>', $scripts);
         Assert::contains('window.__lyn.rpcUrl = "/api/rpc"', $scripts);
-        Assert::contains('function hydrateIsland', $scripts, 'runtime inlined when no URL is given');
+        Assert::contains('/*! Lyn runtime |', $scripts, 'runtime inlined when no URL is given');
         Assert::notContains('</script' . "\n" . 'window', $scripts);
 
         $islands->reset();
@@ -170,7 +170,7 @@ final class IntegrationTest
                 $out['rpcCrossOrigin'] = $res->status;
 
                 $runtime = (new \Lyn\Laravel\Http\RuntimeController())(new Illuminate\Http\Request('GET', [], '', 'shop.test', ['v' => \Lyn\Integration\Islands::runtimeVersion()]));
-                $out['runtime'] = [$runtime->status, $runtime->headers->get('cache-control'), str_contains($runtime->content, 'hydrateIsland')];
+                $out['runtime'] = [$runtime->status, $runtime->headers->get('cache-control'), str_starts_with($runtime->content, '/*! Lyn runtime |')];
 
                 $islands = new \Lyn\Integration\Islands($project);
                 $middleware = new \Lyn\Laravel\Http\InjectAssets($islands);

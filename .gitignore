@@ -7,3 +7,4 @@
 /bench/laravel-app/
 /bench/lyn-app/cache/
 /bin/hmr/
+/node_modules/

@@ -143,7 +143,7 @@ final class HmrTest
         }
         file_put_contents($this->dir . '/stages.json', json_encode($stages));
         $browser = var_export(__DIR__ . '/js/fake-browser.js', true);
-        $runtime = var_export(dirname(__DIR__) . '/runtime/lyn.js', true);
+        $runtime = var_export(\Lyn\Runtime\BrowserRuntime::path(), true);
         $stagesJson = var_export($this->dir . '/stages.json', true);
         $script = $push ? $this->pushScenario($browser, $runtime, $stagesJson) : <<<JS
             const assert = require('assert');

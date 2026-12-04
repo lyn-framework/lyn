@@ -1,8 +1,9 @@
 // The PHP functions browser code can call, with PHP's behaviour: strlen, array_map, number_format and the
 // rest. They aren't in lyn.js: a page brings only the ones its components use (and the ones those call),
-// with its component code, as __pe.php.extend(...). Lyn\Runtime\BrowserFunctions picks them from this
-// file, so keep its shape: helpers as `function name(...)` blocks, then one `name(...) { ... },` entry per
-// function in the returned object, at the indentation used here.
+// with its component code, as __pe.php.extend(...). runtime/build.mjs minifies each one on its own into
+// dist/php.json, where Lyn\Runtime\BrowserFunctions picks them from, so keep this file's shape: helpers as
+// `function name(...)` blocks, then one `name(...) { ... },` entry per function in the returned object, at the
+// indentation used here.
 (({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, toNumber, typeName, utf8Length, valuesOf }) => {
   function phpRound(value, precision) {
     const p = precision || 0;

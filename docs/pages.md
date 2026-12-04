@@ -45,7 +45,7 @@ Page::path();                                   // '/blog/hello'
   focus (to the new page's `<h1>`), screen reader announcements, `aria-current="page"` on links to the current
   page, and prefetching on hover are handled.
 - **`"ssr"`:** every link is a full page load. Pages without islands ship no JavaScript at all, and pages with
-  them skip the 4.4 KB that navigation takes (see [What a page downloads](php-in-the-browser.md#what-a-page-downloads)).
+  them skip the 2.9 KB that navigation takes (see [What a page downloads](php-in-the-browser.md#what-a-page-downloads)).
 
 It falls back to a full page load by itself whenever a swap isn't safe: a response that isn't a Lyn page, a
 new deploy (the runtime version changed), a link with `target`, `download`, `rel="external"` or `data-reload`,

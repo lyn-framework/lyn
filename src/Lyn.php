@@ -210,7 +210,7 @@ final class Lyn
 
         $body = ComponentRegistry::render($rootComponent, $props);
 
-        $runtimeSrc = dirname(__DIR__) . '/runtime/lyn.js';
+        $runtimeSrc = \Lyn\Runtime\BrowserRuntime::path();
         $runtimeDest = rtrim($outDir, '/') . '/lyn.js';
         if (!copy($runtimeSrc, $runtimeDest)) {
             throw new RuntimeException("Cannot copy the Lyn runtime to {$runtimeDest}");

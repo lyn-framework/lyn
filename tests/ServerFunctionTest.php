@@ -310,7 +310,7 @@ require(__SERVER_JS__);
   assert.strictEqual(captured.url, '/custom', 'window.__lyn.rpcUrl overrides the meta tag');
 })().catch((e) => { console.error(e); process.exit(1); });
 JS;
-        $script = str_replace(['__RUNTIME_JS__', '__SERVER_JS__'], [json_encode(dirname(__DIR__) . '/runtime/lyn.js'), json_encode(dirname(__DIR__) . '/runtime/server.js')], $script);
+        $script = str_replace(['__RUNTIME_JS__', '__SERVER_JS__'], [json_encode(\Lyn\Runtime\BrowserRuntime::path()), json_encode(\Lyn\Runtime\BrowserRuntime::path('server'))], $script);
         $tmpJs = tempnam(sys_get_temp_dir(), 'lyn_rpc_js_') . '.js';
         file_put_contents($tmpJs, $script);
         try {

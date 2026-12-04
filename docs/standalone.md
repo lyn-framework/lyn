@@ -28,7 +28,7 @@ echo Lyn::renderPage($app, 'App', title: 'My app', inlineRuntime: true);
 ```
 
 `renderPage` compiles the file on first use and caches the result until the file (or Lyn) changes. Pass
-`runtimePath: '/lyn.js'` instead of `inlineRuntime: true` to serve `runtime/lyn.js` as a cached file.
+`runtimePath: '/lyn.js'` instead of `inlineRuntime: true` to serve the runtime (`runtime/dist/lyn.js`) as a cached file.
 
 For a project, pass a `Project` instead of a path: `$app = \Lyn\Project::fromConfigFile(__DIR__ . '/../lyn.json');`.
 To put components inside pages another template engine renders (Twig, plain PHP), use `Lyn\Integration\Islands`:

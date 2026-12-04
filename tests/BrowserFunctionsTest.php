@@ -22,11 +22,34 @@ final class BrowserFunctionsTest
         $this->pagesGetWhatTheyCall();
         $this->theCodeRuns();
         $this->modulesComeWithTheComponentsThatUseThem();
+        $this->theBuildIsCurrent();
+    }
+
+    /** Whether minified code defines the PHP function $name (as a method, or name:(...)=>, in the object returned). */
+    private static function defines(string $code, string $name): bool
+    {
+        return preg_match('/[{,]' . $name . '(?:\\(|:)/', $code) === 1;
+    }
+
+    /** runtime/dist is what pages get: built from the sources, and as new as them. */
+    private function theBuildIsCurrent(): void
+    {
+        $manifest = json_decode((string) file_get_contents(BrowserRuntime::dir() . '/manifest.json'), true);
+        $sources = dirname(BrowserRuntime::dir());
+        foreach (['lyn', 'nav', 'hmr', 'blocks', 'context', 'server', 'php'] as $name) {
+            Assert::same(
+                $manifest['sources'][$name . '.js'] ?? null,
+                hash_file('sha256', "{$sources}/{$name}.js"),
+                "runtime/dist is older than runtime/{$name}.js: run `npm run build`",
+            );
+        }
+        Assert::true(str_starts_with((string) file_get_contents(BrowserRuntime::path()), '/*! Lyn runtime |'), 'minified, with its license line');
+        Assert::same(BrowserFunctions::names(), array_keys(json_decode((string) file_get_contents(BrowserFunctions::path()), true)['functions']));
     }
 
     private function modulesComeWithTheComponentsThatUseThem(): void
     {
-        $core = (string) file_get_contents(BrowserRuntime::path());
+        $core = (string) file_get_contents(dirname(BrowserRuntime::dir()) . '/lyn.js'); // the source: names are kept
         foreach (['function toNodes(', 'function bindContexts(', 'callServer', 'function startNavigation(', 'function hotSwap('] as $code) {
             Assert::true(!str_contains($core, $code), "the core runtime doesn't carry {$code}");
         }
@@ -40,7 +63,7 @@ final class BrowserFunctionsTest
 
         $list = $compile('function L(): mixed { $xs = state([1, 2]); return <ul>{array_map(fn($x) => <li>{$x}</li>, $xs)}</ul>; }');
         Assert::same(['blocks'], BrowserRuntime::modulesFor($list), 'a list brings blocks');
-        Assert::true(str_starts_with(BrowserRuntime::withComponents($list), "__lyn.extend('blocks'"), 'before the components, without its comment');
+        Assert::true(str_starts_with(BrowserRuntime::withComponents($list), '__lyn.extend("blocks"'), 'before the components, without its comment');
 
         $shared = $compile('function S(): mixed { $c = context(\'cart\', []); return <p>{count($c)}</p>; }');
         Assert::same(['context'], BrowserRuntime::modulesFor($shared));
@@ -72,16 +95,16 @@ final class BrowserFunctionsTest
         Assert::same('', BrowserFunctions::for('__pe.php.strval(x) + __pe.php.cmp(a, b)'), 'core functions need nothing');
 
         $one = BrowserFunctions::for('h("p", null, __pe.php.strlen(s.name))');
-        Assert::contains('strlen(s) {', $one);
-        Assert::true(!str_contains($one, 'array_chunk('), 'nothing it does not call');
+        Assert::true(self::defines($one, 'strlen'), 'what it calls');
+        Assert::true(!self::defines($one, 'array_chunk'), 'nothing it does not call');
 
         $format = BrowserFunctions::for('__pe.php.number_format(s.total, 2)');
         Assert::contains('function phpRound(', $format, 'helpers come with the functions that use them');
         Assert::true(!str_contains($format, 'function sprintf('), 'and only those helpers');
 
         $nested = BrowserFunctions::for('__pe.php.stripos(s.title, s.q)');
-        Assert::contains('    strpos(', $nested, 'functions a function calls come with it');
-        Assert::contains('    strtolower(', $nested);
+        Assert::true(self::defines($nested, 'strpos'), 'functions a function calls come with it');
+        Assert::true(self::defines($nested, 'strtolower'));
 
         ComponentRegistry::resetRenderSession();
         $file = sys_get_temp_dir() . '/lyn_bf_' . bin2hex(random_bytes(4)) . '.lyn';
@@ -101,9 +124,9 @@ final class BrowserFunctionsTest
         ComponentRegistry::render('BfShout');
         $scripts = ComponentRegistry::collectScripts();
         Assert::true(str_starts_with($scripts, '__pe.php.extend('), 'the functions come before the components');
-        Assert::contains('    implode(', $scripts);
-        Assert::contains('    strtoupper(', $scripts, 'a function named as a string callback counts too');
-        Assert::true(!str_contains($scripts, '    array_chunk('), 'and nothing else');
+        Assert::true(self::defines($scripts, 'implode'));
+        Assert::true(self::defines($scripts, 'strtoupper'), 'a function named as a string callback counts too');
+        Assert::true(!self::defines($scripts, 'array_chunk'), 'and nothing else');
         ComponentRegistry::resetRenderSession();
     }
 
@@ -116,7 +139,7 @@ final class BrowserFunctionsTest
             return;
         }
         $code = 'global.window = global; global.document = { readyState: "complete", querySelectorAll: () => [] };'
-            . 'require(' . json_encode(dirname(__DIR__) . '/runtime/lyn.js') . ");\n"
+            . 'require(' . json_encode(BrowserRuntime::path()) . ");\n"
             . BrowserFunctions::for('__pe.php.number_format(1, 2)') . "\n"
             . BrowserFunctions::for('__pe.php.number_format(1, 2) + __pe.php.str_pad("a", 3)') . "\n"
             . 'console.log(JSON.stringify([__pe.php.number_format(1234.5, 2), __pe.php.str_pad("7", 3, "0", 0), typeof __pe.php.array_chunk]));';
