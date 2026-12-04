@@ -1,0 +1,13 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use Lyn\Page;
+
+/** Around every page: the stylesheet and icon. Signed-in pages draw their own portal with <Shell>. */
+function Layout(mixed $children = null): mixed
+{
+    Page::head('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+    Page::head('<link rel="stylesheet" href="/style.css">');
+    return <>{$children}</>;
+}

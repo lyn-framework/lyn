@@ -1,0 +1,244 @@
+<?php
+
+namespace Coop\Ui\Components;
+
+use function Coop\Ui\Data\{applyForLoan, getLoanPageData, markApplianceDelivered, previewLoanQuote};
+use function Coop\Ui\Lib\{fmt, requireActiveMember};
+
+/** The installment plan for the configurator, recomputed as the member changes the appliance, down payment or term. */
+function getApplianceQuote(int $configId, int|float $principal, int|float $termMonths, int|float $downPayment): ?array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return null;
+    }
+    return previewLoanQuote($configId, $principal, $termMonths, $downPayment);
+}
+
+function submitApplianceLoan(int $configId, int $applianceProductId, int|float $principal, int|float $termMonths, int|float $downPayment, array $coMakerIds): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return applyForLoan($m['id'], [
+        'configId' => $configId,
+        'applianceProductId' => $applianceProductId,
+        'principal' => $principal,
+        'termMonths' => $termMonths,
+        'downPayment' => $downPayment,
+        'coMakerIds' => array_values($coMakerIds),
+    ]);
+}
+
+function submitApplianceDelivery(int $loanId): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return markApplianceDelivered($m['id'], $loanId);
+}
+
+function fetchApplianceRefresh(): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        throw new \Lyn\Runtime\RpcError('Unauthorized', 401);
+    }
+    return getLoanPageData($m['id']);
+}
+
+/** The appliance configurator for the first active appliance loan product, with the member's appliance loans below. */
+function AppliancePortal(array $initial, array $appCfg, ?array $initialQuote = null): mixed
+{
+    $data = state($initial);
+    $selectedProdId = state($initial['appliances'][0]['id'] ?? 0);
+    $downPayment = state('2500');
+    $termMonths = state('12');
+    $selectedCoMakers = state([]);
+    $busy = state(false);
+    $feedback = state('');
+    $feedbackTone = state('info');
+    $quote = state($initialQuote);
+
+    $selectedProd = array_values(array_filter($data['appliances'], fn($a) => $a['id'] === $selectedProdId))[0] ?? ($data['appliances'][0] ?? null);
+    $cashPrice = $selectedProd !== null ? $selectedProd['memberPrice'] : 0;
+    $financedPrincipal = max(1000, $cashPrice - floatval($downPayment));
+    $myApplianceLoans = array_values(array_filter($data['myLoans'], fn($l) => $l['isAppliance']));
+    $canStaff = $initial['member']['isEmployee'] || $initial['member']['isDirector'];
+
+    return (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+            {$feedback !== '' ? <div class={'alert alert-' . $feedbackTone}>{$feedback}</div> : null}
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Appliance Loan Configurator</h2>
+                            <div class="card-sub">{$appCfg['name']} · {$appCfg['interestRateAnnual']}% {$appCfg['interestMethod']} p.a.</div>
+                        </div>
+                        <a class="btn btn-sm" href="/store">Browse Store</a>
+                    </div>
+
+                    <form class="form-grid" onSubmit={(e) => {
+                        e.preventDefault();
+                        if ($selectedProd !== null) {
+                            $busy = true;
+                            $res = submitApplianceLoan($appCfg['id'], $selectedProd['id'], $financedPrincipal, floatval($termMonths), floatval($downPayment), $selectedCoMakers);
+                            $busy = false;
+                            if (!$res['ok']) {
+                                $feedbackTone = 'danger';
+                                $feedback = $res['error'] ?? 'Appliance loan submission failed.';
+                            } else {
+                                $selectedCoMakers = [];
+                                $feedbackTone = 'success';
+                                $feedback = 'Appliance Loan ' . ($res['loanNumber'] ?? '') . ' submitted!';
+                                $data = fetchApplianceRefresh();
+                            }
+                        }
+                    }}>
+                        <div class="field full">
+                            <label for="app-prod">Select Appliance / Gadget</label>
+                            <select id="app-prod" value={strval($selectedProdId)} onChange={(e) => {
+                                $selectedProdId = intval(e.target.value);
+                                $quote = getApplianceQuote($appCfg['id'], $financedPrincipal, floatval($termMonths), floatval($downPayment));
+                            }}>
+                                {array_map(fn($a) => (
+                                    <option value={strval($a['id'])}>{$a['name']} — Member ₱{fmt($a['memberPrice'])} ({$a['stock']} left)</option>
+                                ), $data['appliances'])}
+                            </select>
+                        </div>
+
+                        {$selectedProd !== null ? (
+                            <div class="field full">
+                                <div class="alert alert-info">
+                                    <strong>{$selectedProd['sku']}</strong> · Warranty: {$selectedProd['warrantyMonths']} months · Member Price: <strong>₱{fmt($selectedProd['memberPrice'])}</strong> (Retail ₱{fmt($selectedProd['retailPrice'])})
+                                </div>
+                            </div>
+                        ) : null}
+
+                        <div class="field">
+                            <label for="app-dp">Down Payment (₱)</label>
+                            <input id="app-dp" type="number" min="0" step="500" value={$downPayment} onInput={(e) => {
+                                $downPayment = e.target.value;
+                                $quote = getApplianceQuote($appCfg['id'], $financedPrincipal, floatval($termMonths), floatval($downPayment));
+                            }} />
+                        </div>
+
+                        <div class="field">
+                            <label for="app-term">Installment Term (Months)</label>
+                            <input id="app-term" type="number" min={$appCfg['minTermMonths']} max={$appCfg['maxTermMonths']} value={$termMonths} onInput={(e) => {
+                                $termMonths = e.target.value;
+                                $quote = getApplianceQuote($appCfg['id'], $financedPrincipal, floatval($termMonths), floatval($downPayment));
+                            }} />
+                        </div>
+
+                        <div class="field full">
+                            <label>Co-Maker Selection (Need {$appCfg['requiredCoMakers']})</label>
+                            <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+                                {array_map(fn($p) => (
+                                    <button type="button" class={in_array($p['id'], $selectedCoMakers, true) ? 'btn btn-primary btn-sm' : 'btn btn-sm'} onClick={() => {
+                                        $selectedCoMakers = in_array($p['id'], $selectedCoMakers, true)
+                                            ? array_values(array_filter($selectedCoMakers, fn($id) => $id !== $p['id']))
+                                            : array_merge($selectedCoMakers, [$p['id']]);
+                                    }}>{in_array($p['id'], $selectedCoMakers, true) ? '✓ ' : '+ '}{$p['name']}</button>
+                                ), $data['peers'])}
+                            </div>
+                        </div>
+
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={$busy || $selectedProd === null}>Apply for Appliance Loan (₱{fmt($financedPrincipal)})</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2 class="card-title">Financing Breakdown</h2>
+                    </div>
+                    {$quote === null ? (
+                        <div class="empty-state">Calculating installment plan...</div>
+                    ) : (
+                        <div style="display:flex; flex-direction:column; gap:12px;">
+                            <div class="grid grid-2">
+                                <div class="stat-card">
+                                    <span class="stat-label">Financed Amount</span>
+                                    <span class="stat-value">₱{fmt($quote['quote']['principal'])}</span>
+                                </div>
+                                <div class="stat-card">
+                                    <span class="stat-label">Monthly Amortization</span>
+                                    <span class="stat-value">₱{fmt($quote['quote']['monthlyPayment'])}</span>
+                                </div>
+                            </div>
+                            <table>
+                                <tbody>
+                                    <tr><td>Member Cash Price</td><td class="num">₱{fmt($cashPrice)}</td></tr>
+                                    <tr><td>Less: Down Payment</td><td class="num">-₱{fmt(floatval($downPayment))}</td></tr>
+                                    <tr><td>Processing Fee</td><td class="num">₱{fmt($quote['quote']['processingFee'])}</td></tr>
+                                    <tr><td>Total Interest ({$quote['quote']['termMonths']} mos)</td><td class="num">₱{fmt($quote['quote']['totalInterest'])}</td></tr>
+                                    <tr><td><strong>Total Financed Payable</strong></td><td class="num"><strong>₱{fmt($quote['quote']['totalPayable'])}</strong></td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">My Appliance Loan Applications &amp; Delivery Status</h2>
+                </div>
+                {count($myApplianceLoans) === 0 ? (
+                    <div class="empty-state">No appliance loans yet.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Loan #</th>
+                                    <th>Appliance</th>
+                                    <th class="num">Financed</th>
+                                    <th class="num">Monthly</th>
+                                    <th>Loan Status</th>
+                                    <th>Delivery</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($l) => (
+                                    <tr>
+                                        <td class="mono">{$l['loanNumber']}</td>
+                                        <td>{($l['applianceName'] ?? '') !== '' ? $l['applianceName'] : $l['purpose']}</td>
+                                        <td class="num">₱{fmt($l['principal'])}</td>
+                                        <td class="num">₱{fmt($l['monthlyPayment'])}</td>
+                                        <td><span class="badge">{$l['status']}</span></td>
+                                        <td><span class="badge badge-info">{($l['deliveryStatus'] ?? '') !== '' ? $l['deliveryStatus'] : 'pending'}</span></td>
+                                        <td>
+                                            {$canStaff && ($l['deliveryStatus'] ?? '') === 'approved_for_release' ? (
+                                                <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                    $busy = true;
+                                                    $res = submitApplianceDelivery($l['id']);
+                                                    $busy = false;
+                                                    if (!$res['ok']) {
+                                                        $feedbackTone = 'danger';
+                                                        $feedback = $res['error'] ?? 'Update failed.';
+                                                    } else {
+                                                        $feedbackTone = 'success';
+                                                        $feedback = 'Appliance marked as delivered & released!';
+                                                        $data = fetchApplianceRefresh();
+                                                    }
+                                                }}>Mark Delivered</button>
+                                            ) : null}
+                                        </td>
+                                    </tr>
+                                ), $myApplianceLoans)}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}

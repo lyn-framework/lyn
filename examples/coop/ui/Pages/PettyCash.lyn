@@ -1,0 +1,346 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\Shell;
+use function Coop\Ui\Data\{actionPettyCashVoucher, createPettyCashVoucher, getPettyCashData, replenishPettyCash};
+use function Coop\Ui\Lib\{fmt, memberBadges, pageMember, requireActiveMember};
+
+/*
+ * Server functions behind the Petty Cash page. Each acts as the signed-in member and, when it worked, returns the
+ * page's data as it is now ('data'), so the page updates without a second request.
+ */
+
+function pettyCashResult(array $m, array $res): array
+{
+    return $res['ok'] ? ['ok' => true, 'data' => getPettyCashData($m['id'])] : $res;
+}
+
+function submitPettyVoucher(string $payee, string $category, float $amount, string $purpose, string $receiptRef): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return pettyCashResult($m, createPettyCashVoucher($m['id'], [
+        'payee' => $payee,
+        'category' => $category,
+        'amount' => $amount,
+        'purpose' => $purpose,
+        'receiptRef' => $receiptRef,
+    ]));
+}
+
+function submitVoucherStep(int $voucherId, string $action, float $actualSpent, string $receiptRef): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return pettyCashResult($m, actionPettyCashVoucher($m['id'], $voucherId, $action, ['actualSpent' => $actualSpent, 'receiptRef' => $receiptRef]));
+}
+
+function submitReplenish(float $amount, string $note): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return pettyCashResult($m, replenishPettyCash($m['id'], $amount, $note));
+}
+
+function PettyCashPortal(array $initial): mixed
+{
+    $data = state($initial);
+    $payee = state('');
+    $category = state('Office Supplies');
+    $amount = state(1500);
+    $purpose = state('');
+    $receiptRef = state('');
+    $repAmount = state(5000);
+    $repNote = state('');
+    $busy = state(false);
+    $feedback = state('');
+    $feedbackTone = state('info');
+    // The open liquidation forms, keyed by voucher id: what is typed in each (actual spent, final OR #).
+    $liquidating = state([]);
+
+    $canStaff = $initial['actor']['isEmployee'] || $initial['actor']['isDirector'];
+    $pc = $data['pettyCash'];
+    $pct = min(100, (int) round($pc['balance'] / max(1, $pc['fundLimit']) * 100));
+    $isLow = $pc['balance'] <= $pc['lowThreshold'];
+
+    return (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+            {$isLow ? (
+                <div class="alert alert-warning">
+                    Low Petty Cash Alert: Current balance (₱{fmt($pc['balance'])}) is at or below threshold (₱{fmt($pc['lowThreshold'])}).
+                </div>
+            ) : null}
+
+            {$feedback !== '' ? <div class={'alert alert-' . $feedbackTone}>{$feedback}</div> : null}
+
+            <div class="grid grid-3">
+                <div class="stat-card">
+                    <span class="stat-label">Petty Cash Balance</span>
+                    <span class="stat-value">₱{fmt($pc['balance'])}</span>
+                    <span class="stat-note">{$pct}% of ₱{fmt($pc['fundLimit'])} revolving ceiling</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Fund Custodian</span>
+                    <span class="stat-value" style="font-size:1.2rem;">{$pc['custodianName']}</span>
+                    <span class="stat-note">Low-balance threshold: ₱{fmt($pc['lowThreshold'])}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Active Vouchers</span>
+                    <span class="stat-value">{count(array_filter($pc['vouchers'], fn($v) => $v['status'] !== 'liquidated' && $v['status'] !== 'rejected'))}</span>
+                    <span class="stat-note">Total vouchers recorded: {count($pc['vouchers'])}</span>
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <h2 class="card-title">Request Petty Cash Voucher</h2>
+                    </div>
+                    {!$canStaff ? (
+                        <div class="alert alert-warning">Only Cooperative Employees or Board Directors can request petty cash vouchers.</div>
+                    ) : (
+                        <form class="form-grid" onSubmit={(e) => {
+                            e.preventDefault();
+                            $busy = true;
+                            $res = submitPettyVoucher($payee, $category, floatval($amount), $purpose, $receiptRef);
+                            $busy = false;
+                            if ($res['ok']) {
+                                $payee = '';
+                                $purpose = '';
+                                $receiptRef = '';
+                                $feedbackTone = 'success';
+                                $feedback = 'Petty cash voucher requested!';
+                                $data = $res['data'];
+                            } else {
+                                $feedbackTone = 'danger';
+                                $feedback = $res['error'] ?? 'Could not create voucher.';
+                            }
+                        }}>
+                            <div class="field">
+                                <label for="pc-payee">Payee / Vendor</label>
+                                <input id="pc-payee" value={$payee} onInput={(e) => $payee = e.target.value} required placeholder="National Book Store" />
+                            </div>
+                            <div class="field">
+                                <label for="pc-cat">Expense Category</label>
+                                <select id="pc-cat" value={$category} onChange={(e) => $category = e.target.value}>
+                                    <option value="Office Supplies">Office Supplies</option>
+                                    <option value="Delivery Fuel">Delivery Fuel</option>
+                                    <option value="Board Meeting">Board Meeting</option>
+                                    <option value="Repairs &amp; Maintenance">Repairs &amp; Maintenance</option>
+                                    <option value="Utilities &amp; Postage">Utilities &amp; Postage</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="pc-amt">Requested Amount (₱)</label>
+                                <input id="pc-amt" type="number" min="50" step="50" value={$amount} onInput={(e) => $amount = e.target.value} required />
+                            </div>
+                            <div class="field">
+                                <label for="pc-ref">Estimate / OR Ref</label>
+                                <input id="pc-ref" value={$receiptRef} onInput={(e) => $receiptRef = e.target.value} placeholder="EST-2026-01" />
+                            </div>
+                            <div class="field full">
+                                <label for="pc-purp">Purpose</label>
+                                <input id="pc-purp" value={$purpose} onInput={(e) => $purpose = e.target.value} required placeholder="Describe operational expense..." />
+                            </div>
+                            <div class="field full">
+                                <button class="btn btn-primary" type="submit" disabled={$busy}>Submit Petty Cash Voucher</button>
+                            </div>
+                        </form>
+                    )}
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2 class="card-title">Replenish Revolving Fund</h2>
+                    </div>
+                    {!$canStaff ? (
+                        <div class="empty-state">Treasury / Staff authorization required.</div>
+                    ) : (
+                        <form class="form-grid" style="margin-bottom:16px;" onSubmit={(e) => {
+                            e.preventDefault();
+                            $busy = true;
+                            $res = submitReplenish(floatval($repAmount), $repNote);
+                            $busy = false;
+                            if ($res['ok']) {
+                                $repNote = '';
+                                $feedbackTone = 'success';
+                                $feedback = 'Petty cash fund replenished from treasury!';
+                                $data = $res['data'];
+                            } else {
+                                $feedbackTone = 'danger';
+                                $feedback = $res['error'] ?? 'Replenishment failed.';
+                            }
+                        }}>
+                            <div class="field">
+                                <label for="rep-amt">Replenishment Amount (₱)</label>
+                                <input id="rep-amt" type="number" min="100" step="100" value={$repAmount} onInput={(e) => $repAmount = e.target.value} required />
+                            </div>
+                            <div class="field">
+                                <label for="rep-note">Treasury Reference</label>
+                                <input id="rep-note" value={$repNote} onInput={(e) => $repNote = e.target.value} placeholder="Check # / Batch ref" />
+                            </div>
+                            <div class="field full">
+                                <button class="btn btn-primary" type="submit" disabled={$busy}>Replenish Fund</button>
+                            </div>
+                        </form>
+                    )}
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>By</th>
+                                    <th>Note</th>
+                                    <th class="num">Amount</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($r) => (
+                                    <tr>
+                                        <td class="mono">{substr($r['createdAt'], 0, 10)}</td>
+                                        <td>{$r['byName']}</td>
+                                        <td>{$r['note']}</td>
+                                        <td class="num">₱{fmt($r['amount'])}</td>
+                                    </tr>
+                                ), $pc['replenishments'])}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">Petty Cash Vouchers (PCV)</h2>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>PCV #</th>
+                                <th>Payee &amp; Purpose</th>
+                                <th>Requested By</th>
+                                <th class="num">Requested</th>
+                                <th class="num">Actual Spent</th>
+                                <th>OR Ref</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {array_map(fn($v) => (
+                                <tr>
+                                    <td class="mono">{$v['voucherNo']}</td>
+                                    <td>
+                                        <strong>{$v['payee']}</strong> · <span class="badge">{$v['category']}</span>
+                                        <div class="card-sub">{$v['purpose']}</div>
+                                    </td>
+                                    <td>{$v['requestedByName']}</td>
+                                    <td class="num">₱{fmt($v['amount'])}</td>
+                                    <td class="num">{$v['actualSpent'] !== null ? '₱' . fmt($v['actualSpent']) : '—'}</td>
+                                    <td class="mono">{$v['receiptRef']}</td>
+                                    <td><span class={$v['status'] === 'liquidated' ? 'badge badge-success' : ($v['status'] === 'rejected' ? 'badge badge-danger' : 'badge badge-warning')}>{$v['status']}</span></td>
+                                    <td>
+                                        {$canStaff && $v['status'] === 'requested' ? (
+                                            <div class="row-actions">
+                                                <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                    $busy = true;
+                                                    $res = submitVoucherStep($v['id'], 'approve', 0, '');
+                                                    $busy = false;
+                                                    if ($res['ok']) {
+                                                        $feedbackTone = 'success';
+                                                        $feedback = 'Voucher updated (approve).';
+                                                        $data = $res['data'];
+                                                    } else {
+                                                        $feedbackTone = 'danger';
+                                                        $feedback = $res['error'] ?? 'Action failed.';
+                                                    }
+                                                }}>Approve</button>
+                                                <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                                    $busy = true;
+                                                    $res = submitVoucherStep($v['id'], 'reject', 0, '');
+                                                    $busy = false;
+                                                    if ($res['ok']) {
+                                                        $feedbackTone = 'success';
+                                                        $feedback = 'Voucher updated (reject).';
+                                                        $data = $res['data'];
+                                                    } else {
+                                                        $feedbackTone = 'danger';
+                                                        $feedback = $res['error'] ?? 'Action failed.';
+                                                    }
+                                                }}>Reject</button>
+                                            </div>
+                                        ) : ($canStaff && $v['status'] === 'approved' ? (
+                                            <button type="button" class="btn btn-accent btn-sm" disabled={$busy} onClick={() => {
+                                                $busy = true;
+                                                $res = submitVoucherStep($v['id'], 'disburse', 0, '');
+                                                $busy = false;
+                                                if ($res['ok']) {
+                                                    $feedbackTone = 'success';
+                                                    $feedback = 'Voucher updated (disburse).';
+                                                    $data = $res['data'];
+                                                } else {
+                                                    $feedbackTone = 'danger';
+                                                    $feedback = $res['error'] ?? 'Action failed.';
+                                                }
+                                            }}>Disburse Cash</button>
+                                        ) : ($canStaff && $v['status'] === 'disbursed' ? (
+                                            <div>
+                                                {isset($liquidating[$v['id']]) ? (
+                                                    <div style="display:flex; flex-direction:column; gap:6px; min-width:190px;">
+                                                        <input type="number" value={$liquidating[$v['id']]['spent']} onInput={(e) => $liquidating[$v['id']]['spent'] = e.target.value} placeholder="Actual spent" />
+                                                        <input value={$liquidating[$v['id']]['receipt']} onInput={(e) => $liquidating[$v['id']]['receipt'] = e.target.value} placeholder="Final OR #" />
+                                                        <div class="row-actions">
+                                                            <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                                $busy = true;
+                                                                $res = submitVoucherStep($v['id'], 'liquidate', floatval($liquidating[$v['id']]['spent']), $liquidating[$v['id']]['receipt']);
+                                                                $busy = false;
+                                                                unset($liquidating[$v['id']]);
+                                                                if ($res['ok']) {
+                                                                    $feedbackTone = 'success';
+                                                                    $feedback = 'Voucher updated (liquidate).';
+                                                                    $data = $res['data'];
+                                                                } else {
+                                                                    $feedbackTone = 'danger';
+                                                                    $feedback = $res['error'] ?? 'Action failed.';
+                                                                }
+                                                            }}>Confirm</button>
+                                                            <button type="button" class="btn btn-sm" onClick={() => {
+                                                                unset($liquidating[$v['id']]);
+                                                            }}>Cancel</button>
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    <button type="button" class="btn btn-sm" onClick={() => $liquidating[$v['id']] = ['spent' => $v['amount'], 'receipt' => $v['receiptRef']]}>Liquidate</button>
+                                                )}
+                                            </div>
+                                        ) : null))}
+                                    </td>
+                                </tr>
+                            ), $pc['vouchers'])}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function PettyCash(): mixed
+{
+    $m = pageMember();
+    $data = getPettyCashData($m['id']);
+
+    return (
+        <Shell title="Petty Cash Management" subtitle="Revolving petty cash fund, vouchers, disbursements & liquidations" activePath="/petty-cash" member={$data['actor']} badges={memberBadges($m['id'])}>
+            <PettyCashPortal initial={$data} />
+        </Shell>
+    );
+}

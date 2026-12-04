@@ -1,0 +1,7 @@
+{
+    "sources": {
+        "ui": "Coop\\Ui"
+    },
+    "cache": ".lyn-cache",
+    "navigation": "spa"
+}

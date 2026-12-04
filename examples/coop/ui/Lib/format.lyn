@@ -1,0 +1,13 @@
+<?php
+
+namespace Coop\Ui\Lib;
+
+/**
+ * A number the way JavaScript's toLocaleString() shows it in en-US: thousands separators and up to three
+ * decimals, trailing zeros dropped (1234.5 is "1,234.5", 1200 is "1,200"). Runs on the server and, in markup
+ * that re-renders, in the browser.
+ */
+function fmt(int|float $n): string
+{
+    return rtrim(rtrim(number_format($n, 3), '0'), '.');
+}

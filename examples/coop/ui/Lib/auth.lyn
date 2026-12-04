@@ -1,0 +1,129 @@
+<?php
+
+namespace Coop\Ui\Lib;
+
+use Lyn\Page;
+
+use function Coop\Ui\Data\{authenticateUser, getMemberBySession, getNavBadges, logoutSession, quickDemoLogin, signupMember};
+
+/*
+ * Who is signed in. The store keeps its own session table (sid => member); the browser holds the sid in a
+ * PHP session, so it never reaches JavaScript. Pages and server functions both start here.
+ */
+
+const SESSION_NAME = 'coop_session';
+
+/** The session's sid, read without holding PHP's session lock for the rest of the request. */
+function sessionSid(): ?string
+{
+    if (session_status() === PHP_SESSION_NONE) {
+        session_name(SESSION_NAME);
+        session_start(['read_and_close' => true, 'cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    }
+    $sid = $_SESSION['coop_sid'] ?? null;
+    return is_string($sid) && $sid !== '' ? $sid : null;
+}
+
+/** Stores the sid (or forgets it) and gives the browser a new session id, so a signed-in id can't be planted. */
+function rememberSid(?string $sid): void
+{
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    session_name(SESSION_NAME);
+    session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    session_regenerate_id(true);
+    if ($sid === null) {
+        unset($_SESSION['coop_sid']);
+    } else {
+        $_SESSION['coop_sid'] = $sid;
+    }
+    session_write_close();
+}
+
+function currentMember(): ?array
+{
+    $sid = sessionSid();
+    return $sid === null ? null : getMemberBySession($sid);
+}
+
+function requireActiveMember(): ?array
+{
+    $m = currentMember();
+    return $m !== null && $m['status'] === 'active' ? $m : null;
+}
+
+/** For pages: the active member, or a redirect to sign in (or to the pending notice). */
+function pageMember(): array
+{
+    $m = currentMember();
+    if ($m === null) {
+        Page::redirect('/login');
+    }
+    if ($m['status'] === 'pending') {
+        Page::redirect('/pending');
+    }
+    return $m;
+}
+
+function memberBadges(int $memberId): array
+{
+    return getNavBadges($memberId);
+}
+
+function roleLabel(array $m): string
+{
+    $parts = [];
+    if ($m['isDirector']) {
+        $parts[] = 'Board: ' . $m['boardRole'];
+    }
+    if ($m['isEmployee']) {
+        $parts[] = 'Staff: ' . $m['staffRole'];
+    }
+    if ($parts === []) {
+        $parts[] = $m['status'] === 'active' ? 'Member' : 'Pending Member';
+    }
+    return implode(' · ', $parts);
+}
+
+// --- Server functions behind the sign-in forms: each returns where to go next, or throws a message ---
+
+function signIn(string $email, string $password): string
+{
+    $res = authenticateUser($email, $password);
+    if (!$res['ok']) {
+        throw new \Lyn\Runtime\RpcError($res['error'] ?? 'Sign in failed.', 401);
+    }
+    rememberSid($res['sid']);
+    return $res['member']['status'] === 'pending' ? '/pending' : '/';
+}
+
+function signUp(array $input): string
+{
+    $res = signupMember($input);
+    if (!$res['ok']) {
+        throw new \Lyn\Runtime\RpcError($res['error'] ?? 'Unable to register.', 422);
+    }
+    rememberSid($res['sid']);
+    return '/pending';
+}
+
+function signOut(): string
+{
+    $sid = sessionSid();
+    if ($sid !== null) {
+        logoutSession($sid);
+    }
+    rememberSid(null);
+    return '/login';
+}
+
+/** The dashboard's role switcher (a demo feature of the original app). */
+function switchDemo(string $email): string
+{
+    $res = quickDemoLogin($email);
+    if ($res['ok']) {
+        rememberSid($res['sid']);
+    }
+    return '/';
+}

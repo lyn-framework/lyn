@@ -1,0 +1,20 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\{EmployeesPortal, Shell};
+use function Coop\Ui\Data\getEmployeesPortalData;
+use function Coop\Ui\Lib\{memberBadges, pageMember};
+
+function Employees(): mixed
+{
+    $m = pageMember();
+    $data = getEmployeesPortalData($m['id']);
+    $badges = memberBadges($m['id']);
+
+    return (
+        <Shell title="Employees &amp; Loan Configuration" subtitle="Staff directory, role management, configurable loan parameters &amp; store inventory" activePath="/employees" member={$data['actor']} badges={$badges}>
+            <EmployeesPortal initial={$data} />
+        </Shell>
+    );
+}

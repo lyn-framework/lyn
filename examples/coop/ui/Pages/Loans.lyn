@@ -1,0 +1,23 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use Lyn\Page;
+
+use function Coop\Ui\Components\{LoansPortal, Shell};
+use function Coop\Ui\Data\{getLoanPageData, previewLoanQuote};
+use function Coop\Ui\Lib\{memberBadges, pageMember};
+
+function Loans(): mixed
+{
+    $m = pageMember();
+    $data = getLoanPageData($m['id']) ?? Page::redirect('/login');
+    // The quote for the form's starting values (first product, ₱20,000 over 12 months); edits fetch new ones.
+    $quote = previewLoanQuote($data['configs'][0]['id'] ?? 1, 20000, 12, 0);
+
+    return (
+        <Shell title="Loans & Co-Makers" subtitle="Configurable loan calculator, co-maker guarantees, approvals & repayments" activePath="/loans" member={$data['member']} badges={memberBadges($m['id'])}>
+            <LoansPortal initial={$data} initialQuote={$quote} />
+        </Shell>
+    );
+}

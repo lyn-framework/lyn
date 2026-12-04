@@ -1,0 +1,328 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\Shell;
+use function Coop\Ui\Data\{createBoardResolution, getBoardData, reviewLoanBoard, voteBoardResolution};
+use function Coop\Ui\Lib\{fmt, memberBadges, pageMember, requireActiveMember};
+
+/*
+ * Server functions behind the Board portal. Each acts as the signed-in member and, when it worked, returns the
+ * portal's data as it is now ('data'), so the page updates without a second request.
+ */
+
+function boardResult(array $m, array $res): array
+{
+    return $res['ok'] ? ['ok' => true, 'data' => getBoardData($m['id'])] : $res;
+}
+
+function submitResolution(string $title, string $category, string $summary): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return boardResult($m, createBoardResolution($m['id'], ['title' => $title, 'category' => $category, 'summary' => $summary]));
+}
+
+function submitResolutionVote(int $resolutionId, string $vote, string $remark): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return boardResult($m, voteBoardResolution($m['id'], $resolutionId, $vote, $remark));
+}
+
+function submitBoardLoanVote(int $loanId, string $vote, string $note): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return boardResult($m, reviewLoanBoard($m['id'], $loanId, $vote, $note));
+}
+
+function BoardPortal(array $initial): mixed
+{
+    $data = state($initial);
+    $resTitle = state('');
+    $resCategory = state('Loan Policy');
+    $resSummary = state('');
+    $voteRemark = state('');
+    $busy = state(false);
+    $feedback = state('');
+    $feedbackTone = state('info');
+
+    $isDirector = $initial['actor']['isDirector'];
+    $quorum = max(2, (int) ceil(count($data['directors']) / 2));
+
+    return (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+            {!$isDirector ? (
+                <div class="alert alert-warning">
+                    Only elected Board of Directors members (Elena, David, Ramon) can file resolutions or cast votes.
+                </div>
+            ) : null}
+
+            {$feedback !== '' ? <div class={'alert alert-' . $feedbackTone}>{$feedback}</div> : null}
+
+            <div class="grid grid-4">
+                <div class="stat-card">
+                    <span class="stat-label">Directors Seated</span>
+                    <span class="stat-value">{count($data['directors'])}</span>
+                    <span class="stat-note">Quorum: {$quorum} votes</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Total Coop Assets</span>
+                    <span class="stat-value">₱{fmt($data['balanceSheet']['totalAssets'])}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Loans Receivable</span>
+                    <span class="stat-value">₱{fmt($data['balanceSheet']['loansReceivable'])}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Net Surplus</span>
+                    <span class="stat-value">₱{fmt($data['balanceSheet']['netSurplus'])}</span>
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <h2 class="card-title">Board of Directors Roster</h2>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Director</th>
+                                    <th>Seat</th>
+                                    <th class="num">Share Capital</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($d) => (
+                                    <tr>
+                                        <td><strong>{$d['name']}</strong><div class="card-sub">{$d['department']}</div></td>
+                                        <td><span class="badge badge-primary">{$d['boardRole']}</span></td>
+                                        <td class="num">₱{fmt($d['shareCapital'])}</td>
+                                    </tr>
+                                ), $data['directors'])}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2 class="card-title">File New Board Resolution</h2>
+                    </div>
+                    {!$isDirector ? (
+                        <div class="empty-state">Switch to a Director account to propose a resolution.</div>
+                    ) : (
+                        <form class="form-grid" onSubmit={(e) => {
+                            e.preventDefault();
+                            $busy = true;
+                            $res = submitResolution($resTitle, $resCategory, $resSummary);
+                            $busy = false;
+                            if ($res['ok']) {
+                                $resTitle = '';
+                                $resSummary = '';
+                                $feedbackTone = 'success';
+                                $feedback = 'Board resolution filed and open for Director votes!';
+                                $data = $res['data'];
+                            } else {
+                                $feedbackTone = 'danger';
+                                $feedback = $res['error'] ?? 'Could not file resolution.';
+                            }
+                        }}>
+                            <div class="field full">
+                                <label for="br-title">Resolution Title</label>
+                                <input id="br-title" value={$resTitle} onInput={(e) => $resTitle = e.target.value} required placeholder="e.g., Lower Appliance Loan Rate to 8%" />
+                            </div>
+                            <div class="field full">
+                                <label for="br-cat">Category</label>
+                                <select id="br-cat" value={$resCategory} onChange={(e) => $resCategory = e.target.value}>
+                                    <option value="Loan Policy">Loan Policy</option>
+                                    <option value="Dividends &amp; Savings">Dividends &amp; Savings</option>
+                                    <option value="Treasury &amp; Petty Cash">Treasury &amp; Petty Cash</option>
+                                    <option value="Member Engagement">Member Engagement</option>
+                                </select>
+                            </div>
+                            <div class="field full">
+                                <label for="br-sum">Summary / Motion</label>
+                                <textarea id="br-sum" rows="3" value={$resSummary} onInput={(e) => $resSummary = e.target.value} required placeholder="Detail the policy change or budget authorization..."></textarea>
+                            </div>
+                            <div class="field full">
+                                <button class="btn btn-primary" type="submit" disabled={$busy}>Submit Resolution for Vote</button>
+                            </div>
+                        </form>
+                    )}
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">High-Value Loans Requiring Board Vote</h2>
+                        <div class="card-sub">Loans exceeding each product's board approval threshold</div>
+                    </div>
+                </div>
+                {count($data['boardLoans']) === 0 ? (
+                    <div class="empty-state">No board-level loans recorded.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Loan #</th>
+                                    <th>Borrower</th>
+                                    <th>Product</th>
+                                    <th class="num">Amount</th>
+                                    <th>Status</th>
+                                    <th>Votes</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($l) => (
+                                    <tr>
+                                        <td class="mono">{$l['loanNumber']}</td>
+                                        <td>{$l['memberName']}</td>
+                                        <td>{$l['configName']}</td>
+                                        <td class="num">₱{fmt($l['principal'])}</td>
+                                        <td><span class={$l['status'] === 'approved' || $l['status'] === 'active' ? 'badge badge-success' : ($l['status'] === 'rejected' ? 'badge badge-danger' : 'badge badge-warning')}>{$l['status']}</span></td>
+                                        <td>{count($l['boardVotes']) > 0 ? implode(', ', array_map(fn($v) => $v['memberName'] . ' (' . $v['vote'] . ')', $l['boardVotes'])) : 'None'}</td>
+                                        <td>
+                                            {$isDirector && $l['status'] === 'pending_board' ? (
+                                                <div class="row-actions">
+                                                    <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitBoardLoanVote($l['id'], 'approve', $voteRemark);
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $voteRemark = '';
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Board loan vote recorded.';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Vote failed.';
+                                                        }
+                                                    }}>Approve</button>
+                                                    <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitBoardLoanVote($l['id'], 'reject', $voteRemark);
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $voteRemark = '';
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Board loan vote recorded.';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Vote failed.';
+                                                        }
+                                                    }}>Reject</button>
+                                                </div>
+                                            ) : null}
+                                        </td>
+                                    </tr>
+                                ), $data['boardLoans'])}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Board Resolutions &amp; Voting Ledger</h2>
+                        <div class="card-sub">Majority quorum automatically passes or rejects open motions</div>
+                    </div>
+                </div>
+                <div class="field" style="max-width:420px; margin-bottom:14px;">
+                    <label for="bd-remark">Vote Remark (Optional)</label>
+                    <input id="bd-remark" value={$voteRemark} onInput={(e) => $voteRemark = e.target.value} placeholder="Optional comment recorded with your vote" />
+                </div>
+                <div style="display:flex; flex-direction:column; gap:12px;">
+                    {array_map(fn($r) => (
+                        <div class="card" style="background:var(--surface-alt);">
+                            <div class="card-header">
+                                <div>
+                                    <span class="mono">{$r['code']}</span> · <strong>{$r['title']}</strong>
+                                    <div class="card-sub">{$r['category']} · Proposed by {$r['proposedBy']}</div>
+                                </div>
+                                <span class={$r['status'] === 'passed' ? 'badge badge-success' : ($r['status'] === 'rejected' ? 'badge badge-danger' : 'badge badge-warning')}>{$r['status']}</span>
+                            </div>
+                            <p style="margin:0 0 10px; font-size:0.9rem;">{$r['summary']}</p>
+                            <div class="card-sub" style="margin-bottom:10px;">
+                                Votes: {implode(' · ', array_map(fn($v) => $v['memberName'] . ' [' . $v['vote'] . ']', $r['votes']))}
+                            </div>
+                            {$isDirector && $r['status'] === 'open' ? (
+                                <div class="row-actions">
+                                    <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                        $busy = true;
+                                        $res = submitResolutionVote($r['id'], 'approve', $voteRemark);
+                                        $busy = false;
+                                        if ($res['ok']) {
+                                            $voteRemark = '';
+                                            $feedbackTone = 'success';
+                                            $feedback = 'Director vote recorded on resolution.';
+                                            $data = $res['data'];
+                                        } else {
+                                            $feedbackTone = 'danger';
+                                            $feedback = $res['error'] ?? 'Vote failed.';
+                                        }
+                                    }}>Vote Approve</button>
+                                    <button type="button" class="btn btn-sm" disabled={$busy} onClick={() => {
+                                        $busy = true;
+                                        $res = submitResolutionVote($r['id'], 'abstain', $voteRemark);
+                                        $busy = false;
+                                        if ($res['ok']) {
+                                            $voteRemark = '';
+                                            $feedbackTone = 'success';
+                                            $feedback = 'Director vote recorded on resolution.';
+                                            $data = $res['data'];
+                                        } else {
+                                            $feedbackTone = 'danger';
+                                            $feedback = $res['error'] ?? 'Vote failed.';
+                                        }
+                                    }}>Abstain</button>
+                                    <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                        $busy = true;
+                                        $res = submitResolutionVote($r['id'], 'reject', $voteRemark);
+                                        $busy = false;
+                                        if ($res['ok']) {
+                                            $voteRemark = '';
+                                            $feedbackTone = 'success';
+                                            $feedback = 'Director vote recorded on resolution.';
+                                            $data = $res['data'];
+                                        } else {
+                                            $feedbackTone = 'danger';
+                                            $feedback = $res['error'] ?? 'Vote failed.';
+                                        }
+                                    }}>Vote Reject</button>
+                                </div>
+                            ) : null}
+                        </div>
+                    ), $data['resolutions'])}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function Board(): mixed
+{
+    $m = pageMember();
+    $data = getBoardData($m['id']);
+
+    return (
+        <Shell title="Board of Directors" subtitle="Cooperative governance, resolutions, quorum voting & high-value loan approvals" activePath="/board" member={$data['actor']} badges={memberBadges($m['id'])}>
+            <BoardPortal initial={$data} />
+        </Shell>
+    );
+}

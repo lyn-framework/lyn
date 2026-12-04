@@ -1,0 +1,20 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\{Shell, StorePortal};
+use function Coop\Ui\Data\getStoreData;
+use function Coop\Ui\Lib\{memberBadges, pageMember};
+
+function Store(): mixed
+{
+    $m = pageMember();
+    $data = getStoreData($m['id']);
+    $badges = memberBadges($m['id']);
+
+    return (
+        <Shell title="Coop Online Store" subtitle="Member-discounted groceries, home essentials &amp; Appliance Loan checkout" activePath="/store" member={$data['member']} badges={$badges}>
+            <StorePortal initial={$data} />
+        </Shell>
+    );
+}

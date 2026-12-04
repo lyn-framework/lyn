@@ -1,0 +1,455 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\Shell;
+use function Coop\Ui\Data\{actionPettyCashVoucher, approveMemberSignup, disburseLoan, getApprovalsData, reviewLoanBoard, reviewLoanStaff};
+use function Coop\Ui\Lib\{fmt, memberBadges, pageMember, requireActiveMember};
+
+/*
+ * Server functions behind the Approvals Queue. Each acts as the signed-in member and, when it worked, returns the
+ * queue as it is now ('data'), so the page updates without a second request.
+ */
+
+function approvalsResult(array $m, array $res): array
+{
+    return $res['ok'] ? ['ok' => true, 'data' => getApprovalsData($m['id'])] : $res;
+}
+
+function submitMemberDecision(int $targetId, string $decision): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return approvalsResult($m, approveMemberSignup($m['id'], $targetId, $decision));
+}
+
+function submitStaffLoanDecision(int $loanId, string $decision, string $note): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return approvalsResult($m, reviewLoanStaff($m['id'], $loanId, $decision, $note));
+}
+
+function submitBoardLoanDecision(int $loanId, string $vote, string $note): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return approvalsResult($m, reviewLoanBoard($m['id'], $loanId, $vote, $note));
+}
+
+function submitDisburseLoan(int $loanId): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return approvalsResult($m, disburseLoan($m['id'], $loanId));
+}
+
+function submitPettyCashAction(int $voucherId, string $action): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return approvalsResult($m, actionPettyCashVoucher($m['id'], $voucherId, $action, []));
+}
+
+function ApprovalsPortal(array $initial): mixed
+{
+    $data = state($initial);
+    $reviewNote = state('');
+    $busy = state(false);
+    $feedback = state('');
+    $feedbackTone = state('info');
+
+    $canStaff = $initial['actor']['isEmployee'] || $initial['actor']['isDirector'];
+    $canBoard = $initial['actor']['isDirector'];
+
+    return (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+            {!$canStaff ? (
+                <div class="alert alert-warning">
+                    You are viewing the Approvals Queue in read-only mode. Switch to an Employee (Marco / Sofia / David) or Board Director (Elena / Ramon) to approve items.
+                </div>
+            ) : null}
+
+            {$feedback !== '' ? <div class={'alert alert-' . $feedbackTone}>{$feedback}</div> : null}
+
+            <div class="card">
+                <div class="field" style="max-width:460px;">
+                    <label for="app-note">Reviewer Remarks (Optional for loan approvals/rejections)</label>
+                    <input id="app-note" value={$reviewNote} onInput={(e) => $reviewNote = e.target.value} placeholder="e.g., CBU verified, approved for release" />
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">1. Pending Membership Signups ({count($data['pendingMembers'])})</h2>
+                        <div class="card-sub">New member applications awaiting approval before activation</div>
+                    </div>
+                </div>
+                {count($data['pendingMembers']) === 0 ? (
+                    <div class="empty-state">No pending membership applications.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Code</th>
+                                    <th>Applicant</th>
+                                    <th>Email / Dept</th>
+                                    <th class="num">CBU Pledge</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($pm) => (
+                                    <tr>
+                                        <td class="mono">{$pm['memberCode']}</td>
+                                        <td><strong>{$pm['name']}</strong></td>
+                                        <td>{$pm['email']} · {$pm['department']}</td>
+                                        <td class="num">₱{fmt($pm['pledgedShareCapital'])}</td>
+                                        <td>
+                                            {$canStaff ? (
+                                                <div class="row-actions">
+                                                    <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitMemberDecision($pm['id'], 'approve');
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Member approved & initial CBU credited!';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Action failed.';
+                                                        }
+                                                    }}>Approve &amp; Activate</button>
+                                                    <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitMemberDecision($pm['id'], 'reject');
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Membership application rejected.';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Action failed.';
+                                                        }
+                                                    }}>Reject</button>
+                                                </div>
+                                            ) : (
+                                                <span class="badge badge-warning">Pending Staff</span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                ), $data['pendingMembers'])}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">2. Staff Loan Review &amp; Disbursement ({count($data['staffLoanQueue'])})</h2>
+                        <div class="card-sub">Loans that passed co-maker consent and await Credit Officer approval or disbursement</div>
+                    </div>
+                </div>
+                {count($data['staffLoanQueue']) === 0 ? (
+                    <div class="empty-state">No loans awaiting staff review or disbursement.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Loan #</th>
+                                    <th>Borrower</th>
+                                    <th>Type</th>
+                                    <th class="num">Amount</th>
+                                    <th>Status</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($l) => (
+                                    <tr>
+                                        <td class="mono">{$l['loanNumber']}</td>
+                                        <td>{$l['memberName']}</td>
+                                        <td>{$l['configName']}</td>
+                                        <td class="num">₱{fmt($l['principal'])}</td>
+                                        <td><span class="badge badge-info">{$l['status']}</span></td>
+                                        <td>
+                                            {$canStaff && $l['status'] === 'pending_staff' ? (
+                                                <div class="row-actions">
+                                                    <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitStaffLoanDecision($l['id'], 'approve', $reviewNote);
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $reviewNote = '';
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Loan reviewed and forwarded!';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Review failed.';
+                                                        }
+                                                    }}>Approve</button>
+                                                    <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitStaffLoanDecision($l['id'], 'reject', $reviewNote);
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $reviewNote = '';
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Loan rejected.';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Review failed.';
+                                                        }
+                                                    }}>Reject</button>
+                                                </div>
+                                            ) : ($canStaff && $l['status'] === 'approved' ? (
+                                                <button type="button" class="btn btn-accent btn-sm" disabled={$busy} onClick={() => {
+                                                    $busy = true;
+                                                    $res = submitDisburseLoan($l['id']);
+                                                    $busy = false;
+                                                    if ($res['ok']) {
+                                                        $feedbackTone = 'success';
+                                                        $feedback = 'Loan disbursed and amortization schedule generated!';
+                                                        $data = $res['data'];
+                                                    } else {
+                                                        $feedbackTone = 'danger';
+                                                        $feedback = $res['error'] ?? 'Disbursement failed.';
+                                                    }
+                                                }}>Disburse Funds / Release</button>
+                                            ) : (
+                                                <span class="muted">Staff required</span>
+                                            ))}
+                                        </td>
+                                    </tr>
+                                ), $data['staffLoanQueue'])}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">3. Board Loan Queue ({count($data['boardLoanQueue'])})</h2>
+                            <div class="card-sub">High-value loans requiring Board of Directors quorum</div>
+                        </div>
+                        <a class="btn btn-sm" href="/board">Board Portal</a>
+                    </div>
+                    {count($data['boardLoanQueue']) === 0 ? (
+                        <div class="empty-state">No loans currently awaiting Board vote.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Loan #</th>
+                                        <th>Borrower</th>
+                                        <th class="num">Amount</th>
+                                        <th>Votes</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {array_map(fn($l) => (
+                                        <tr>
+                                            <td class="mono">{$l['loanNumber']}</td>
+                                            <td>{$l['memberName']}</td>
+                                            <td class="num">₱{fmt($l['principal'])}</td>
+                                            <td><span class="badge">{count($l['boardVotes'])} cast</span></td>
+                                            <td>
+                                                {$canBoard ? (
+                                                    <div class="row-actions">
+                                                        <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                            $busy = true;
+                                                            $res = submitBoardLoanDecision($l['id'], 'approve', $reviewNote);
+                                                            $busy = false;
+                                                            if ($res['ok']) {
+                                                                $reviewNote = '';
+                                                                $feedbackTone = 'success';
+                                                                $feedback = 'Board vote recorded.';
+                                                                $data = $res['data'];
+                                                            } else {
+                                                                $feedbackTone = 'danger';
+                                                                $feedback = $res['error'] ?? 'Board vote failed.';
+                                                            }
+                                                        }}>Vote Approve</button>
+                                                        <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                                            $busy = true;
+                                                            $res = submitBoardLoanDecision($l['id'], 'reject', $reviewNote);
+                                                            $busy = false;
+                                                            if ($res['ok']) {
+                                                                $reviewNote = '';
+                                                                $feedbackTone = 'success';
+                                                                $feedback = 'Board vote recorded.';
+                                                                $data = $res['data'];
+                                                            } else {
+                                                                $feedbackTone = 'danger';
+                                                                $feedback = $res['error'] ?? 'Board vote failed.';
+                                                            }
+                                                        }}>Vote Reject</button>
+                                                    </div>
+                                                ) : (
+                                                    <span class="muted">Directors only</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ), $data['boardLoanQueue'])}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">4. Petty Cash Approvals ({count($data['pettyCashQueue'])})</h2>
+                            <div class="card-sub">Vouchers awaiting approval or cash release</div>
+                        </div>
+                        <a class="btn btn-sm" href="/petty-cash">Petty Cash</a>
+                    </div>
+                    {count($data['pettyCashQueue']) === 0 ? (
+                        <div class="empty-state">No pending petty cash vouchers.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Voucher</th>
+                                        <th>Payee</th>
+                                        <th class="num">Amount</th>
+                                        <th>Status</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {array_map(fn($v) => (
+                                        <tr>
+                                            <td class="mono">{$v['voucherNo']}</td>
+                                            <td>{$v['payee']}</td>
+                                            <td class="num">₱{fmt($v['amount'])}</td>
+                                            <td><span class="badge badge-warning">{$v['status']}</span></td>
+                                            <td>
+                                                {$canStaff && $v['status'] === 'requested' ? (
+                                                    <div class="row-actions">
+                                                        <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                            $busy = true;
+                                                            $res = submitPettyCashAction($v['id'], 'approve');
+                                                            $busy = false;
+                                                            if ($res['ok']) {
+                                                                $feedbackTone = 'success';
+                                                                $feedback = 'Petty cash voucher updated (approve).';
+                                                                $data = $res['data'];
+                                                            } else {
+                                                                $feedbackTone = 'danger';
+                                                                $feedback = $res['error'] ?? 'Petty cash action failed.';
+                                                            }
+                                                        }}>Approve</button>
+                                                        <button type="button" class="btn btn-danger btn-sm" disabled={$busy} onClick={() => {
+                                                            $busy = true;
+                                                            $res = submitPettyCashAction($v['id'], 'reject');
+                                                            $busy = false;
+                                                            if ($res['ok']) {
+                                                                $feedbackTone = 'success';
+                                                                $feedback = 'Petty cash voucher updated (reject).';
+                                                                $data = $res['data'];
+                                                            } else {
+                                                                $feedbackTone = 'danger';
+                                                                $feedback = $res['error'] ?? 'Petty cash action failed.';
+                                                            }
+                                                        }}>Reject</button>
+                                                    </div>
+                                                ) : ($canStaff && $v['status'] === 'approved' ? (
+                                                    <button type="button" class="btn btn-accent btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $res = submitPettyCashAction($v['id'], 'disburse');
+                                                        $busy = false;
+                                                        if ($res['ok']) {
+                                                            $feedbackTone = 'success';
+                                                            $feedback = 'Petty cash voucher updated (disburse).';
+                                                            $data = $res['data'];
+                                                        } else {
+                                                            $feedbackTone = 'danger';
+                                                            $feedback = $res['error'] ?? 'Petty cash action failed.';
+                                                        }
+                                                    }}>Disburse</button>
+                                                ) : null)}
+                                            </td>
+                                        </tr>
+                                    ), $data['pettyCashQueue'])}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">5. Loans Awaiting Co-Maker Acceptance ({count($data['awaitingCoMakerLoans'])})</h2>
+                </div>
+                {count($data['awaitingCoMakerLoans']) === 0 ? (
+                    <div class="empty-state">No loans blocked on co-makers.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Loan #</th>
+                                    <th>Borrower</th>
+                                    <th>Product</th>
+                                    <th class="num">Amount</th>
+                                    <th>Co-Maker Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($l) => (
+                                    <tr>
+                                        <td class="mono">{$l['loanNumber']}</td>
+                                        <td>{$l['memberName']}</td>
+                                        <td>{$l['configName']}</td>
+                                        <td class="num">₱{fmt($l['principal'])}</td>
+                                        <td>{implode(' · ', array_map(fn($c) => $c['coMakerName'] . ': ' . $c['status'], array_values(array_filter($data['coMakerRequests'], fn($c) => $c['loanId'] === $l['id']))))}</td>
+                                    </tr>
+                                ), $data['awaitingCoMakerLoans'])}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+function Approvals(): mixed
+{
+    $m = pageMember();
+    $data = getApprovalsData($m['id']);
+
+    return (
+        <Shell title="Approvals Queue" subtitle="Membership signups, loan reviews, disbursements & petty cash approvals" activePath="/approvals" member={$data['actor']} badges={memberBadges($m['id'])}>
+            <ApprovalsPortal initial={$data} />
+        </Shell>
+    );
+}

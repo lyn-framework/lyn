@@ -1,0 +1,20 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\{RafflesPortal, Shell};
+use function Coop\Ui\Data\getRafflesData;
+use function Coop\Ui\Lib\{memberBadges, pageMember};
+
+function Raffles(): mixed
+{
+    $m = pageMember();
+    $data = getRafflesData($m['id']);
+    $badges = memberBadges($m['id']);
+
+    return (
+        <Shell title="Cooperative Raffle Draws" subtitle="Member appreciation campaigns, ticket issuance &amp; live prize draws" activePath="/raffles" member={$data['actor']} badges={$badges}>
+            <RafflesPortal initial={$data} />
+        </Shell>
+    );
+}

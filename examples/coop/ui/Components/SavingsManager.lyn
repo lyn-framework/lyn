@@ -1,0 +1,295 @@
+<?php
+
+namespace Coop\Ui\Components;
+
+use function Coop\Ui\Data\{depositSavings, distributeDividends, getSavingsPageData, transferSavings, withdrawSavings};
+use function Coop\Ui\Lib\{fmt, requireActiveMember};
+
+/*
+ * The Savings & CBU page's teller: deposits, withdrawals, transfers between accounts and (for staff and
+ * directors) posting interest and dividends. Each action returns the refreshed page data with its result.
+ */
+
+/** The store's result, plus the signed-in member's fresh savings data when it worked. */
+function savingsResult(array $m, array $res): array
+{
+    return $res['ok'] ? $res + ['data' => getSavingsPageData($m['id'])] : $res;
+}
+
+function savingsDeposit(int $targetMemberId, string $accountType, float $amount, string $note): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return savingsResult($m, depositSavings($m['id'], $targetMemberId, $accountType, $amount, $note));
+}
+
+function savingsWithdraw(string $accountType, float $amount, string $note): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return savingsResult($m, withdrawSavings($m['id'], $accountType, $amount, $note));
+}
+
+function savingsTransfer(string $fromAccount, string $toAccount, float $amount): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return savingsResult($m, transferSavings($m['id'], $fromAccount, $toAccount, $amount));
+}
+
+function savingsPostDividends(float $savingsPct, float $cbuPct): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return savingsResult($m, distributeDividends($m['id'], $savingsPct, $cbuPct));
+}
+
+function SavingsManager(array $initial): mixed
+{
+    $data = state($initial);
+    $tab = state('deposit');
+    $targetMemberId = state($initial['member']['id']);
+    $depAccount = state('regular_savings');
+    $depAmount = state('2000');
+    $depNote = state('');
+    $wdrAccount = state('regular_savings');
+    $wdrAmount = state('1000');
+    $wdrNote = state('');
+    $trFrom = state('regular_savings');
+    $trTo = state('share_capital');
+    $trAmount = state('1500');
+    $divSavingsRate = state('1.5');
+    $divCbuRate = state('4');
+    $busy = state(false);
+    $feedback = state('');
+    $feedbackTone = state('info');
+
+    // Roles don't change on this page, so the admin parts are decided once, on the server.
+    $canAdmin = $initial['member']['isEmployee'] || $initial['member']['isDirector'];
+
+    return (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+            <div class="grid grid-3">
+                <div class="stat-card">
+                    <span class="stat-label">Share Capital (CBU)</span>
+                    <span class="stat-value">₱{fmt($data['member']['shareCapital'])}</span>
+                    <span class="stat-note">Determines maximum loan borrowing capacity</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Regular Savings</span>
+                    <span class="stat-value">₱{fmt($data['member']['regularSavings'])}</span>
+                    <span class="stat-note">Withdrawable &amp; usable for Store / Loan payments</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Time Deposit</span>
+                    <span class="stat-value">₱{fmt($data['member']['timeDeposit'])}</span>
+                    <span class="stat-note">Higher-yield locked cooperative savings</span>
+                </div>
+            </div>
+
+            {$feedback !== '' ? <div class={'alert alert-' . $feedbackTone}>{$feedback}</div> : null}
+
+            <div class="card">
+                <div class="tabs" style="margin-bottom:16px;">
+                    <button type="button" class={$tab === 'deposit' ? 'tab-btn active' : 'tab-btn'} onClick={() => $tab = 'deposit'}>Deposit Funds</button>
+                    <button type="button" class={$tab === 'withdraw' ? 'tab-btn active' : 'tab-btn'} onClick={() => $tab = 'withdraw'}>Withdraw Funds</button>
+                    <button type="button" class={$tab === 'transfer' ? 'tab-btn active' : 'tab-btn'} onClick={() => $tab = 'transfer'}>Transfer Accounts</button>
+                    {$canAdmin ? <button type="button" class={$tab === 'dividends' ? 'tab-btn active' : 'tab-btn'} onClick={() => $tab = 'dividends'}>Post Interest &amp; Dividends</button> : null}
+                </div>
+
+                {$tab === 'deposit' ? (
+                    <form class="form-grid" onSubmit={(e) => {
+                        e.preventDefault();
+                        $busy = true;
+                        $res = savingsDeposit($targetMemberId, $depAccount, floatval($depAmount), $depNote);
+                        $busy = false;
+                        if ($res['ok']) {
+                            $depNote = '';
+                            $feedbackTone = 'success';
+                            $feedback = 'Deposit recorded successfully.';
+                            $data = $res['data'];
+                        } else {
+                            $feedback = $res['error'] ?? 'Deposit failed.';
+                            $feedbackTone = 'danger';
+                        }
+                    }}>
+                        {$canAdmin ? (
+                            <div class="field">
+                                <label for="dep-member">Member Account (Teller)</label>
+                                <select id="dep-member" value={$targetMemberId} onChange={(e) => $targetMemberId = intval(e.target.value)}>
+                                    {array_map(fn($mem) => (
+                                        <option value={$mem['id']}>{$mem['name']} ({$mem['memberCode']})</option>
+                                    ), $data['allMembers'])}
+                                </select>
+                            </div>
+                        ) : null}
+                        <div class="field">
+                            <label for="dep-acct">Target Account</label>
+                            <select id="dep-acct" value={$depAccount} onChange={(e) => $depAccount = e.target.value}>
+                                <option value="regular_savings">Regular Savings</option>
+                                <option value="share_capital">Share Capital (CBU)</option>
+                                <option value="time_deposit">Time Deposit</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="dep-amt">Amount (₱)</label>
+                            <input id="dep-amt" type="number" min="100" step="100" value={$depAmount} onInput={(e) => $depAmount = e.target.value} required />
+                        </div>
+                        <div class="field">
+                            <label for="dep-note">Reference / Note</label>
+                            <input id="dep-note" value={$depNote} onInput={(e) => $depNote = e.target.value} placeholder="Payroll deduction / Cash deposit" />
+                        </div>
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={$busy}>Record Deposit</button>
+                        </div>
+                    </form>
+                ) : ($tab === 'withdraw' ? (
+                    <form class="form-grid" onSubmit={(e) => {
+                        e.preventDefault();
+                        $busy = true;
+                        $res = savingsWithdraw($wdrAccount, floatval($wdrAmount), $wdrNote);
+                        $busy = false;
+                        if ($res['ok']) {
+                            $wdrNote = '';
+                            $feedbackTone = 'success';
+                            $feedback = 'Withdrawal processed.';
+                            $data = $res['data'];
+                        } else {
+                            $feedback = $res['error'] ?? 'Withdrawal failed.';
+                            $feedbackTone = 'danger';
+                        }
+                    }}>
+                        <div class="field">
+                            <label for="wdr-acct">Source Account</label>
+                            <select id="wdr-acct" value={$wdrAccount} onChange={(e) => $wdrAccount = e.target.value}>
+                                <option value="regular_savings">Regular Savings (₱{fmt($data['member']['regularSavings'])})</option>
+                                <option value="time_deposit">Time Deposit (₱{fmt($data['member']['timeDeposit'])})</option>
+                                <option value="share_capital">Share Capital (min ₱1,000 retained)</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="wdr-amt">Amount (₱)</label>
+                            <input id="wdr-amt" type="number" min="100" step="100" value={$wdrAmount} onInput={(e) => $wdrAmount = e.target.value} required />
+                        </div>
+                        <div class="field full">
+                            <label for="wdr-note">Purpose / Note</label>
+                            <input id="wdr-note" value={$wdrNote} onInput={(e) => $wdrNote = e.target.value} placeholder="Personal withdrawal" />
+                        </div>
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={$busy}>Process Withdrawal</button>
+                        </div>
+                    </form>
+                ) : ($tab === 'transfer' ? (
+                    <form class="form-grid" onSubmit={(e) => {
+                        e.preventDefault();
+                        $busy = true;
+                        $res = savingsTransfer($trFrom, $trTo, floatval($trAmount));
+                        $busy = false;
+                        if ($res['ok']) {
+                            $feedbackTone = 'success';
+                            $feedback = 'Internal account transfer completed.';
+                            $data = $res['data'];
+                        } else {
+                            $feedback = $res['error'] ?? 'Transfer failed.';
+                            $feedbackTone = 'danger';
+                        }
+                    }}>
+                        <div class="field">
+                            <label for="tr-from">From Account</label>
+                            <select id="tr-from" value={$trFrom} onChange={(e) => $trFrom = e.target.value}>
+                                <option value="regular_savings">Regular Savings</option>
+                                <option value="time_deposit">Time Deposit</option>
+                                <option value="share_capital">Share Capital (CBU)</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="tr-to">To Account</label>
+                            <select id="tr-to" value={$trTo} onChange={(e) => $trTo = e.target.value}>
+                                <option value="share_capital">Share Capital (CBU)</option>
+                                <option value="regular_savings">Regular Savings</option>
+                                <option value="time_deposit">Time Deposit</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="tr-amt">Transfer Amount (₱)</label>
+                            <input id="tr-amt" type="number" min="100" step="100" value={$trAmount} onInput={(e) => $trAmount = e.target.value} required />
+                        </div>
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={$busy}>Transfer Funds</button>
+                        </div>
+                    </form>
+                ) : (
+                    <form class="form-grid" onSubmit={(e) => {
+                        e.preventDefault();
+                        $busy = true;
+                        $res = savingsPostDividends(floatval($divSavingsRate), floatval($divCbuRate));
+                        $busy = false;
+                        if ($res['ok']) {
+                            $feedbackTone = 'success';
+                            $feedback = 'Posted ₱' . fmt($res['totalPosted'] ?? 0) . ' in member interest & dividends.';
+                            $data = $res['data'];
+                        } else {
+                            $feedback = $res['error'] ?? 'Dividend posting failed.';
+                            $feedbackTone = 'danger';
+                        }
+                    }}>
+                        <div class="field">
+                            <label for="div-sav">Regular Savings Interest Rate (%)</label>
+                            <input id="div-sav" type="number" step="0.1" min="0" value={$divSavingsRate} onInput={(e) => $divSavingsRate = e.target.value} required />
+                        </div>
+                        <div class="field">
+                            <label for="div-cbu">Share Capital Dividend Rate (%)</label>
+                            <input id="div-cbu" type="number" step="0.1" min="0" value={$divCbuRate} onInput={(e) => $divCbuRate = e.target.value} required />
+                        </div>
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={$busy}>Credit Interest &amp; Dividends to All Active Members</button>
+                        </div>
+                    </form>
+                )))}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">Recent Savings &amp; CBU Ledger</h2>
+                    <a class="btn btn-sm" href="/balances">Full Balance View</a>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Ref</th>
+                                <th>Account</th>
+                                <th>Type</th>
+                                <th>Note</th>
+                                <th class="num">Amount</th>
+                                <th class="num">Balance</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {array_map(fn($t) => (
+                                <tr>
+                                    <td class="mono">{substr($t['createdAt'], 0, 10)}</td>
+                                    <td class="mono">{$t['reference']}</td>
+                                    <td><span class="badge">{$t['accountType']}</span></td>
+                                    <td>{$t['txnType']}</td>
+                                    <td>{$t['note']}</td>
+                                    <td class="num">₱{fmt($t['amount'])}</td>
+                                    <td class="num"><strong>₱{fmt($t['balanceAfter'])}</strong></td>
+                                </tr>
+                            ), $data['transactions'])}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+}

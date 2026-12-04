@@ -1,0 +1,25 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\{AppliancePortal, Shell};
+use function Coop\Ui\Data\{getLoanPageData, previewLoanQuote};
+use function Coop\Ui\Lib\{memberBadges, pageMember};
+
+function Appliances(): mixed
+{
+    $m = pageMember();
+    $data = getLoanPageData($m['id']);
+    $badges = memberBadges($m['id']);
+
+    // The first active appliance product (or the first product), as the goal component picks it.
+    $appCfg = array_values(array_filter($data['configs'], fn($c) => $c['isAppliance'] && $c['active']))[0] ?? $data['configs'][0];
+    $firstPrice = $data['appliances'][0]['memberPrice'] ?? 0;
+    $quote = previewLoanQuote($appCfg['id'], max(1000, $firstPrice - 2500), 12, 2500);
+
+    return (
+        <Shell title="Appliance Loans" subtitle="Finance Coop Mart appliances &amp; laptops with flexible member terms" activePath="/appliances" member={$data['member']} badges={$badges}>
+            <AppliancePortal initial={$data} appCfg={$appCfg} initialQuote={$quote} />
+        </Shell>
+    );
+}

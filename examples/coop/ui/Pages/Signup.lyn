@@ -1,0 +1,13 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use Lyn\Page;
+
+use function Coop\Ui\Components\SignupCard;
+
+function Signup(): mixed
+{
+    Page::title('Membership Signup — BayaniCoop');
+    return <div class="auth-page"><SignupCard /></div>;
+}

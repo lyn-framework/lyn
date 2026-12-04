@@ -1,0 +1,21 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use Lyn\Page;
+
+use function Coop\Ui\Components\{SavingsManager, Shell};
+use function Coop\Ui\Data\getSavingsPageData;
+use function Coop\Ui\Lib\{memberBadges, pageMember};
+
+function Savings(): mixed
+{
+    $m = pageMember();
+    $data = getSavingsPageData($m['id']) ?? Page::redirect('/login');
+
+    return (
+        <Shell title="Savings & Share Capital" subtitle="Deposit, withdraw, transfer between CBU/Savings/Time Deposit, and post dividends" activePath="/savings" member={$data['member']} badges={memberBadges($m['id'])}>
+            <SavingsManager initial={$data} />
+        </Shell>
+    );
+}

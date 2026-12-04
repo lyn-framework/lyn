@@ -1,0 +1,294 @@
+<?php
+
+namespace Coop\Ui\Components;
+
+use function Coop\Ui\Data\{bulkIssueSavingsTickets, createRaffleCampaign, drawRafflePrize, getRafflesData, issueRaffleTickets};
+use function Coop\Ui\Lib\{fmt, requireActiveMember};
+
+function submitNewRaffleCampaign(string $title, string $description, string $drawDate, string $prizesText): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return createRaffleCampaign($m['id'], ['title' => $title, 'description' => $description, 'drawDate' => $drawDate, 'prizesText' => $prizesText]);
+}
+
+function submitRaffleTickets(int $campaignId, int $targetMemberId, int|float $count, string $reason): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return issueRaffleTickets($m['id'], $campaignId, $targetMemberId, $count, $reason);
+}
+
+function submitRaffleBulkTickets(int $campaignId, int|float $amountPerTicket): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return bulkIssueSavingsTickets($m['id'], $campaignId, $amountPerTicket);
+}
+
+function submitRaffleDraw(int $campaignId, int $prizeIndex): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return drawRafflePrize($m['id'], $campaignId, $prizeIndex);
+}
+
+function fetchRafflesRefresh(): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        throw new \Lyn\Runtime\RpcError('Unauthorized', 401);
+    }
+    return getRafflesData($m['id']);
+}
+
+/** Raffle campaigns: entries and prize draws for everyone; ticket issuance, campaigns and draws for staff and directors. */
+function RafflesPortal(array $initial): mixed
+{
+    $data = state($initial);
+    $selectedCampaignId = state($initial['raffles'][0]['id'] ?? 1);
+    $targetMemberId = state($initial['activeMembers'][0]['id'] ?? 1);
+    $ticketCount = state('2');
+    $ticketReason = state('Store Promo Bonus');
+    $newTitle = state('');
+    $newDate = state('2026-12-30');
+    $newDesc = state('');
+    $newPrizes = state("Grand Prize: Smart Inverter TV\n2nd Prize: ₱10,000 Savings Credit\n3rd Prize: Rice Cooker & Grocery Pack");
+    $drawingLabel = state('');
+    $busy = state(false);
+    $feedback = state('');
+    $feedbackTone = state('info');
+
+    $bulkThreshold = 10000;
+    $actorId = $initial['actor']['id'];
+    $canManage = $initial['actor']['isEmployee'] || $initial['actor']['isDirector'];
+    $campaign = array_values(array_filter($data['raffles'], fn($r) => $r['id'] === $selectedCampaignId))[0] ?? ($data['raffles'][0] ?? null);
+    $myTickets = $campaign !== null ? array_values(array_filter($campaign['tickets'], fn($t) => $t['memberId'] === $actorId)) : [];
+
+    return (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+            {$drawingLabel !== '' ? <div class="alert alert-info"><strong>{$drawingLabel}</strong></div> : null}
+            {$feedback !== '' ? <div class={'alert alert-' . $feedbackTone}>{$feedback}</div> : null}
+
+            <div class="tabs">
+                {array_map(fn($r) => (
+                    <button type="button" class={$campaign !== null && $campaign['id'] === $r['id'] ? 'tab-btn active' : 'tab-btn'} onClick={() => $selectedCampaignId = $r['id']}>
+                        {$r['title']} ({$r['status']})
+                    </button>
+                ), $data['raffles'])}
+            </div>
+
+            {$campaign !== null ? (
+                <div style="display:flex; flex-direction:column; gap:20px;">
+                    <div class="grid grid-3">
+                        <div class="stat-card">
+                            <span class="stat-label">Draw Date</span>
+                            <span class="stat-value" style="font-size:1.25rem;">{$campaign['drawDate']}</span>
+                            <span class="stat-note">{$campaign['description']}</span>
+                        </div>
+                        <div class="stat-card">
+                            <span class="stat-label">Total Drum Entries</span>
+                            <span class="stat-value">{count($campaign['tickets'])}</span>
+                            <span class="stat-note">Unique verified raffle stubs</span>
+                        </div>
+                        <div class="stat-card">
+                            <span class="stat-label">Your Active Stubs</span>
+                            <span class="stat-value">{count($myTickets)}</span>
+                            <span class="stat-note">{count($myTickets) > 0 ? implode(', ', array_column($myTickets, 'ticketNo')) : 'No stubs yet'}</span>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Prize Tiers &amp; Live Raffle Draw</h2>
+                                <div class="card-sub">Cryptographically random selection using server-side PHP random_int</div>
+                            </div>
+                            <span class={$campaign['status'] === 'completed' ? 'badge badge-success' : 'badge badge-info'}>{$campaign['status']}</span>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Tier</th>
+                                        <th>Prize</th>
+                                        <th>Winning Ticket</th>
+                                        <th>Winner</th>
+                                        <th>Draw</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {array_map(fn($p, $idx) => (
+                                        <tr>
+                                            <td><strong>{$p['tier']}</strong></td>
+                                            <td>{$p['prizeName']}</td>
+                                            <td class="mono">{($p['winnerTicketNo'] ?? '') !== '' ? $p['winnerTicketNo'] : '—'}</td>
+                                            <td>{($p['winnerName'] ?? '') !== '' ? <strong>{$p['winnerName']}</strong> : <span class="muted">Awaiting draw</span>}</td>
+                                            <td>
+                                                {$canManage && ($p['winnerTicketNo'] ?? '') === '' ? (
+                                                    <button type="button" class="btn btn-primary btn-sm" disabled={$busy} onClick={() => {
+                                                        $busy = true;
+                                                        $drawingLabel = 'Spinning the raffle drum for ' . $p['tier'] . '...';
+                                                        $campaignId = $campaign['id'];
+                                                        setTimeout(function () use ($campaignId, $idx) {
+                                                            $res = submitRaffleDraw($campaignId, $idx);
+                                                            $busy = false;
+                                                            $drawingLabel = '';
+                                                            if (!$res['ok']) {
+                                                                $feedbackTone = 'danger';
+                                                                $feedback = $res['error'] ?? 'Draw failed.';
+                                                            } else {
+                                                                $feedbackTone = 'success';
+                                                                $feedback = 'Winner Drawn! Ticket ' . ($res['winner']['winnerTicketNo'] ?? '') . ' — ' . ($res['winner']['winnerName'] ?? '') . ' won ' . ($res['winner']['prizeName'] ?? '') . '!';
+                                                                $data = fetchRafflesRefresh();
+                                                            }
+                                                        }, 650);
+                                                    }}>Draw Winner</button>
+                                                ) : (($p['winnerTicketNo'] ?? '') !== '' ? <span class="badge badge-success">Awarded</span> : null)}
+                                            </td>
+                                        </tr>
+                                    ), $campaign['prizes'], array_keys($campaign['prizes']))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    {$canManage && $campaign['status'] === 'open' ? (
+                        <div class="grid grid-2">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h2 class="card-title">Issue Raffle Tickets</h2>
+                                    <button type="button" class="btn btn-sm" disabled={$busy} onClick={() => {
+                                        $busy = true;
+                                        $res = submitRaffleBulkTickets($campaign['id'], $bulkThreshold);
+                                        $busy = false;
+                                        if (!$res['ok']) {
+                                            $feedbackTone = 'danger';
+                                            $feedback = $res['error'] ?? 'Bulk issue failed.';
+                                        } else {
+                                            $feedbackTone = 'success';
+                                            $feedback = 'Bulk-issued ' . ($res['totalIssued'] ?? 0) . ' tickets based on member savings!';
+                                            $data = fetchRafflesRefresh();
+                                        }
+                                    }}>Bulk Issue (1 per ₱{fmt($bulkThreshold)})</button>
+                                </div>
+                                <form class="form-grid" onSubmit={(e) => {
+                                    e.preventDefault();
+                                    $busy = true;
+                                    $res = submitRaffleTickets($campaign['id'], $targetMemberId, floatval($ticketCount), $ticketReason);
+                                    $busy = false;
+                                    if (!$res['ok']) {
+                                        $feedbackTone = 'danger';
+                                        $feedback = $res['error'] ?? 'Could not issue tickets.';
+                                    } else {
+                                        $feedbackTone = 'success';
+                                        $feedback = 'Issued ' . ($res['issued'] ?? 0) . ' ticket(s)!';
+                                        $data = fetchRafflesRefresh();
+                                    }
+                                }}>
+                                    <div class="field">
+                                        <label for="rf-mem">Member</label>
+                                        <select id="rf-mem" value={strval($targetMemberId)} onChange={(e) => $targetMemberId = intval(e.target.value)}>
+                                            {array_map(fn($am) => (
+                                                <option value={strval($am['id'])}>{$am['name']} ({$am['memberCode']})</option>
+                                            ), $data['activeMembers'])}
+                                        </select>
+                                    </div>
+                                    <div class="field">
+                                        <label for="rf-qty">Ticket Count</label>
+                                        <input id="rf-qty" type="number" min="1" max="25" value={$ticketCount} onInput={(e) => $ticketCount = e.target.value} />
+                                    </div>
+                                    <div class="field full">
+                                        <label for="rf-rsn">Reason</label>
+                                        <input id="rf-rsn" value={$ticketReason} onInput={(e) => $ticketReason = e.target.value} />
+                                    </div>
+                                    <div class="field full">
+                                        <button class="btn btn-primary" type="submit" disabled={$busy}>Issue Tickets</button>
+                                    </div>
+                                </form>
+                            </div>
+
+                            <div class="card">
+                                <div class="card-header">
+                                    <h2 class="card-title">Create New Raffle Campaign</h2>
+                                </div>
+                                <form class="form-grid" onSubmit={(e) => {
+                                    e.preventDefault();
+                                    $busy = true;
+                                    $res = submitNewRaffleCampaign($newTitle, $newDesc, $newDate, $newPrizes);
+                                    $busy = false;
+                                    if (!$res['ok']) {
+                                        $feedbackTone = 'danger';
+                                        $feedback = $res['error'] ?? 'Could not create campaign.';
+                                    } else {
+                                        $newTitle = '';
+                                        $newDesc = '';
+                                        $feedbackTone = 'success';
+                                        $feedback = 'New raffle campaign created!';
+                                        $data = fetchRafflesRefresh();
+                                    }
+                                }}>
+                                    <div class="field">
+                                        <label for="nc-title">Campaign Title</label>
+                                        <input id="nc-title" value={$newTitle} onInput={(e) => $newTitle = e.target.value} required placeholder="Q1 Coop Bonanza" />
+                                    </div>
+                                    <div class="field">
+                                        <label for="nc-date">Draw Date</label>
+                                        <input id="nc-date" type="date" value={$newDate} onInput={(e) => $newDate = e.target.value} required />
+                                    </div>
+                                    <div class="field full">
+                                        <label for="nc-desc">Eligibility Rule</label>
+                                        <input id="nc-desc" value={$newDesc} onInput={(e) => $newDesc = e.target.value} placeholder="1 ticket per ₱5,000 savings deposit" />
+                                    </div>
+                                    <div class="field full">
+                                        <label for="nc-pr">Prizes (One per line)</label>
+                                        <textarea id="nc-pr" rows="3" value={$newPrizes} onInput={(e) => $newPrizes = e.target.value}></textarea>
+                                    </div>
+                                    <div class="field full">
+                                        <button class="btn btn-primary" type="submit" disabled={$busy}>Launch Campaign</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    ) : null}
+
+                    <div class="card">
+                        <div class="card-header">
+                            <h2 class="card-title">Issued Ticket Drum ({count($campaign['tickets'])})</h2>
+                        </div>
+                        <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Ticket #</th>
+                                        <th>Member</th>
+                                        <th>Qualification</th>
+                                        <th>Issued</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {array_map(fn($t) => (
+                                        <tr>
+                                            <td class="mono"><strong>{$t['ticketNo']}</strong></td>
+                                            <td>{$t['memberName']}</td>
+                                            <td>{$t['reason']}</td>
+                                            <td class="mono">{substr($t['issuedAt'], 0, 10)}</td>
+                                        </tr>
+                                    ), $campaign['tickets'])}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}

@@ -8,9 +8,12 @@ You need PHP 8.2 or later. Node.js isn't needed to build or run Lyn apps.
 git clone https://github.com/lyn-framework/lyn && cd lyn
 php bin/lyn serve examples/site          # a small shop: pages, a cart shared across the page, search
 php bin/lyn serve examples/app.lyn       # one file with counters, a todo list and a server call
+php bin/lyn serve examples/coop          # a cooperative's portal: savings, loans, store, approvals, a JSON API
+php bin/lyn serve docs/site              # these docs, as a Lyn site
 ```
 
-Open http://127.0.0.1:8080, then edit a file under `examples/`: the open page updates as you save.
+Open http://127.0.0.1:8080, then edit a file under `examples/`: the open page updates as you save. In the coop
+example, the buttons under the sign-in form sign in as each demo member (the password is `coop1234`).
 
 ## Your first project
 

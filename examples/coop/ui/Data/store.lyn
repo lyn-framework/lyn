@@ -1,0 +1,3179 @@
+<?php
+
+namespace Coop\Ui\Data;
+
+use function Coop\Ui\Lib\fmt;
+
+/*
+ * BayaniCoop data layer: a port of the goal.js app's lib/store.js, function for function.
+ *
+ * The database is one JSON file, data/coop-db.json under the app (seeded on first use). Records are kept as
+ * stdClass objects inside this file so that they mutate in place like the JavaScript objects did; every public
+ * function returns plain PHP arrays (camelCase keys, lists re-indexed), never the live records.
+ *
+ * Each function that writes holds an exclusive flock on data/coop-db.lock from its first read to its return and
+ * re-reads the file under that lock, so concurrent requests never lose each other's updates. The decoded file is
+ * cached for the rest of the request.
+ *
+ * Set the COOP_DATA_DIR environment variable to keep the database somewhere else (tests).
+ */
+
+// --- Request state and locking ---
+
+final class DbState
+{
+    public static ?object $db = null;
+    /** @var resource|null */
+    public static $lockHandle = null;
+    public static int $lockDepth = 0;
+}
+
+/**
+ * Exclusive lock on the database for one read-modify-write. Keep the returned object in a local variable: the lock
+ * is released when it goes out of scope (the function returns or throws). Re-entrant, so a writing function can
+ * call another one. Taking the lock drops the request cache, so the caller works on the latest saved data.
+ */
+final class DbLock
+{
+    public static function acquire(): self
+    {
+        return new self();
+    }
+
+    private function __construct()
+    {
+        if (DbState::$lockDepth === 0) {
+            ensureDataDir();
+            $handle = fopen(dataDir() . '/coop-db.lock', 'c');
+            if ($handle === false || !flock($handle, LOCK_EX)) {
+                throw new \RuntimeException('Cannot lock the BayaniCoop database in ' . dataDir());
+            }
+            DbState::$lockHandle = $handle;
+            DbState::$db = null;
+        }
+        DbState::$lockDepth++;
+    }
+
+    public function __destruct()
+    {
+        DbState::$lockDepth--;
+        if (DbState::$lockDepth === 0 && DbState::$lockHandle !== null) {
+            flock(DbState::$lockHandle, LOCK_UN);
+            fclose(DbState::$lockHandle);
+            DbState::$lockHandle = null;
+        }
+    }
+}
+
+// --- Where the data lives ---
+
+/** The app folder (the one holding lyn.json and ui/Data/store.lyn). */
+function projectRoot(): string
+{
+    static $root = null;
+    if ($root !== null) {
+        return $root;
+    }
+    // Compiled files live in a cache folder: inside the app for a Project (.lyn-cache), elsewhere for loadFile().
+    $starts = [__DIR__];
+    if (class_exists(\Lyn\Lyn::class, false) && property_exists(\Lyn\Lyn::class, 'loadedFiles')) {
+        $loaded = (new \ReflectionProperty(\Lyn\Lyn::class, 'loadedFiles'))->getValue();
+        foreach (is_array($loaded) ? $loaded : [] as $source => $compiled) {
+            if (is_string($compiled) && (realpath($compiled) ?: $compiled) === __FILE__) {
+                $starts[] = dirname((string) $source);
+            }
+        }
+    }
+    $cwd = getcwd();
+    if ($cwd !== false) {
+        $starts[] = $cwd;
+    }
+    foreach ($starts as $dir) {
+        for ($d = $dir; ; $d = dirname($d)) {
+            if (is_file($d . '/lyn.json') && is_file($d . '/ui/Data/store.lyn')) {
+                return $root = $d;
+            }
+            if (dirname($d) === $d) {
+                break;
+            }
+        }
+    }
+    throw new \RuntimeException('Cannot find the BayaniCoop app folder (with lyn.json and ui/Data/store.lyn); set COOP_DATA_DIR');
+}
+
+function dataDir(): string
+{
+    $env = getenv('COOP_DATA_DIR');
+    if (is_string($env) && $env !== '') {
+        return rtrim($env, '/');
+    }
+    return projectRoot() . '/data';
+}
+
+function dbPath(): string
+{
+    return dataDir() . '/coop-db.json';
+}
+
+function ensureDataDir(): void
+{
+    $dir = dataDir();
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+        throw new \RuntimeException("Cannot create the BayaniCoop data folder {$dir}");
+    }
+}
+
+// --- JavaScript semantics the port relies on ---
+
+/** Integral floats become ints (5000.0 -> 5000), like a JavaScript number would print. */
+function jsNormNum(int|float $x): int|float
+{
+    if (is_float($x) && is_finite($x) && $x === floor($x) && abs($x) <= 9007199254740991) {
+        return (int) $x;
+    }
+    return $x;
+}
+
+/** JavaScript truthiness: null, false, 0, NaN and '' are falsy; '0' and [] are truthy. */
+function jsTruthy(mixed $v): bool
+{
+    if ($v === null || $v === false || $v === '') {
+        return false;
+    }
+    if (is_int($v)) {
+        return $v !== 0;
+    }
+    if (is_float($v)) {
+        return !is_nan($v) && $v != 0;
+    }
+    return true;
+}
+
+/** JavaScript `a || b`. */
+function jsOr(mixed $a, mixed $b): mixed
+{
+    return jsTruthy($a) ? $a : $b;
+}
+
+function jsTrim(string $s): string
+{
+    return preg_replace('/^[\s\p{Z}\x{FEFF}]+|[\s\p{Z}\x{FEFF}]+$/u', '', $s) ?? trim($s);
+}
+
+/** JavaScript Number(v). Missing values (undefined) are NaN: use jsNumKey() for array keys. */
+function jsNum(mixed $v): int|float
+{
+    if ($v === null || $v === false) {
+        return 0;
+    }
+    if ($v === true) {
+        return 1;
+    }
+    if (is_int($v)) {
+        return $v;
+    }
+    if (is_float($v)) {
+        return jsNormNum($v);
+    }
+    if (is_string($v)) {
+        $s = jsTrim($v);
+        if ($s === '') {
+            return 0;
+        }
+        if (preg_match('/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/', $s)) {
+            return jsNormNum((float) $s);
+        }
+        if (preg_match('/^0[xX]([0-9a-fA-F]+)$/', $s, $m)) {
+            return jsNormNum((float) hexdec($m[1]));
+        }
+        if (preg_match('/^0[oO]([0-7]+)$/', $s, $m)) {
+            return jsNormNum((float) octdec($m[1]));
+        }
+        if (preg_match('/^0[bB]([01]+)$/', $s, $m)) {
+            return jsNormNum((float) bindec($m[1]));
+        }
+        if (preg_match('/^([+-]?)Infinity$/', $s, $m)) {
+            return $m[1] === '-' ? -INF : INF;
+        }
+        return NAN;
+    }
+    if (is_array($v)) {
+        if ($v === []) {
+            return 0;
+        }
+        return count($v) === 1 ? jsNum(jsStr(array_values($v)[0])) : NAN;
+    }
+    return NAN;
+}
+
+/** Number(input.key), where a missing key is undefined (NaN). */
+function jsNumKey(array $input, string $key): int|float
+{
+    return array_key_exists($key, $input) ? jsNum($input[$key]) : NAN;
+}
+
+/** Math.round: halves go towards +Infinity. */
+function jsRound(int|float $x): int|float
+{
+    if (is_int($x) || !is_finite($x)) {
+        return $x;
+    }
+    $f = floor($x);
+    return jsNormNum($x - $f >= 0.5 ? $f + 1 : $f);
+}
+
+/** Math.max (NaN wins). */
+function jsMax(int|float ...$xs): int|float
+{
+    $best = -INF;
+    foreach ($xs as $x) {
+        if (is_float($x) && is_nan($x)) {
+            return NAN;
+        }
+        if ($x > $best) {
+            $best = $x;
+        }
+    }
+    return $best;
+}
+
+/** Math.min (NaN wins). */
+function jsMin(int|float ...$xs): int|float
+{
+    $best = INF;
+    foreach ($xs as $x) {
+        if (is_float($x) && is_nan($x)) {
+            return NAN;
+        }
+        if ($x < $best) {
+            $best = $x;
+        }
+    }
+    return $best;
+}
+
+/** A number as JavaScript's String(n) writes it. */
+function jsNumStr(int|float $x): string
+{
+    if (is_int($x)) {
+        return (string) $x;
+    }
+    if (is_nan($x)) {
+        return 'NaN';
+    }
+    if (is_infinite($x)) {
+        return $x > 0 ? 'Infinity' : '-Infinity';
+    }
+    $x = jsNormNum($x);
+    if (is_int($x)) {
+        return (string) $x;
+    }
+    $s = (string) json_encode($x);
+    if (!str_contains($s, 'e')) {
+        return $s;
+    }
+    [$mant, $exp] = explode('e', $s);
+    $exp = (int) $exp;
+    $neg = str_starts_with($mant, '-');
+    $mant = ltrim($mant, '-');
+    if (str_contains($mant, '.')) {
+        $mant = rtrim(rtrim($mant, '0'), '.');
+    }
+    if ($exp >= 21 || $exp <= -7) {
+        return ($neg ? '-' : '') . $mant . 'e' . ($exp > 0 ? '+' : '-') . abs($exp);
+    }
+    $intLen = str_contains($mant, '.') ? strpos($mant, '.') : strlen($mant);
+    $digits = str_replace('.', '', $mant);
+    $point = $intLen + $exp;
+    if ($point <= 0) {
+        $out = '0.' . str_repeat('0', -$point) . $digits;
+    } elseif ($point >= strlen($digits)) {
+        $out = $digits . str_repeat('0', $point - strlen($digits));
+    } else {
+        $out = substr($digits, 0, $point) . '.' . substr($digits, $point);
+    }
+    return ($neg ? '-' : '') . $out;
+}
+
+/** JavaScript String(v) (also what a template literal does). */
+function jsStr(mixed $v): string
+{
+    if ($v === null) {
+        return 'null';
+    }
+    if (is_bool($v)) {
+        return $v ? 'true' : 'false';
+    }
+    if (is_string($v)) {
+        return $v;
+    }
+    if (is_int($v) || is_float($v)) {
+        return jsNumStr($v);
+    }
+    if (is_array($v)) {
+        return implode(',', array_map(static fn (mixed $x): string => $x === null ? '' : jsStr($x), $v));
+    }
+    return '[object Object]';
+}
+
+/** n.toLocaleString() */
+function jsLocale(int|float $n): string
+{
+    if (is_float($n) && is_nan($n)) {
+        return 'NaN';
+    }
+    if (is_float($n) && is_infinite($n)) {
+        return $n > 0 ? '∞' : '-∞';
+    }
+    return fmt($n);
+}
+
+/** String(n).padStart(len, '0') */
+function jsPad(mixed $v, int $len): string
+{
+    return str_pad(jsStr($v), $len, '0', STR_PAD_LEFT);
+}
+
+/** An id argument: ints stay, integral floats and numeric strings become ints, anything else never matches. */
+function idArg(mixed $v): mixed
+{
+    if (is_float($v) || (is_string($v) && is_numeric($v))) {
+        return jsNormNum(is_string($v) ? $v + 0 : $v);
+    }
+    return $v;
+}
+
+function nowMillis(): int
+{
+    return (int) floor(microtime(true) * 1000);
+}
+
+/** Records (stdClass) to plain arrays, recursively. */
+function toPlain(mixed $v): mixed
+{
+    if ($v instanceof \stdClass) {
+        $out = [];
+        foreach (get_object_vars($v) as $k => $x) {
+            $out[$k] = toPlain($x);
+        }
+        return $out;
+    }
+    if (is_array($v)) {
+        $out = [];
+        foreach ($v as $k => $x) {
+            $out[$k] = toPlain($x);
+        }
+        return $out;
+    }
+    return $v;
+}
+
+/** Array.prototype.find */
+function findFirst(array $list, callable $fn): mixed
+{
+    foreach ($list as $x) {
+        if ($fn($x)) {
+            return $x;
+        }
+    }
+    return null;
+}
+
+/** Array.prototype.findIndex */
+function findIndexOf(array $list, callable $fn): int
+{
+    foreach (array_values($list) as $i => $x) {
+        if ($fn($x)) {
+            return $i;
+        }
+    }
+    return -1;
+}
+
+/** Array.prototype.filter (a list again) */
+function filterList(array $list, callable $fn): array
+{
+    return array_values(array_filter($list, $fn));
+}
+
+function countWhere(array $list, callable $fn): int
+{
+    return count(array_filter($list, $fn));
+}
+
+/** Array.prototype.every */
+function allMatch(array $list, callable $fn): bool
+{
+    foreach ($list as $x) {
+        if (!$fn($x)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function memberById(object $db, mixed $id): ?object
+{
+    return findFirst($db->members, static fn (object $m): bool => $m->id === $id);
+}
+
+// --- Helpers from store.js ---
+
+function hashPassword(mixed $password): string
+{
+    return password_hash(jsStr($password), PASSWORD_DEFAULT);
+}
+
+function verifyPassword(mixed $password, mixed $stored): bool
+{
+    if (!is_string($stored) || $stored === '') {
+        return false;
+    }
+    return password_verify(jsStr($password), $stored);
+}
+
+function round2(mixed $n): int|float
+{
+    return jsNormNum(jsRound((jsNum($n) + PHP_FLOAT_EPSILON) * 100) / 100);
+}
+
+function nowIso(): string
+{
+    return (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.v\Z');
+}
+
+function todayStr(): string
+{
+    return gmdate('Y-m-d');
+}
+
+function createSeedData(): object
+{
+    $demoHash = hashPassword('coop1234');
+    $members = [
+        [
+            'id' => 1,
+            'memberCode' => 'COOP-2026-001',
+            'name' => 'Elena Santos',
+            'email' => 'elena@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0101',
+            'department' => 'Executive Governance',
+            'address' => '14 Mabini St, Quezon City',
+            'status' => 'active',
+            'isEmployee' => false,
+            'staffRole' => 'none',
+            'monthlySalary' => 0,
+            'isDirector' => true,
+            'boardRole' => 'chair',
+            'shareCapital' => 85000,
+            'regularSavings' => 42000,
+            'timeDeposit' => 50000,
+            'rewardPoints' => 420,
+            'pledgedShareCapital' => 0,
+            'createdAt' => '2025-01-10T09:00:00.000Z',
+            'approvedBy' => 'Founding Assembly',
+            'approvedAt' => '2025-01-10T09:00:00.000Z',
+        ],
+        [
+            'id' => 2,
+            'memberCode' => 'COOP-2026-002',
+            'name' => 'Marco Reyes',
+            'email' => 'marco@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0102',
+            'department' => 'Credit & Loans Desk',
+            'address' => '88 Rizal Ave, Pasig City',
+            'status' => 'active',
+            'isEmployee' => true,
+            'staffRole' => 'loan_officer',
+            'monthlySalary' => 38000,
+            'isDirector' => false,
+            'boardRole' => 'none',
+            'shareCapital' => 45000,
+            'regularSavings' => 26500,
+            'timeDeposit' => 15000,
+            'rewardPoints' => 210,
+            'pledgedShareCapital' => 0,
+            'createdAt' => '2025-02-01T09:00:00.000Z',
+            'approvedBy' => 'Elena Santos',
+            'approvedAt' => '2025-02-01T10:00:00.000Z',
+        ],
+        [
+            'id' => 3,
+            'memberCode' => 'COOP-2026-003',
+            'name' => 'Carla Mendoza',
+            'email' => 'carla@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0103',
+            'department' => 'Operations',
+            'address' => '22 Katipunan Rd, Quezon City',
+            'status' => 'active',
+            'isEmployee' => false,
+            'staffRole' => 'none',
+            'monthlySalary' => 0,
+            'isDirector' => false,
+            'boardRole' => 'none',
+            'shareCapital' => 32000,
+            'regularSavings' => 19800,
+            'timeDeposit' => 10000,
+            'rewardPoints' => 185,
+            'pledgedShareCapital' => 0,
+            'createdAt' => '2025-03-14T09:00:00.000Z',
+            'approvedBy' => 'Marco Reyes',
+            'approvedAt' => '2025-03-14T11:30:00.000Z',
+        ],
+        [
+            'id' => 4,
+            'memberCode' => 'COOP-2026-004',
+            'name' => 'David Lim',
+            'email' => 'david@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0104',
+            'department' => 'Treasury & Audit',
+            'address' => '5 Ayala Ext, Makati City',
+            'status' => 'active',
+            'isEmployee' => true,
+            'staffRole' => 'accountant',
+            'monthlySalary' => 44000,
+            'isDirector' => true,
+            'boardRole' => 'treasurer',
+            'shareCapital' => 72000,
+            'regularSavings' => 54000,
+            'timeDeposit' => 40000,
+            'rewardPoints' => 340,
+            'pledgedShareCapital' => 0,
+            'createdAt' => '2025-01-15T09:00:00.000Z',
+            'approvedBy' => 'Founding Assembly',
+            'approvedAt' => '2025-01-15T09:00:00.000Z',
+        ],
+        [
+            'id' => 5,
+            'memberCode' => 'COOP-2026-005',
+            'name' => 'Sofia Cruz',
+            'email' => 'sofia@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0105',
+            'department' => 'Coop Mart & Petty Cash',
+            'address' => '41 Shaw Blvd, Mandaluyong',
+            'status' => 'active',
+            'isEmployee' => true,
+            'staffRole' => 'store_clerk',
+            'monthlySalary' => 29500,
+            'isDirector' => false,
+            'boardRole' => 'none',
+            'shareCapital' => 28000,
+            'regularSavings' => 14200,
+            'timeDeposit' => 0,
+            'rewardPoints' => 160,
+            'pledgedShareCapital' => 0,
+            'createdAt' => '2025-04-02T09:00:00.000Z',
+            'approvedBy' => 'Elena Santos',
+            'approvedAt' => '2025-04-02T12:00:00.000Z',
+        ],
+        [
+            'id' => 6,
+            'memberCode' => 'COOP-2026-006',
+            'name' => 'Ramon Torres',
+            'email' => 'ramon@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0106',
+            'department' => 'Engineering',
+            'address' => '9 Ortigas Ave, San Juan',
+            'status' => 'active',
+            'isEmployee' => false,
+            'staffRole' => 'none',
+            'monthlySalary' => 0,
+            'isDirector' => true,
+            'boardRole' => 'director',
+            'shareCapital' => 60000,
+            'regularSavings' => 31000,
+            'timeDeposit' => 25000,
+            'rewardPoints' => 260,
+            'pledgedShareCapital' => 0,
+            'createdAt' => '2025-02-20T09:00:00.000Z',
+            'approvedBy' => 'Elena Santos',
+            'approvedAt' => '2025-02-20T10:00:00.000Z',
+        ],
+        [
+            'id' => 7,
+            'memberCode' => 'COOP-2026-007',
+            'name' => 'Lia Navarro',
+            'email' => 'lia@coop.local',
+            'passwordHash' => $demoHash,
+            'phone' => '0917-555-0107',
+            'department' => 'Customer Care',
+            'address' => '77 Taft Ave, Manila',
+            'status' => 'pending',
+            'isEmployee' => false,
+            'staffRole' => 'none',
+            'monthlySalary' => 0,
+            'isDirector' => false,
+            'boardRole' => 'none',
+            'shareCapital' => 0,
+            'regularSavings' => 0,
+            'timeDeposit' => 0,
+            'rewardPoints' => 0,
+            'pledgedShareCapital' => 5000,
+            'createdAt' => '2026-11-29T14:20:00.000Z',
+            'approvedBy' => null,
+            'approvedAt' => null,
+        ],
+    ];
+
+    $loanConfigs = [
+        [
+            'id' => 1,
+            'code' => 'REG',
+            'name' => 'Regular Multi-Purpose Loan',
+            'description' => 'Flexible member loan for education, home repair, or personal needs.',
+            'interestRateAnnual' => 12,
+            'interestMethod' => 'diminishing',
+            'minAmount' => 5000,
+            'maxAmount' => 150000,
+            'minTermMonths' => 3,
+            'maxTermMonths' => 24,
+            'processingFeePct' => 2,
+            'requiredCoMakers' => 2,
+            'minShareCapitalRatio' => 0.25,
+            'boardApprovalAbove' => 50000,
+            'isAppliance' => false,
+            'active' => true,
+        ],
+        [
+            'id' => 2,
+            'code' => 'EMG',
+            'name' => 'Emergency Assistance Loan',
+            'description' => 'Fast-track assistance for medical or urgent family needs.',
+            'interestRateAnnual' => 6,
+            'interestMethod' => 'flat',
+            'minAmount' => 2000,
+            'maxAmount' => 30000,
+            'minTermMonths' => 3,
+            'maxTermMonths' => 12,
+            'processingFeePct' => 1,
+            'requiredCoMakers' => 1,
+            'minShareCapitalRatio' => 0.1,
+            'boardApprovalAbove' => 25000,
+            'isAppliance' => false,
+            'active' => true,
+        ],
+        [
+            'id' => 3,
+            'code' => 'APP',
+            'name' => 'Appliance & Gadget Loan',
+            'description' => 'Zero-hassle financing for Coop Mart appliances and laptops.',
+            'interestRateAnnual' => 10,
+            'interestMethod' => 'flat',
+            'minAmount' => 5000,
+            'maxAmount' => 100000,
+            'minTermMonths' => 6,
+            'maxTermMonths' => 24,
+            'processingFeePct' => 1.5,
+            'requiredCoMakers' => 1,
+            'minShareCapitalRatio' => 0.15,
+            'boardApprovalAbove' => 40000,
+            'isAppliance' => true,
+            'active' => true,
+        ],
+        [
+            'id' => 4,
+            'code' => 'CAL',
+            'name' => 'Calamity & Livelihood Loan',
+            'description' => 'Low-rate recovery and small-enterprise support for active members.',
+            'interestRateAnnual' => 4,
+            'interestMethod' => 'diminishing',
+            'minAmount' => 5000,
+            'maxAmount' => 80000,
+            'minTermMonths' => 6,
+            'maxTermMonths' => 36,
+            'processingFeePct' => 0.5,
+            'requiredCoMakers' => 1,
+            'minShareCapitalRatio' => 0.1,
+            'boardApprovalAbove' => 50000,
+            'isAppliance' => false,
+            'active' => true,
+        ],
+    ];
+
+    $storeProducts = [
+        [
+            'id' => 1,
+            'sku' => 'APP-REF-230',
+            'name' => 'FrostFree Inverter Refrigerator 8.2 cu.ft',
+            'category' => 'Appliances',
+            'retailPrice' => 24990,
+            'memberPrice' => 22490,
+            'stock' => 8,
+            'applianceEligible' => true,
+            'warrantyMonths' => 24,
+            'description' => 'Energy-saving dual-cooling inverter refrigerator with tempered glass shelves.',
+        ],
+        [
+            'id' => 2,
+            'sku' => 'APP-AC-150',
+            'name' => 'EcoCool Split-Type Inverter Aircon 1.5HP',
+            'category' => 'Appliances',
+            'retailPrice' => 32500,
+            'memberPrice' => 29500,
+            'stock' => 6,
+            'applianceEligible' => true,
+            'warrantyMonths' => 36,
+            'description' => 'Whisper-quiet 1.5HP inverter air conditioner with fast cool mode.',
+        ],
+        [
+            'id' => 3,
+            'sku' => 'APP-WM-080',
+            'name' => 'TurboWash Automatic Washing Machine 8.5kg',
+            'category' => 'Appliances',
+            'retailPrice' => 18500,
+            'memberPrice' => 16800,
+            'stock' => 10,
+            'applianceEligible' => true,
+            'warrantyMonths' => 24,
+            'description' => 'Top-load fully automatic washer with tub clean and air-dry spin.',
+        ],
+        [
+            'id' => 4,
+            'sku' => 'APP-TV-055',
+            'name' => 'VisionPlus 55" 4K UHD Google Smart TV',
+            'category' => 'Appliances',
+            'retailPrice' => 27900,
+            'memberPrice' => 24900,
+            'stock' => 5,
+            'applianceEligible' => true,
+            'warrantyMonths' => 24,
+            'description' => '4K HDR display with Dolby Audio and built-in streaming apps.',
+        ],
+        [
+            'id' => 5,
+            'sku' => 'TECH-LT-014',
+            'name' => 'WorkPro 14" Ryzen 5 Laptop (16GB / 512GB)',
+            'category' => 'Tech & Work',
+            'retailPrice' => 36900,
+            'memberPrice' => 33500,
+            'stock' => 7,
+            'applianceEligible' => true,
+            'warrantyMonths' => 12,
+            'description' => 'Lightweight productivity laptop suitable for work-from-home & students.',
+        ],
+        [
+            'id' => 6,
+            'sku' => 'GRO-RICE-25',
+            'name' => 'Dinorado Premium Rice (25kg Sack)',
+            'category' => 'Groceries',
+            'retailPrice' => 1650,
+            'memberPrice' => 1480,
+            'stock' => 65,
+            'applianceEligible' => false,
+            'warrantyMonths' => 0,
+            'description' => 'Fresh harvest aromatic white rice sourced directly from partner farmers.',
+        ],
+        [
+            'id' => 7,
+            'sku' => 'GRO-OIL-05',
+            'name' => 'Coop Harvest Cooking Oil (5L)',
+            'category' => 'Groceries',
+            'retailPrice' => 540,
+            'memberPrice' => 485,
+            'stock' => 42,
+            'applianceEligible' => false,
+            'warrantyMonths' => 0,
+            'description' => 'Pure fortified vegetable cooking oil for household kitchens.',
+        ],
+        [
+            'id' => 8,
+            'sku' => 'HOM-FAN-016',
+            'name' => 'BreezeMax DC Inverter Stand Fan 16"',
+            'category' => 'Home & Living',
+            'retailPrice' => 2890,
+            'memberPrice' => 2490,
+            'stock' => 18,
+            'applianceEligible' => false,
+            'warrantyMonths' => 12,
+            'description' => '12-speed brushless DC stand fan with remote control and timer.',
+        ],
+    ];
+
+    // Build one active loan for Carla with 1 paid installment and 1 pending board loan for Elena/Marco testing
+    $activeQuote = computeQuoteInternal((object) $loanConfigs[0], 30000, 6, 0);
+    $activeSchedule = buildScheduleInternal($activeQuote, '2026-09-01');
+    $activeSchedule[0]->paid = true;
+    $activeSchedule[0]->paidAt = '2026-10-01T10:15:00.000Z';
+    $activeSchedule[1]->paid = true;
+    $activeSchedule[1]->paidAt = '2026-11-01T10:15:00.000Z';
+
+    $loans = [
+        [
+            'id' => 1,
+            'loanNumber' => 'LN-2026-0001',
+            'memberId' => 3,
+            'memberName' => 'Carla Mendoza',
+            'configId' => 1,
+            'configCode' => 'REG',
+            'configName' => 'Regular Multi-Purpose Loan',
+            'isAppliance' => false,
+            'applianceProductId' => null,
+            'applianceName' => null,
+            'orderId' => null,
+            'cashPrice' => 0,
+            'downPayment' => 0,
+            'principal' => 30000,
+            'termMonths' => 6,
+            'interestRateAnnual' => 12,
+            'interestMethod' => 'diminishing',
+            'processingFee' => $activeQuote->processingFee,
+            'netProceeds' => $activeQuote->netProceeds,
+            'monthlyPayment' => $activeQuote->monthlyPayment,
+            'totalInterest' => $activeQuote->totalInterest,
+            'totalPayable' => $activeQuote->totalPayable,
+            'remainingBalance' => round2($activeQuote->totalPayable - $activeSchedule[0]->total - $activeSchedule[1]->total),
+            'purpose' => 'Tuition & semester books',
+            'status' => 'active',
+            'deliveryStatus' => null,
+            'staffReviewedBy' => 'Marco Reyes',
+            'boardVotes' => [],
+            'rejectionReason' => null,
+            'schedule' => $activeSchedule,
+            'createdAt' => '2026-08-25T09:30:00.000Z',
+            'disbursedAt' => '2026-09-01T09:00:00.000Z',
+        ],
+        [
+            'id' => 2,
+            'loanNumber' => 'LN-2026-0002',
+            'memberId' => 5,
+            'memberName' => 'Sofia Cruz',
+            'configId' => 3,
+            'configCode' => 'APP',
+            'configName' => 'Appliance & Gadget Loan',
+            'isAppliance' => true,
+            'applianceProductId' => 1,
+            'applianceName' => 'FrostFree Inverter Refrigerator 8.2 cu.ft',
+            'orderId' => 2,
+            'cashPrice' => 22490,
+            'downPayment' => 2490,
+            'principal' => 20000,
+            'termMonths' => 12,
+            'interestRateAnnual' => 10,
+            'interestMethod' => 'flat',
+            'processingFee' => 300,
+            'netProceeds' => 19700,
+            'monthlyPayment' => 1833.33,
+            'totalInterest' => 2000,
+            'totalPayable' => 22000,
+            'remainingBalance' => 22000,
+            'purpose' => 'Appliance Loan: FrostFree Inverter Refrigerator 8.2 cu.ft',
+            'status' => 'awaiting_comakers',
+            'deliveryStatus' => 'pending_approval',
+            'staffReviewedBy' => null,
+            'boardVotes' => [],
+            'rejectionReason' => null,
+            'schedule' => [],
+            'createdAt' => '2026-11-28T11:00:00.000Z',
+            'disbursedAt' => null,
+        ],
+        [
+            'id' => 3,
+            'loanNumber' => 'LN-2026-0003',
+            'memberId' => 3,
+            'memberName' => 'Carla Mendoza',
+            'configId' => 1,
+            'configCode' => 'REG',
+            'configName' => 'Regular Multi-Purpose Loan',
+            'isAppliance' => false,
+            'applianceProductId' => null,
+            'applianceName' => null,
+            'orderId' => null,
+            'cashPrice' => 0,
+            'downPayment' => 0,
+            'principal' => 65000,
+            'termMonths' => 12,
+            'interestRateAnnual' => 12,
+            'interestMethod' => 'diminishing',
+            'processingFee' => 1300,
+            'netProceeds' => 63700,
+            'monthlyPayment' => 5775.17,
+            'totalInterest' => 4302.04,
+            'totalPayable' => 69302.04,
+            'remainingBalance' => 69302.04,
+            'purpose' => 'Home solar backup installation',
+            'status' => 'pending_board',
+            'deliveryStatus' => null,
+            'staffReviewedBy' => 'Marco Reyes',
+            'boardVotes' => [['memberId' => 1, 'memberName' => 'Elena Santos', 'vote' => 'approve', 'note' => 'Good standing & ample CBU.', 'votedAt' => '2026-11-30T10:00:00.000Z']],
+            'rejectionReason' => null,
+            'schedule' => [],
+            'createdAt' => '2026-11-27T15:00:00.000Z',
+            'disbursedAt' => null,
+        ],
+    ];
+
+    $coMakerRequests = [
+        [
+            'id' => 1,
+            'loanId' => 1,
+            'loanNumber' => 'LN-2026-0001',
+            'borrowerId' => 3,
+            'borrowerName' => 'Carla Mendoza',
+            'coMakerId' => 2,
+            'coMakerName' => 'Marco Reyes',
+            'guaranteedAmount' => 15000,
+            'status' => 'accepted',
+            'note' => 'Approved co-maker commitment.',
+            'respondedAt' => '2026-08-26T08:00:00.000Z',
+        ],
+        [
+            'id' => 2,
+            'loanId' => 1,
+            'loanNumber' => 'LN-2026-0001',
+            'borrowerId' => 3,
+            'borrowerName' => 'Carla Mendoza',
+            'coMakerId' => 6,
+            'coMakerName' => 'Ramon Torres',
+            'guaranteedAmount' => 15000,
+            'status' => 'accepted',
+            'note' => 'Happy to co-make.',
+            'respondedAt' => '2026-08-26T09:15:00.000Z',
+        ],
+        [
+            'id' => 3,
+            'loanId' => 2,
+            'loanNumber' => 'LN-2026-0002',
+            'borrowerId' => 5,
+            'borrowerName' => 'Sofia Cruz',
+            'coMakerId' => 3,
+            'coMakerName' => 'Carla Mendoza',
+            'guaranteedAmount' => 20000,
+            'status' => 'pending',
+            'note' => null,
+            'respondedAt' => null,
+        ],
+        [
+            'id' => 4,
+            'loanId' => 3,
+            'loanNumber' => 'LN-2026-0003',
+            'borrowerId' => 3,
+            'borrowerName' => 'Carla Mendoza',
+            'coMakerId' => 2,
+            'coMakerName' => 'Marco Reyes',
+            'guaranteedAmount' => 32500,
+            'status' => 'accepted',
+            'note' => 'Verified repayment capacity.',
+            'respondedAt' => '2026-11-28T09:00:00.000Z',
+        ],
+        [
+            'id' => 5,
+            'loanId' => 3,
+            'loanNumber' => 'LN-2026-0003',
+            'borrowerId' => 3,
+            'borrowerName' => 'Carla Mendoza',
+            'coMakerId' => 4,
+            'coMakerName' => 'David Lim',
+            'guaranteedAmount' => 32500,
+            'status' => 'accepted',
+            'note' => 'CBU ratio verified.',
+            'respondedAt' => '2026-11-28T11:30:00.000Z',
+        ],
+    ];
+
+    $storeOrders = [
+        [
+            'id' => 1,
+            'orderNumber' => 'ORD-2026-001',
+            'memberId' => 3,
+            'memberName' => 'Carla Mendoza',
+            'items' => [
+                ['productId' => 6, 'name' => 'Dinorado Premium Rice (25kg Sack)', 'qty' => 2, 'unitPrice' => 1480, 'subtotal' => 2960, 'applianceEligible' => false],
+                ['productId' => 7, 'name' => 'Coop Harvest Cooking Oil (5L)', 'qty' => 1, 'unitPrice' => 485, 'subtotal' => 485, 'applianceEligible' => false],
+            ],
+            'totalAmount' => 3445,
+            'paymentMethod' => 'savings_deduct',
+            'fulfillmentType' => 'pickup',
+            'deliveryAddress' => 'Coop Mart Counter',
+            'status' => 'completed',
+            'loanId' => null,
+            'createdAt' => '2026-11-15T10:30:00.000Z',
+        ],
+        [
+            'id' => 2,
+            'orderNumber' => 'ORD-2026-002',
+            'memberId' => 5,
+            'memberName' => 'Sofia Cruz',
+            'items' => [
+                ['productId' => 1, 'name' => 'FrostFree Inverter Refrigerator 8.2 cu.ft', 'qty' => 1, 'unitPrice' => 22490, 'subtotal' => 22490, 'applianceEligible' => true],
+            ],
+            'totalAmount' => 22490,
+            'paymentMethod' => 'appliance_loan',
+            'fulfillmentType' => 'delivery',
+            'deliveryAddress' => '41 Shaw Blvd, Mandaluyong',
+            'status' => 'awaiting_loan_approval',
+            'loanId' => 2,
+            'createdAt' => '2026-11-28T11:00:00.000Z',
+        ],
+    ];
+
+    $pettyCash = [
+        'fundLimit' => 25000,
+        'balance' => 18450,
+        'lowThreshold' => 5000,
+        'custodianName' => 'Sofia Cruz',
+        'vouchers' => [
+            [
+                'id' => 1,
+                'voucherNo' => 'PCV-2026-011',
+                'requestedById' => 2,
+                'requestedByName' => 'Marco Reyes',
+                'payee' => 'Metro Office Depot',
+                'category' => 'Office Supplies',
+                'purpose' => 'Loan voucher forms, thermal paper rolls, and toner',
+                'amount' => 3200,
+                'actualSpent' => 3150,
+                'receiptRef' => 'OR-88412',
+                'status' => 'liquidated',
+                'approvedBy' => 'David Lim',
+                'createdAt' => '2026-11-10T09:00:00.000Z',
+                'updatedAt' => '2026-11-11T15:00:00.000Z',
+            ],
+            [
+                'id' => 2,
+                'voucherNo' => 'PCV-2026-012',
+                'requestedById' => 5,
+                'requestedByName' => 'Sofia Cruz',
+                'payee' => 'QuickFix Logistics',
+                'category' => 'Delivery Fuel',
+                'purpose' => 'Appliance van fuel & toll for member deliveries',
+                'amount' => 3400,
+                'actualSpent' => null,
+                'receiptRef' => 'TMP-9920',
+                'status' => 'disbursed',
+                'approvedBy' => 'David Lim',
+                'createdAt' => '2026-11-24T13:20:00.000Z',
+                'updatedAt' => '2026-11-24T14:00:00.000Z',
+            ],
+            [
+                'id' => 3,
+                'voucherNo' => 'PCV-2026-013',
+                'requestedById' => 5,
+                'requestedByName' => 'Sofia Cruz',
+                'payee' => 'Bayanihan Catering',
+                'category' => 'Board Meeting',
+                'purpose' => 'Refreshments for December Board & Credit Committee review',
+                'amount' => 2400,
+                'actualSpent' => null,
+                'receiptRef' => 'EST-104',
+                'status' => 'requested',
+                'approvedBy' => null,
+                'createdAt' => '2026-12-01T09:10:00.000Z',
+                'updatedAt' => '2026-12-01T09:10:00.000Z',
+            ],
+        ],
+        'replenishments' => [
+            [
+                'id' => 1,
+                'amount' => 12000,
+                'byName' => 'David Lim',
+                'note' => 'November mid-month replenishment',
+                'createdAt' => '2026-11-05T16:00:00.000Z',
+            ],
+        ],
+    ];
+
+    $boardResolutions = [
+        [
+            'id' => 1,
+            'code' => 'RES-2026-01',
+            'title' => 'Adopt 4.5% Annual Share Capital Dividend Target',
+            'category' => 'Dividends & Savings',
+            'summary' => 'Authorize Treasurer to target a 4.5% annual share capital dividend and 2.5% regular savings interest rate for year-end distribution.',
+            'proposedBy' => 'David Lim',
+            'status' => 'passed',
+            'votes' => [
+                ['memberId' => 1, 'memberName' => 'Elena Santos', 'vote' => 'approve', 'remark' => 'Supports member retention.', 'votedAt' => '2026-11-12T10:00:00.000Z'],
+                ['memberId' => 4, 'memberName' => 'David Lim', 'vote' => 'approve', 'remark' => 'Covered by net surplus.', 'votedAt' => '2026-11-12T10:05:00.000Z'],
+                ['memberId' => 6, 'memberName' => 'Ramon Torres', 'vote' => 'approve', 'remark' => 'Concur.', 'votedAt' => '2026-11-12T10:20:00.000Z'],
+            ],
+            'createdAt' => '2026-11-11T09:00:00.000Z',
+        ],
+        [
+            'id' => 2,
+            'code' => 'RES-2026-02',
+            'title' => 'Increase Petty Cash Fund Ceiling from ₱25,000 to ₱35,000',
+            'category' => 'Treasury & Petty Cash',
+            'summary' => 'Expand revolving petty cash fund ceiling to accommodate higher Coop Mart delivery volume.',
+            'proposedBy' => 'Elena Santos',
+            'status' => 'open',
+            'votes' => [
+                ['memberId' => 1, 'memberName' => 'Elena Santos', 'vote' => 'approve', 'remark' => 'Necessary for Q4 delivery volume.', 'votedAt' => '2026-11-29T09:30:00.000Z'],
+            ],
+            'createdAt' => '2026-11-29T09:00:00.000Z',
+        ],
+        [
+            'id' => 3,
+            'code' => 'RES-2026-03',
+            'title' => 'Approve 2026 General Assembly Raffle Budget (₱60,000)',
+            'category' => 'Member Engagement',
+            'summary' => 'Allocate ₱60,000 from Member Welfare Reserve for prizes in the Annual General Assembly Grand Raffle.',
+            'proposedBy' => 'Ramon Torres',
+            'status' => 'open',
+            'votes' => [
+                ['memberId' => 6, 'memberName' => 'Ramon Torres', 'vote' => 'approve', 'remark' => 'Boosts savings & store patronage.', 'votedAt' => '2026-11-30T11:00:00.000Z'],
+            ],
+            'createdAt' => '2026-11-30T10:45:00.000Z',
+        ],
+    ];
+
+    $raffles = [
+        [
+            'id' => 1,
+            'title' => 'Annual General Assembly Grand Raffle 2026',
+            'description' => 'Every ₱5,000 in Share Capital or Savings earns 1 official raffle stub!',
+            'drawDate' => '2026-12-20',
+            'status' => 'open',
+            'prizes' => [
+                ['tier' => 'Grand Prize', 'prizeName' => '55" 4K UHD Google Smart TV', 'winnerTicketNo' => null, 'winnerMemberId' => null, 'winnerName' => null, 'drawnAt' => null],
+                ['tier' => '2nd Prize', 'prizeName' => '₱15,000 Savings Credit', 'winnerTicketNo' => null, 'winnerMemberId' => null, 'winnerName' => null, 'drawnAt' => null],
+                ['tier' => '3rd Prize', 'prizeName' => 'Coop Mart ₱5,000 Grocery Basket', 'winnerTicketNo' => null, 'winnerMemberId' => null, 'winnerName' => null, 'drawnAt' => null],
+            ],
+            'tickets' => [
+                ['id' => 1, 'ticketNo' => 'GA26-0001', 'memberId' => 1, 'memberName' => 'Elena Santos', 'reason' => 'Share Capital Loyalty', 'issuedAt' => '2026-11-20T09:00:00.000Z'],
+                ['id' => 2, 'ticketNo' => 'GA26-0002', 'memberId' => 1, 'memberName' => 'Elena Santos', 'reason' => 'Share Capital Loyalty', 'issuedAt' => '2026-11-20T09:00:00.000Z'],
+                ['id' => 3, 'ticketNo' => 'GA26-0003', 'memberId' => 2, 'memberName' => 'Marco Reyes', 'reason' => 'Early Bird Member', 'issuedAt' => '2026-11-20T09:05:00.000Z'],
+                ['id' => 4, 'ticketNo' => 'GA26-0004', 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'reason' => 'Store Patronage', 'issuedAt' => '2026-11-20T09:10:00.000Z'],
+                ['id' => 5, 'ticketNo' => 'GA26-0005', 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'reason' => 'On-Time Loan Payor', 'issuedAt' => '2026-11-20T09:12:00.000Z'],
+                ['id' => 6, 'ticketNo' => 'GA26-0006', 'memberId' => 4, 'memberName' => 'David Lim', 'reason' => 'Share Capital Loyalty', 'issuedAt' => '2026-11-20T09:15:00.000Z'],
+                ['id' => 7, 'ticketNo' => 'GA26-0007', 'memberId' => 5, 'memberName' => 'Sofia Cruz', 'reason' => 'Staff Welfare Bonus', 'issuedAt' => '2026-11-20T09:20:00.000Z'],
+                ['id' => 8, 'ticketNo' => 'GA26-0008', 'memberId' => 6, 'memberName' => 'Ramon Torres', 'reason' => 'Share Capital Loyalty', 'issuedAt' => '2026-11-20T09:25:00.000Z'],
+            ],
+        ],
+        [
+            'id' => 2,
+            'title' => 'Mid-Year Savers Loyalty Draw',
+            'description' => 'Mid-year appreciation draw for active savers with zero late loan payments.',
+            'drawDate' => '2026-07-15',
+            'status' => 'completed',
+            'prizes' => [
+                ['tier' => '1st Prize', 'prizeName' => '₱10,000 Time Deposit Boost', 'winnerTicketNo' => 'MY26-0004', 'winnerMemberId' => 3, 'winnerName' => 'Carla Mendoza', 'drawnAt' => '2026-07-15T16:00:00.000Z'],
+                ['tier' => '2nd Prize', 'prizeName' => 'BreezeMax DC Inverter Stand Fan', 'winnerTicketNo' => 'MY26-0002', 'winnerMemberId' => 2, 'winnerName' => 'Marco Reyes', 'drawnAt' => '2026-07-15T16:05:00.000Z'],
+            ],
+            'tickets' => [
+                ['id' => 1, 'ticketNo' => 'MY26-0001', 'memberId' => 1, 'memberName' => 'Elena Santos', 'reason' => 'Mid-Year Saver', 'issuedAt' => '2026-07-01T09:00:00.000Z'],
+                ['id' => 2, 'ticketNo' => 'MY26-0002', 'memberId' => 2, 'memberName' => 'Marco Reyes', 'reason' => 'Mid-Year Saver', 'issuedAt' => '2026-07-01T09:00:00.000Z'],
+                ['id' => 3, 'ticketNo' => 'MY26-0003', 'memberId' => 6, 'memberName' => 'Ramon Torres', 'reason' => 'Mid-Year Saver', 'issuedAt' => '2026-07-01T09:00:00.000Z'],
+                ['id' => 4, 'ticketNo' => 'MY26-0004', 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'reason' => 'Mid-Year Saver', 'issuedAt' => '2026-07-01T09:00:00.000Z'],
+            ],
+        ],
+    ];
+
+    $savingsTxns = [
+        ['id' => 1, 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'accountType' => 'share_capital', 'txnType' => 'deposit', 'amount' => 32000, 'balanceAfter' => 32000, 'reference' => 'CBU-INIT', 'note' => 'Initial & monthly CBU buildup', 'createdAt' => '2026-08-01T09:00:00.000Z'],
+        ['id' => 2, 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'accountType' => 'regular_savings', 'txnType' => 'loan_disbursement', 'amount' => 29400, 'balanceAfter' => 29400, 'reference' => 'LN-2026-0001', 'note' => 'Net proceeds credited (fee ₱600)', 'createdAt' => '2026-09-01T09:00:00.000Z'],
+        ['id' => 3, 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'accountType' => 'regular_savings', 'txnType' => 'loan_repayment', 'amount' => -5176.45, 'balanceAfter' => 24223.55, 'reference' => 'LN-2026-0001', 'note' => 'Installment #1 payment from savings', 'createdAt' => '2026-10-01T10:15:00.000Z'],
+        ['id' => 4, 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'accountType' => 'regular_savings', 'txnType' => 'loan_repayment', 'amount' => -5176.45, 'balanceAfter' => 19047.10, 'reference' => 'LN-2026-0001', 'note' => 'Installment #2 payment from savings', 'createdAt' => '2026-11-01T10:15:00.000Z'],
+        ['id' => 5, 'memberId' => 3, 'memberName' => 'Carla Mendoza', 'accountType' => 'regular_savings', 'txnType' => 'store_purchase', 'amount' => -3445, 'balanceAfter' => 19800, 'reference' => 'ORD-2026-001', 'note' => 'Coop Mart rice & cooking oil', 'createdAt' => '2026-11-15T10:30:00.000Z'],
+        ['id' => 6, 'memberId' => 1, 'memberName' => 'Elena Santos', 'accountType' => 'share_capital', 'txnType' => 'deposit', 'amount' => 85000, 'balanceAfter' => 85000, 'reference' => 'CBU-2026', 'note' => 'Share capital contributions', 'createdAt' => '2026-10-10T09:00:00.000Z'],
+        ['id' => 7, 'memberId' => 2, 'memberName' => 'Marco Reyes', 'accountType' => 'regular_savings', 'txnType' => 'deposit', 'amount' => 26500, 'balanceAfter' => 26500, 'reference' => 'SAV-2026', 'note' => 'Payroll savings allocation', 'createdAt' => '2026-11-05T09:00:00.000Z'],
+    ];
+
+    $auditLogs = [
+        ['id' => 1, 'actorName' => 'Elena Santos', 'action' => 'BOARD_RESOLUTION', 'target' => 'RES-2026-01', 'detail' => 'Passed 4.5% dividend target resolution', 'createdAt' => '2026-11-12T10:20:00.000Z'],
+        ['id' => 2, 'actorName' => 'Marco Reyes', 'action' => 'LOAN_REVIEW', 'target' => 'LN-2026-0003', 'detail' => 'Endorsed ₱65,000 loan to Board for approval', 'createdAt' => '2026-11-29T16:10:00.000Z'],
+        ['id' => 3, 'actorName' => 'Lia Navarro', 'action' => 'MEMBER_SIGNUP', 'target' => 'COOP-2026-007', 'detail' => 'New membership application submitted', 'createdAt' => '2026-11-29T14:20:00.000Z'],
+    ];
+
+    $seed = [
+        'nextIds' => [
+            'member' => 8,
+            'loanConfig' => 5,
+            'loan' => 4,
+            'coMaker' => 6,
+            'product' => 9,
+            'order' => 3,
+            'voucher' => 4,
+            'replenishment' => 2,
+            'resolution' => 4,
+            'raffle' => 3,
+            'ticket' => 15,
+            'txn' => 8,
+            'audit' => 4,
+        ],
+        'treasury' => [
+            'cashOnHand' => 420000,
+            'interestEarned' => 18450,
+            'feesEarned' => 3250,
+            'storeRevenue' => 48920,
+            'dividendsPaid' => 12400,
+        ],
+        'sessions' => new \stdClass(),
+        'members' => $members,
+        'loanConfigs' => $loanConfigs,
+        'loans' => $loans,
+        'coMakerRequests' => $coMakerRequests,
+        'storeProducts' => $storeProducts,
+        'storeOrders' => $storeOrders,
+        'pettyCash' => $pettyCash,
+        'boardResolutions' => $boardResolutions,
+        'raffles' => $raffles,
+        'savingsTxns' => $savingsTxns,
+        'auditLogs' => $auditLogs,
+    ];
+    // Records become objects, exactly as loadDb() decodes the saved file
+    return json_decode(encodeDb($seed), false, 512, JSON_THROW_ON_ERROR);
+}
+
+function computeQuoteInternal(object $config, mixed $principal, mixed $termMonths, mixed $downPayment = 0): object
+{
+    $financed = jsMax(0, round2(jsNum($principal)));
+    $months = jsMax(1, jsRound(jsNum($termMonths)));
+    $annualRate = jsNum($config->interestRateAnnual) / 100;
+    $processingFee = round2($financed * (jsNum($config->processingFeePct) / 100));
+    $netProceeds = round2($financed - $processingFee);
+
+    $monthlyPayment = 0;
+    $totalInterest = 0;
+
+    if ($config->interestMethod === 'flat') {
+        $totalInterest = round2($financed * $annualRate * ($months / 12));
+        $monthlyPayment = round2(($financed + $totalInterest) / $months);
+    } else {
+        $r = $annualRate / 12;
+        if ($r == 0) {
+            $monthlyPayment = round2($financed / $months);
+            $totalInterest = 0;
+        } else {
+            $factor = (1 + $r) ** $months;
+            $monthlyPayment = round2(($financed * $r * $factor) / ($factor - 1));
+            $totalInterest = round2($monthlyPayment * $months - $financed);
+        }
+    }
+
+    $totalPayable = round2($financed + $totalInterest);
+    return (object) [
+        'principal' => $financed,
+        'downPayment' => round2(jsOr(jsNum($downPayment), 0)),
+        'termMonths' => $months,
+        'interestRateAnnual' => jsNum($config->interestRateAnnual),
+        'interestMethod' => $config->interestMethod,
+        'processingFee' => $processingFee,
+        'netProceeds' => $netProceeds,
+        'monthlyPayment' => $monthlyPayment,
+        'totalInterest' => $totalInterest,
+        'totalPayable' => $totalPayable,
+    ];
+}
+
+/**
+ * `new Date(str)` then `due.setMonth(due.getMonth() + i)` and `toISOString().slice(0, 10)`: the month is added in
+ * the local time zone (PHP's default time zone stands in for the Node process's), overflowing like JavaScript
+ * (Jan 31 + 1 month is Mar 3), and the date is read back in UTC.
+ */
+function addMonthsJs(string $startDateStr, int $months): ?string
+{
+    $utc = new \DateTimeZone('UTC');
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $startDateStr)) {
+        $start = new \DateTimeImmutable($startDateStr . 'T00:00:00', $utc);
+    } else {
+        try {
+            $start = new \DateTimeImmutable($startDateStr, $utc);
+        } catch (\Exception) {
+            return null;
+        }
+    }
+    $local = $start->setTimezone(new \DateTimeZone(date_default_timezone_get()));
+    $y = (int) $local->format('Y');
+    $m = (int) $local->format('n') - 1 + $months;
+    $d = (int) $local->format('j');
+    $due = $local->setDate($y + intdiv($m - ($m % 12 + 12) % 12, 12), ($m % 12 + 12) % 12 + 1, 1)
+        ->modify('+' . ($d - 1) . ' days');
+    return $due->setTimezone($utc)->format('Y-m-d');
+}
+
+function buildScheduleInternal(object $quote, mixed $startDateStr): array
+{
+    $rows = [];
+    $start = jsStr(jsOr($startDateStr, todayStr()));
+    $remaining = $quote->principal;
+    $r = ($quote->interestRateAnnual / 100) / 12;
+
+    for ($i = 1; $i <= $quote->termMonths; $i++) {
+        $dueDate = addMonthsJs($start, $i);
+        if ($dueDate === null) {
+            throw new \RangeException('Invalid time value');
+        }
+
+        $interestPortion = 0;
+        $principalPortion = 0;
+
+        if ($quote->interestMethod === 'flat') {
+            $interestPortion = round2($quote->totalInterest / $quote->termMonths);
+            $principalPortion = $i === $quote->termMonths
+                ? round2($remaining)
+                : round2($quote->principal / $quote->termMonths);
+        } else {
+            $interestPortion = round2($remaining * $r);
+            $principalPortion = $i === $quote->termMonths
+                ? round2($remaining)
+                : round2($quote->monthlyPayment - $interestPortion);
+        }
+        $remaining = jsMax(0, round2($remaining - $principalPortion));
+        $rows[] = (object) [
+            'installment' => $i,
+            'dueDate' => $dueDate,
+            'principal' => $principalPortion,
+            'interest' => $interestPortion,
+            'total' => round2($principalPortion + $interestPortion),
+            'balanceAfter' => $remaining,
+            'paid' => false,
+            'paidAt' => null,
+        ];
+    }
+    return $rows;
+}
+
+/** Non-finite numbers are written as null, like JSON.stringify. */
+function jsonSafe(mixed $v): mixed
+{
+    if (is_float($v) && !is_finite($v)) {
+        return null;
+    }
+    if ($v instanceof \stdClass) {
+        $out = new \stdClass();
+        foreach (get_object_vars($v) as $k => $x) {
+            $out->{$k} = jsonSafe($x);
+        }
+        return $out;
+    }
+    if (is_array($v)) {
+        return array_map(jsonSafe(...), $v);
+    }
+    return $v;
+}
+
+function encodeDb(mixed $db): string
+{
+    $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
+    $json = json_encode($db, $flags);
+    if ($json === false) {
+        $json = json_encode(jsonSafe($db), $flags | JSON_THROW_ON_ERROR);
+    }
+    return $json;
+}
+
+function loadDb(): object
+{
+    if (DbState::$db !== null) {
+        return DbState::$db;
+    }
+    $path = dbPath();
+    clearstatcache(true, $path);
+    if (!is_file($path)) {
+        $lock = DbLock::acquire();
+        clearstatcache(true, $path);
+        if (!is_file($path)) {
+            $db = createSeedData();
+            saveDb($db);
+            return $db;
+        }
+    }
+    $raw = file_get_contents($path);
+    if ($raw === false) {
+        throw new \RuntimeException("Cannot read {$path}");
+    }
+    DbState::$db = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+    return DbState::$db;
+}
+
+function saveDb(object $db): void
+{
+    DbState::$db = $db;
+    ensureDataDir();
+    $path = dbPath();
+    $tmpPath = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
+    if (file_put_contents($tmpPath, encodeDb($db)) === false || !rename($tmpPath, $path)) {
+        @unlink($tmpPath);
+        throw new \RuntimeException("Cannot write {$path}");
+    }
+}
+
+function sanitizeMember(?object $m): ?object
+{
+    if (!$m) {
+        return null;
+    }
+    $rest = clone $m;
+    unset($rest->passwordHash);
+    return $rest;
+}
+
+function addAudit(object $db, mixed $actorName, mixed $action, mixed $target, mixed $detail): void
+{
+    $entry = (object) [
+        'id' => $db->nextIds->audit++,
+        'actorName' => $actorName,
+        'action' => $action,
+        'target' => $target,
+        'detail' => $detail,
+        'createdAt' => nowIso(),
+    ];
+    array_unshift($db->auditLogs, $entry);
+    if (count($db->auditLogs) > 200) {
+        $db->auditLogs = array_slice($db->auditLogs, 0, 200);
+    }
+}
+
+function addSavingsTxn(object $db, object $member, mixed $accountType, mixed $txnType, mixed $amount, mixed $balanceAfter, mixed $reference, mixed $note): void
+{
+    array_unshift($db->savingsTxns, (object) [
+        'id' => $db->nextIds->txn++,
+        'memberId' => $member->id,
+        'memberName' => $member->name,
+        'accountType' => $accountType,
+        'txnType' => $txnType,
+        'amount' => round2($amount),
+        'balanceAfter' => round2($balanceAfter),
+        'reference' => $reference,
+        'note' => $note,
+        'createdAt' => nowIso(),
+    ]);
+}
+
+/** A fresh session id for $member, stored in the database (the caller saves). */
+function newSession(object $db, object $member): string
+{
+    $sid = bin2hex(random_bytes(24));
+    $db->sessions->{$sid} = (object) ['memberId' => $member->id, 'createdAt' => nowIso()];
+    return $sid;
+}
+
+// --- Public API ---
+
+function authenticateUser(mixed $email, mixed $password): array
+{
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $normalized = mb_strtolower(jsTrim(jsStr(jsOr($email, ''))));
+    $member = findFirst($db->members, static fn (object $m): bool => mb_strtolower($m->email) === $normalized);
+    if (!$member) {
+        return ['ok' => false, 'error' => 'Invalid email or password.'];
+    }
+    if (!verifyPassword($password, $member->passwordHash)) {
+        return ['ok' => false, 'error' => 'Invalid email or password.'];
+    }
+    if ($member->status === 'rejected' || $member->status === 'suspended') {
+        return ['ok' => false, 'error' => "Account is {$member->status}. Contact the cooperative office."];
+    }
+    $sid = newSession($db, $member);
+    saveDb($db);
+    return toPlain(['ok' => true, 'sid' => $sid, 'member' => sanitizeMember($member)]);
+}
+
+function quickDemoLogin(mixed $email): array
+{
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $wanted = mb_strtolower(jsStr($email));
+    $member = findFirst($db->members, static fn (object $m): bool => mb_strtolower($m->email) === $wanted);
+    if (!$member) {
+        return ['ok' => false, 'error' => 'Demo user not found.'];
+    }
+    $sid = newSession($db, $member);
+    saveDb($db);
+    return toPlain(['ok' => true, 'sid' => $sid, 'member' => sanitizeMember($member)]);
+}
+
+function getMemberBySession(mixed $sid): ?array
+{
+    if (!jsTruthy($sid)) {
+        return null;
+    }
+    $db = loadDb();
+    $sess = $db->sessions->{jsStr($sid)} ?? null;
+    if (!$sess) {
+        return null;
+    }
+    $member = memberById($db, $sess->memberId);
+    return toPlain(sanitizeMember($member));
+}
+
+function logoutSession(mixed $sid): void
+{
+    if (!jsTruthy($sid)) {
+        return;
+    }
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $key = jsStr($sid);
+    if (isset($db->sessions->{$key})) {
+        unset($db->sessions->{$key});
+        saveDb($db);
+    }
+}
+
+function signupMember(array $input): array
+{
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $email = mb_strtolower(jsTrim(jsStr(jsOr($input['email'] ?? null, ''))));
+    $name = jsTrim(jsStr(jsOr($input['name'] ?? null, '')));
+    $password = jsStr(jsOr($input['password'] ?? null, ''));
+    if ($name === '' || $email === '' || mb_strlen($password) < 4) {
+        return ['ok' => false, 'error' => 'Name, valid email, and password (min 4 chars) are required.'];
+    }
+    foreach ($db->members as $m) {
+        if (mb_strtolower($m->email) === $email) {
+            return ['ok' => false, 'error' => 'An account with this email already exists.'];
+        }
+    }
+    $id = $db->nextIds->member++;
+    $memberCode = 'COOP-2026-' . jsPad($id, 3);
+    $pledge = jsMax(500, round2(jsOr(jsNumKey($input, 'pledgedShareCapital'), 2000)));
+    $member = (object) [
+        'id' => $id,
+        'memberCode' => $memberCode,
+        'name' => $name,
+        'email' => $email,
+        'passwordHash' => hashPassword($password),
+        'phone' => jsOr(jsTrim(jsStr(jsOr($input['phone'] ?? null, ''))), '0917-000-0000'),
+        'department' => jsOr(jsTrim(jsStr(jsOr($input['department'] ?? null, ''))), 'General Member'),
+        'address' => jsOr(jsTrim(jsStr(jsOr($input['address'] ?? null, ''))), 'Metro Manila'),
+        'status' => 'pending',
+        'isEmployee' => false,
+        'staffRole' => 'none',
+        'monthlySalary' => 0,
+        'isDirector' => false,
+        'boardRole' => 'none',
+        'shareCapital' => 0,
+        'regularSavings' => 0,
+        'timeDeposit' => 0,
+        'rewardPoints' => 0,
+        'pledgedShareCapital' => $pledge,
+        'createdAt' => nowIso(),
+        'approvedBy' => null,
+        'approvedAt' => null,
+    ];
+    $db->members[] = $member;
+    addAudit($db, $name, 'MEMBER_SIGNUP', $memberCode, 'Submitted signup with ₱' . jsLocale($pledge) . ' CBU pledge');
+    $sid = newSession($db, $member);
+    saveDb($db);
+    return toPlain(['ok' => true, 'sid' => $sid, 'member' => sanitizeMember($member)]);
+}
+
+function getNavBadges(mixed $memberId): array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $pendingCoMaker = countWhere($db->coMakerRequests, static fn (object $r): bool => $r->coMakerId === $memberId && $r->status === 'pending');
+    $pendingSignups = countWhere($db->members, static fn (object $m): bool => $m->status === 'pending');
+    $pendingStaffLoans = countWhere($db->loans, static fn (object $l): bool => $l->status === 'pending_staff' || $l->status === 'approved');
+    $pendingBoardLoans = countWhere($db->loans, static fn (object $l): bool => $l->status === 'pending_board');
+    $openResolutions = countWhere($db->boardResolutions, static fn (object $r): bool => $r->status === 'open');
+    $pendingPettyCash = countWhere($db->pettyCash->vouchers, static fn (object $v): bool => $v->status === 'requested' || $v->status === 'approved');
+    $pendingOrders = countWhere($db->storeOrders, static fn (object $o): bool => $o->status === 'pending_fulfillment' || $o->status === 'ready_for_release');
+    return [
+        'pendingCoMaker' => $pendingCoMaker,
+        'pendingApprovals' => $pendingSignups + $pendingStaffLoans + $pendingPettyCash,
+        'pendingBoard' => $pendingBoardLoans + $openResolutions,
+        'pendingOrders' => $pendingOrders,
+    ];
+}
+
+function getDashboardData(mixed $memberId): ?array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    if (!$member) {
+        return null;
+    }
+    $myLoans = filterList($db->loans, static fn (object $l): bool => $l->memberId === $memberId);
+    $myCoMakerRequests = filterList($db->coMakerRequests, static fn (object $r): bool => $r->coMakerId === $memberId);
+    $myTxns = array_slice(filterList($db->savingsTxns, static fn (object $t): bool => $t->memberId === $memberId), 0, 8);
+    $myOrders = filterList($db->storeOrders, static fn (object $o): bool => $o->memberId === $memberId);
+    $openRaffles = filterList($db->raffles, static fn (object $r): bool => $r->status === 'open');
+    $myTicketCount = 0;
+    foreach ($openRaffles as $r) {
+        $myTicketCount += countWhere($r->tickets, static fn (object $t): bool => $t->memberId === $memberId);
+    }
+    $sum = 0;
+    foreach ($myLoans as $l) {
+        if ($l->status === 'active') {
+            $sum = $sum + $l->remainingBalance;
+        }
+    }
+    $loanBalance = round2($sum);
+    $sum = 0;
+    foreach ($myCoMakerRequests as $r) {
+        if ($r->status !== 'accepted') {
+            continue;
+        }
+        $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $r->loanId);
+        if ($loan && $loan->status !== 'paid' && $loan->status !== 'rejected') {
+            $sum = $sum + $r->guaranteedAmount;
+        }
+    }
+    $coMakerExposure = round2($sum);
+    $pendingList = filterList($myCoMakerRequests, static fn (object $r): bool => $r->status === 'pending');
+    return toPlain([
+        'member' => sanitizeMember($member),
+        'loanBalance' => $loanBalance,
+        'coMakerExposure' => $coMakerExposure,
+        'pendingCoMakerCount' => count($pendingList),
+        'myLoansCount' => count($myLoans),
+        'myOrdersCount' => count($myOrders),
+        'myTicketCount' => $myTicketCount,
+        'recentTxns' => $myTxns,
+        'pendingCoMakerList' => $pendingList,
+        'openResolutions' => array_slice(filterList($db->boardResolutions, static fn (object $r): bool => $r->status === 'open'), 0, 4),
+        'recentAudit' => array_slice($db->auditLogs, 0, 6),
+        'badges' => getNavBadges($memberId),
+    ]);
+}
+
+function getMemberBalanceView(mixed $memberId): ?array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    if (!$member) {
+        return null;
+    }
+    $totalSavings = round2($member->shareCapital + $member->regularSavings + $member->timeDeposit);
+    $activeLoans = filterList($db->loans, static fn (object $l): bool => $l->memberId === $memberId && ($l->status === 'active' || $l->status === 'approved'));
+    $sum = 0;
+    foreach ($activeLoans as $l) {
+        $sum = $sum + $l->remainingBalance;
+    }
+    $totalLoanBalance = round2($sum);
+    $sum = 0;
+    foreach ($db->coMakerRequests as $r) {
+        if ($r->coMakerId !== $memberId || $r->status !== 'accepted') {
+            continue;
+        }
+        $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $r->loanId);
+        if ($loan && $loan->status === 'active') {
+            $sum = $sum + $r->guaranteedAmount;
+        }
+    }
+    $coMakerLiability = round2($sum);
+    $netEquity = round2($totalSavings - $totalLoanBalance);
+    $transactions = filterList($db->savingsTxns, static fn (object $t): bool => $t->memberId === $memberId);
+    return toPlain([
+        'member' => sanitizeMember($member),
+        'totalSavings' => $totalSavings,
+        'totalLoanBalance' => $totalLoanBalance,
+        'coMakerLiability' => $coMakerLiability,
+        'netEquity' => $netEquity,
+        'activeLoans' => $activeLoans,
+        'transactions' => $transactions,
+    ]);
+}
+
+function getCoopBalanceSheet(): array
+{
+    $db = loadDb();
+    $activeMembers = filterList($db->members, static fn (object $m): bool => $m->status === 'active');
+    $share = 0;
+    $regular = 0;
+    $time = 0;
+    foreach ($activeMembers as $m) {
+        $share = $share + $m->shareCapital;
+    }
+    foreach ($activeMembers as $m) {
+        $regular = $regular + $m->regularSavings;
+    }
+    foreach ($activeMembers as $m) {
+        $time = $time + $m->timeDeposit;
+    }
+    $memberShareCapital = round2($share);
+    $memberRegularSavings = round2($regular);
+    $memberTimeDeposits = round2($time);
+    $sum = 0;
+    foreach ($db->loans as $l) {
+        if ($l->status === 'active') {
+            $sum = $sum + $l->remainingBalance;
+        }
+    }
+    $loansReceivable = round2($sum);
+    $sum = 0;
+    foreach ($db->storeProducts as $p) {
+        $sum = $sum + $p->memberPrice * $p->stock;
+    }
+    $storeInventoryValue = round2($sum);
+    $pettyCashBalance = round2($db->pettyCash->balance);
+    $sum = 0;
+    foreach ($db->pettyCash->vouchers as $v) {
+        if ($v->status === 'disbursed' || $v->status === 'liquidated') {
+            $sum = $sum + ($v->actualSpent ?? $v->amount);
+        }
+    }
+    $pettyCashSpent = round2($sum);
+    $t = $db->treasury;
+    $totalAssets = round2($t->cashOnHand + $pettyCashBalance + $loansReceivable + $storeInventoryValue);
+    $totalLiabilities = round2($memberShareCapital + $memberRegularSavings + $memberTimeDeposits);
+    $netSurplus = round2($t->interestEarned + $t->feesEarned + $t->storeRevenue - $pettyCashSpent - $t->dividendsPaid);
+
+    return [
+        'cashOnHand' => $t->cashOnHand,
+        'pettyCashBalance' => $pettyCashBalance,
+        'loansReceivable' => $loansReceivable,
+        'storeInventoryValue' => $storeInventoryValue,
+        'totalAssets' => $totalAssets,
+        'memberShareCapital' => $memberShareCapital,
+        'memberRegularSavings' => $memberRegularSavings,
+        'memberTimeDeposits' => $memberTimeDeposits,
+        'totalLiabilities' => $totalLiabilities,
+        'interestEarned' => $t->interestEarned,
+        'feesEarned' => $t->feesEarned,
+        'storeRevenue' => $t->storeRevenue,
+        'pettyCashSpent' => $pettyCashSpent,
+        'dividendsPaid' => $t->dividendsPaid,
+        'netSurplus' => $netSurplus,
+        'activeMemberCount' => count($activeMembers),
+        'pendingMemberCount' => countWhere($db->members, static fn (object $m): bool => $m->status === 'pending'),
+        'activeLoanCount' => countWhere($db->loans, static fn (object $l): bool => $l->status === 'active'),
+    ];
+}
+
+function getMemberLedgerRows(mixed $memberId): array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    return toPlain(filterList($db->savingsTxns, static fn (object $t): bool => $t->memberId === $memberId));
+}
+
+// --- Savings ---
+
+function getSavingsPageData(mixed $memberId): ?array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    if (!$member) {
+        return null;
+    }
+    return toPlain([
+        'member' => sanitizeMember($member),
+        'transactions' => array_slice(filterList($db->savingsTxns, static fn (object $t): bool => $t->memberId === $memberId), 0, 30),
+        'allMembers' => array_map(sanitizeMember(...), filterList($db->members, static fn (object $m): bool => $m->status === 'active')),
+    ]);
+}
+
+function depositSavings(mixed $actorId, mixed $targetMemberId, mixed $accountType, mixed $amount, mixed $note = null): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    $target = memberById($db, jsNum($targetMemberId));
+    $amt = round2(jsNum($amount));
+    if (!$actor || $actor->status !== 'active') {
+        return ['ok' => false, 'error' => 'Active account required.'];
+    }
+    if (!$target || $target->status !== 'active') {
+        return ['ok' => false, 'error' => 'Target active member not found.'];
+    }
+    if ($actor->id !== $target->id && !$actor->isEmployee && !$actor->isDirector) {
+        return ['ok' => false, 'error' => 'Only staff or directors can deposit to another member.'];
+    }
+    if (!is_finite($amt) || $amt <= 0) {
+        return ['ok' => false, 'error' => 'Amount must be greater than zero.'];
+    }
+
+    if ($accountType === 'share_capital') {
+        $target->shareCapital = round2($target->shareCapital + $amt);
+        addSavingsTxn($db, $target, 'share_capital', 'deposit', $amt, $target->shareCapital, 'DEP-' . substr((string) nowMillis(), -5), jsOr($note, 'Share Capital (CBU) deposit'));
+    } elseif ($accountType === 'time_deposit') {
+        $target->timeDeposit = round2($target->timeDeposit + $amt);
+        addSavingsTxn($db, $target, 'time_deposit', 'deposit', $amt, $target->timeDeposit, 'TD-' . substr((string) nowMillis(), -5), jsOr($note, 'Time Deposit placement'));
+    } else {
+        $target->regularSavings = round2($target->regularSavings + $amt);
+        addSavingsTxn($db, $target, 'regular_savings', 'deposit', $amt, $target->regularSavings, 'SAV-' . substr((string) nowMillis(), -5), jsOr($note, 'Regular savings deposit'));
+    }
+    $db->treasury->cashOnHand = round2($db->treasury->cashOnHand + $amt);
+    addAudit($db, $actor->name, 'SAVINGS_DEPOSIT', $target->memberCode, 'Deposited ₱' . jsLocale($amt) . ' to ' . jsStr($accountType));
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function withdrawSavings(mixed $memberId, mixed $accountType, mixed $amount, mixed $note = null): array
+{
+    $memberId = idArg($memberId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    $amt = round2(jsNum($amount));
+    if (!$member || $member->status !== 'active') {
+        return ['ok' => false, 'error' => 'Active member required.'];
+    }
+    if (!is_finite($amt) || $amt <= 0) {
+        return ['ok' => false, 'error' => 'Amount must be positive.'];
+    }
+
+    if ($accountType === 'share_capital') {
+        if ($member->shareCapital - $amt < 1000) {
+            return ['ok' => false, 'error' => 'Minimum ₱1,000 Share Capital (CBU) must remain locked.'];
+        }
+        $member->shareCapital = round2($member->shareCapital - $amt);
+        addSavingsTxn($db, $member, 'share_capital', 'withdrawal', -$amt, $member->shareCapital, 'WDR-' . substr((string) nowMillis(), -5), jsOr($note, 'Share Capital withdrawal'));
+    } elseif ($accountType === 'time_deposit') {
+        if ($amt > $member->timeDeposit) {
+            return ['ok' => false, 'error' => 'Insufficient Time Deposit balance.'];
+        }
+        $member->timeDeposit = round2($member->timeDeposit - $amt);
+        addSavingsTxn($db, $member, 'time_deposit', 'withdrawal', -$amt, $member->timeDeposit, 'WDR-' . substr((string) nowMillis(), -5), jsOr($note, 'Time Deposit redemption'));
+    } else {
+        if ($amt > $member->regularSavings) {
+            return ['ok' => false, 'error' => 'Insufficient Regular Savings balance.'];
+        }
+        $member->regularSavings = round2($member->regularSavings - $amt);
+        addSavingsTxn($db, $member, 'regular_savings', 'withdrawal', -$amt, $member->regularSavings, 'WDR-' . substr((string) nowMillis(), -5), jsOr($note, 'Savings withdrawal'));
+    }
+    $db->treasury->cashOnHand = round2($db->treasury->cashOnHand - $amt);
+    addAudit($db, $member->name, 'SAVINGS_WITHDRAWAL', $member->memberCode, 'Withdrew ₱' . jsLocale($amt) . ' from ' . jsStr($accountType));
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function transferSavings(mixed $memberId, mixed $fromAccount, mixed $toAccount, mixed $amount): array
+{
+    $memberId = idArg($memberId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    $amt = round2(jsNum($amount));
+    if (!$member || $member->status !== 'active') {
+        return ['ok' => false, 'error' => 'Active member required.'];
+    }
+    if ($fromAccount === $toAccount) {
+        return ['ok' => false, 'error' => 'Choose two different accounts.'];
+    }
+    if (!is_finite($amt) || $amt <= 0) {
+        return ['ok' => false, 'error' => 'Invalid transfer amount.'];
+    }
+
+    $fieldMap = ['share_capital' => 'shareCapital', 'regular_savings' => 'regularSavings', 'time_deposit' => 'timeDeposit'];
+    $fromField = is_string($fromAccount) ? ($fieldMap[$fromAccount] ?? null) : null;
+    $toField = is_string($toAccount) ? ($fieldMap[$toAccount] ?? null) : null;
+    if (!$fromField || !$toField) {
+        return ['ok' => false, 'error' => 'Invalid account type.'];
+    }
+    if ($fromAccount === 'share_capital' && $member->shareCapital - $amt < 1000) {
+        return ['ok' => false, 'error' => 'Minimum ₱1,000 Share Capital must be retained.'];
+    }
+    if ($member->{$fromField} < $amt) {
+        return ['ok' => false, 'error' => 'Insufficient source balance.'];
+    }
+
+    $member->{$fromField} = round2($member->{$fromField} - $amt);
+    $member->{$toField} = round2($member->{$toField} + $amt);
+    $ref = 'TRF-' . substr((string) nowMillis(), -5);
+    addSavingsTxn($db, $member, $fromAccount, 'transfer_out', -$amt, $member->{$fromField}, $ref, "Transfer to {$toAccount}");
+    addSavingsTxn($db, $member, $toAccount, 'transfer_in', $amt, $member->{$toField}, $ref, "Transfer from {$fromAccount}");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function distributeDividends(mixed $actorId, mixed $savingsInterestPct, mixed $cbuDividendPct): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Only Staff or Board Directors can post dividends.'];
+    }
+    $sRate = jsMax(0, jsNum($savingsInterestPct)) / 100;
+    $cRate = jsMax(0, jsNum($cbuDividendPct)) / 100;
+    $totalPosted = 0;
+
+    foreach ($db->members as $m) {
+        if ($m->status !== 'active') {
+            continue;
+        }
+        $savInt = round2($m->regularSavings * $sRate);
+        $cbuDiv = round2($m->shareCapital * $cRate);
+        if ($savInt > 0) {
+            $m->regularSavings = round2($m->regularSavings + $savInt);
+            addSavingsTxn($db, $m, 'regular_savings', 'interest', $savInt, $m->regularSavings, 'INT-POST', 'Savings interest (' . jsStr($savingsInterestPct) . '%)');
+            $totalPosted += $savInt;
+        }
+        if ($cbuDiv > 0) {
+            $m->shareCapital = round2($m->shareCapital + $cbuDiv);
+            addSavingsTxn($db, $m, 'share_capital', 'dividend', $cbuDiv, $m->shareCapital, 'DIV-POST', 'CBU dividend (' . jsStr($cbuDividendPct) . '%)');
+            $totalPosted += $cbuDiv;
+        }
+    }
+    $db->treasury->dividendsPaid = round2($db->treasury->dividendsPaid + $totalPosted);
+    addAudit($db, $actor->name, 'DIVIDEND_POST', 'ALL_MEMBERS', 'Posted ₱' . jsLocale(round2($totalPosted)) . ' in interest & dividends');
+    saveDb($db);
+    return ['ok' => true, 'totalPosted' => round2($totalPosted)];
+}
+
+// --- Loans & Co-Makers & Configurable Loan Products ---
+
+function getLoanPageData(mixed $memberId): ?array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    if (!$member) {
+        return null;
+    }
+    $activePeers = array_map(
+        static fn (object $m): array => ['id' => $m->id, 'name' => $m->name, 'memberCode' => $m->memberCode, 'shareCapital' => $m->shareCapital],
+        filterList($db->members, static fn (object $m): bool => $m->status === 'active' && $m->id !== $memberId),
+    );
+    return toPlain([
+        'member' => sanitizeMember($member),
+        'configs' => $db->loanConfigs,
+        'myLoans' => filterList($db->loans, static fn (object $l): bool => $l->memberId === $memberId),
+        'incomingCoMaker' => filterList($db->coMakerRequests, static fn (object $r): bool => $r->coMakerId === $memberId),
+        'coMakerDetails' => filterList($db->coMakerRequests, static fn (object $r): bool => $r->borrowerId === $memberId),
+        'peers' => $activePeers,
+        'appliances' => filterList($db->storeProducts, static fn (object $p): bool => $p->applianceEligible && $p->stock > 0),
+    ]);
+}
+
+function previewLoanQuote(mixed $configId, mixed $principal, mixed $termMonths, mixed $downPayment = 0): ?array
+{
+    $db = loadDb();
+    $id = jsNum($configId);
+    $cfg = findFirst($db->loanConfigs, static fn (object $c): bool => $c->id === $id);
+    if (!$cfg) {
+        return null;
+    }
+    $quote = computeQuoteInternal($cfg, $principal, $termMonths, $downPayment);
+    $schedule = buildScheduleInternal($quote, todayStr());
+    return toPlain(['quote' => $quote, 'schedule' => $schedule]);
+}
+
+function saveLoanConfig(mixed $actorId, array $input): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Only Staff or Board Directors can configure loan products.'];
+    }
+    $id = jsNumKey($input, 'id');
+    $clean = [
+        'code' => mb_substr(mb_strtoupper(jsTrim(jsStr(jsOr($input['code'] ?? null, 'CUSTOM')))), 0, 8),
+        'name' => jsTrim(jsStr(jsOr($input['name'] ?? null, ''))),
+        'description' => jsTrim(jsStr(jsOr($input['description'] ?? null, ''))),
+        'interestRateAnnual' => jsMax(0, jsNumKey($input, 'interestRateAnnual')),
+        'interestMethod' => ($input['interestMethod'] ?? null) === 'flat' ? 'flat' : 'diminishing',
+        'minAmount' => jsMax(500, jsNumKey($input, 'minAmount')),
+        'maxAmount' => jsMax(1000, jsNumKey($input, 'maxAmount')),
+        'minTermMonths' => jsMax(1, jsRound(jsNumKey($input, 'minTermMonths'))),
+        'maxTermMonths' => jsMax(1, jsRound(jsNumKey($input, 'maxTermMonths'))),
+        'processingFeePct' => jsMax(0, jsNumKey($input, 'processingFeePct')),
+        'requiredCoMakers' => jsMax(0, jsMin(4, jsRound(jsNumKey($input, 'requiredCoMakers')))),
+        'minShareCapitalRatio' => jsMax(0, jsMin(1, jsNumKey($input, 'minShareCapitalRatio'))),
+        'boardApprovalAbove' => jsMax(0, jsNumKey($input, 'boardApprovalAbove')),
+        'isAppliance' => jsTruthy($input['isAppliance'] ?? null),
+        'active' => !array_key_exists('active', $input) || $input['active'] !== false,
+    ];
+    if ($clean['name'] === '') {
+        return ['ok' => false, 'error' => 'Loan product name is required.'];
+    }
+    if ($clean['minAmount'] > $clean['maxAmount']) {
+        return ['ok' => false, 'error' => 'Min amount cannot exceed max amount.'];
+    }
+    if ($clean['minTermMonths'] > $clean['maxTermMonths']) {
+        return ['ok' => false, 'error' => 'Min term cannot exceed max term.'];
+    }
+
+    if ($id > 0) {
+        $idx = findIndexOf($db->loanConfigs, static fn (object $c): bool => $c->id === $id);
+        if ($idx === -1) {
+            return ['ok' => false, 'error' => 'Loan config not found.'];
+        }
+        $db->loanConfigs[$idx] = (object) (['id' => $id] + $clean);
+        addAudit($db, $actor->name, 'LOAN_CONFIG_UPDATE', $clean['code'], 'Updated ' . $clean['name'] . ' (' . jsStr($clean['interestRateAnnual']) . '% ' . $clean['interestMethod'] . ')');
+    } else {
+        $newId = $db->nextIds->loanConfig++;
+        $db->loanConfigs[] = (object) (['id' => $newId] + $clean);
+        addAudit($db, $actor->name, 'LOAN_CONFIG_CREATE', $clean['code'], 'Created loan product ' . $clean['name']);
+    }
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function applyForLoan(mixed $memberId, array $input): array
+{
+    $memberId = idArg($memberId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    if (!$member || $member->status !== 'active') {
+        return ['ok' => false, 'error' => 'Only approved active members can apply for a loan.'];
+    }
+    $configId = jsNumKey($input, 'configId');
+    $cfg = findFirst($db->loanConfigs, static fn (object $c): bool => $c->id === $configId);
+    if (!$cfg || !$cfg->active) {
+        return ['ok' => false, 'error' => 'Selected loan product is unavailable.'];
+    }
+
+    $principal = round2(jsNumKey($input, 'principal'));
+    $termMonths = jsRound(jsNumKey($input, 'termMonths'));
+    $downPayment = round2(jsOr(jsNumKey($input, 'downPayment'), 0));
+    $coMakerIds = [];
+    if (is_array($input['coMakerIds'] ?? null)) {
+        foreach ($input['coMakerIds'] as $raw) {
+            $cid = jsNum($raw);
+            if ($cid > 0 && $cid !== $memberId && !in_array($cid, $coMakerIds, true)) {
+                $coMakerIds[] = $cid;
+            }
+        }
+    }
+
+    if ($principal < $cfg->minAmount || $principal > $cfg->maxAmount) {
+        return ['ok' => false, 'error' => 'Amount must be between ₱' . jsLocale($cfg->minAmount) . ' and ₱' . jsLocale($cfg->maxAmount) . '.'];
+    }
+    if ($termMonths < $cfg->minTermMonths || $termMonths > $cfg->maxTermMonths) {
+        return ['ok' => false, 'error' => 'Term must be between ' . jsStr($cfg->minTermMonths) . ' and ' . jsStr($cfg->maxTermMonths) . ' months.'];
+    }
+    $requiredCbu = round2($principal * $cfg->minShareCapitalRatio);
+    if ($member->shareCapital < $requiredCbu) {
+        return ['ok' => false, 'error' => 'Minimum Share Capital required is ₱' . jsLocale($requiredCbu) . ' (' . jsStr(jsRound($cfg->minShareCapitalRatio * 100)) . '% of loan).'];
+    }
+    if (count($coMakerIds) < $cfg->requiredCoMakers) {
+        return ['ok' => false, 'error' => 'This loan requires at least ' . jsStr($cfg->requiredCoMakers) . ' co-maker(s).'];
+    }
+
+    $applianceProduct = null;
+    $cashPrice = 0;
+    if (jsTruthy($input['applianceProductId'] ?? null)) {
+        $productId = jsNum($input['applianceProductId']);
+        $applianceProduct = findFirst($db->storeProducts, static fn (object $p): bool => $p->id === $productId);
+        if (!$applianceProduct || !$applianceProduct->applianceEligible) {
+            return ['ok' => false, 'error' => 'Selected appliance is not eligible.'];
+        }
+        if ($applianceProduct->stock < 1) {
+            return ['ok' => false, 'error' => 'Selected appliance is currently out of stock.'];
+        }
+        $cashPrice = $applianceProduct->memberPrice;
+    }
+
+    $quote = computeQuoteInternal($cfg, $principal, $termMonths, $downPayment);
+    $loanId = $db->nextIds->loan++;
+    $loanNumber = 'LN-2026-' . jsPad($loanId, 4);
+    $initialStatus = $cfg->requiredCoMakers > 0 && count($coMakerIds) > 0 ? 'awaiting_comakers' : 'pending_staff';
+
+    $loan = (object) [
+        'id' => $loanId,
+        'loanNumber' => $loanNumber,
+        'memberId' => $member->id,
+        'memberName' => $member->name,
+        'configId' => $cfg->id,
+        'configCode' => $cfg->code,
+        'configName' => $cfg->name,
+        'isAppliance' => jsTruthy($cfg->isAppliance) || $applianceProduct !== null,
+        'applianceProductId' => $applianceProduct ? $applianceProduct->id : null,
+        'applianceName' => $applianceProduct ? $applianceProduct->name : null,
+        'orderId' => jsTruthy($input['orderId'] ?? null) ? jsNum($input['orderId']) : null,
+        'cashPrice' => $cashPrice,
+        'downPayment' => $downPayment,
+        'principal' => $quote->principal,
+        'termMonths' => $quote->termMonths,
+        'interestRateAnnual' => $quote->interestRateAnnual,
+        'interestMethod' => $quote->interestMethod,
+        'processingFee' => $quote->processingFee,
+        'netProceeds' => $quote->netProceeds,
+        'monthlyPayment' => $quote->monthlyPayment,
+        'totalInterest' => $quote->totalInterest,
+        'totalPayable' => $quote->totalPayable,
+        'remainingBalance' => $quote->totalPayable,
+        'purpose' => jsOr(jsTrim(jsStr(jsOr($input['purpose'] ?? null, ''))), $applianceProduct ? "Appliance Loan: {$applianceProduct->name}" : $cfg->name),
+        'status' => $initialStatus,
+        'deliveryStatus' => $applianceProduct ? 'pending_approval' : null,
+        'staffReviewedBy' => null,
+        'boardVotes' => [],
+        'rejectionReason' => null,
+        'schedule' => [],
+        'createdAt' => nowIso(),
+        'disbursedAt' => null,
+    ];
+    array_unshift($db->loans, $loan);
+
+    $sharePerCoMaker = count($coMakerIds) > 0 ? round2($quote->principal / count($coMakerIds)) : 0;
+    foreach ($coMakerIds as $cmId) {
+        $cm = findFirst($db->members, static fn (object $m): bool => $m->id === $cmId && $m->status === 'active');
+        if (!$cm) {
+            continue;
+        }
+        array_unshift($db->coMakerRequests, (object) [
+            'id' => $db->nextIds->coMaker++,
+            'loanId' => $loan->id,
+            'loanNumber' => $loanNumber,
+            'borrowerId' => $member->id,
+            'borrowerName' => $member->name,
+            'coMakerId' => $cm->id,
+            'coMakerName' => $cm->name,
+            'guaranteedAmount' => $sharePerCoMaker,
+            'status' => 'pending',
+            'note' => null,
+            'respondedAt' => null,
+        ]);
+    }
+
+    addAudit($db, $member->name, 'LOAN_APPLY', $loanNumber, 'Applied for ₱' . jsLocale($quote->principal) . " ({$cfg->name})");
+    saveDb($db);
+    return ['ok' => true, 'loanId' => $loan->id, 'loanNumber' => $loanNumber];
+}
+
+/** Cancels the store order tied to a loan that was turned down. */
+function cancelLoanOrder(object $db, object $loan): void
+{
+    if (jsTruthy($loan->orderId)) {
+        $ord = findFirst($db->storeOrders, static fn (object $o): bool => $o->id === $loan->orderId);
+        if ($ord) {
+            $ord->status = 'cancelled';
+        }
+    }
+}
+
+function respondCoMaker(mixed $memberId, mixed $requestId, mixed $decision, mixed $note = null): array
+{
+    $memberId = idArg($memberId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $rid = jsNum($requestId);
+    $req = findFirst($db->coMakerRequests, static fn (object $r): bool => $r->id === $rid && $r->coMakerId === $memberId);
+    if (!$req) {
+        return ['ok' => false, 'error' => 'Co-maker request not found.'];
+    }
+    if ($req->status !== 'pending') {
+        return ['ok' => false, 'error' => 'Already responded.'];
+    }
+
+    $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $req->loanId);
+    if (!$loan) {
+        return ['ok' => false, 'error' => 'Loan not found.'];
+    }
+
+    $req->status = $decision === 'accept' ? 'accepted' : 'declined';
+    $req->note = jsOr(jsTrim(jsStr(jsOr($note, ''))), null);
+    $req->respondedAt = nowIso();
+
+    if ($req->status === 'declined') {
+        $loan->status = 'rejected';
+        $loan->rejectionReason = "Co-maker {$req->coMakerName} declined.";
+        cancelLoanOrder($db, $loan);
+    } else {
+        $allForLoan = filterList($db->coMakerRequests, static fn (object $r): bool => $r->loanId === $loan->id);
+        if (allMatch($allForLoan, static fn (object $r): bool => $r->status === 'accepted')) {
+            $loan->status = 'pending_staff';
+        }
+    }
+    addAudit($db, $req->coMakerName, 'COMAKER_RESPONSE', $loan->loanNumber, "{$req->status} co-maker guarantee");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function reviewLoanStaff(mixed $actorId, mixed $loanId, mixed $decision, mixed $note = null): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff authorization required.'];
+    }
+    $lid = jsNum($loanId);
+    $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $lid);
+    if (!$loan) {
+        return ['ok' => false, 'error' => 'Loan not found.'];
+    }
+    if ($loan->status !== 'pending_staff') {
+        return ['ok' => false, 'error' => 'Loan is not awaiting staff review.'];
+    }
+
+    $cfg = findFirst($db->loanConfigs, static fn (object $c): bool => $c->id === $loan->configId);
+    $loan->staffReviewedBy = $actor->name;
+
+    if ($decision !== 'approve') {
+        $loan->status = 'rejected';
+        $loan->rejectionReason = jsOr(jsTrim(jsStr(jsOr($note, ''))), "Declined by {$actor->name}");
+        cancelLoanOrder($db, $loan);
+        addAudit($db, $actor->name, 'LOAN_STAFF_REJECT', $loan->loanNumber, $loan->rejectionReason);
+        saveDb($db);
+        return ['ok' => true];
+    }
+
+    $threshold = $cfg ? $cfg->boardApprovalAbove : 50000;
+    if ($loan->principal >= $threshold) {
+        $loan->status = 'pending_board';
+        addAudit($db, $actor->name, 'LOAN_END_TO_BOARD', $loan->loanNumber, 'Endorsed to Board (>= ₱' . jsLocale($threshold) . ')');
+    } else {
+        $loan->status = 'approved';
+        addAudit($db, $actor->name, 'LOAN_STAFF_APPROVE', $loan->loanNumber, 'Approved by staff, ready for disbursement');
+    }
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function reviewLoanBoard(mixed $actorId, mixed $loanId, mixed $vote, mixed $note = null): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || !$actor->isDirector) {
+        return ['ok' => false, 'error' => 'Board of Directors authorization required.'];
+    }
+    $lid = jsNum($loanId);
+    $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $lid);
+    if (!$loan) {
+        return ['ok' => false, 'error' => 'Loan not found.'];
+    }
+    if ($loan->status !== 'pending_board') {
+        return ['ok' => false, 'error' => 'Loan is not awaiting Board decision.'];
+    }
+
+    $existing = findFirst($loan->boardVotes, static fn (object $v): bool => $v->memberId === $actorId);
+    $voteVal = $vote === 'approve' ? 'approve' : 'reject';
+    if ($existing) {
+        $existing->vote = $voteVal;
+        $existing->note = jsTrim(jsStr(jsOr($note, '')));
+        $existing->votedAt = nowIso();
+    } else {
+        $loan->boardVotes[] = (object) [
+            'memberId' => $actorId,
+            'memberName' => $actor->name,
+            'vote' => $voteVal,
+            'note' => jsTrim(jsStr(jsOr($note, ''))),
+            'votedAt' => nowIso(),
+        ];
+    }
+
+    $approvals = countWhere($loan->boardVotes, static fn (object $v): bool => $v->vote === 'approve');
+    $rejections = countWhere($loan->boardVotes, static fn (object $v): bool => $v->vote === 'reject');
+    $directorsCount = countWhere($db->members, static fn (object $m): bool => $m->isDirector && $m->status === 'active');
+    $quorum = max(2, (int) ceil($directorsCount / 2));
+
+    if ($approvals >= $quorum) {
+        $loan->status = 'approved';
+        addAudit($db, $actor->name, 'LOAN_BOARD_APPROVE', $loan->loanNumber, "Board quorum reached ({$approvals}/{$directorsCount})");
+    } elseif ($rejections >= $quorum) {
+        $loan->status = 'rejected';
+        $loan->rejectionReason = "Rejected by Board vote ({$rejections} against).";
+        cancelLoanOrder($db, $loan);
+        addAudit($db, $actor->name, 'LOAN_BOARD_REJECT', $loan->loanNumber, $loan->rejectionReason);
+    } else {
+        addAudit($db, $actor->name, 'LOAN_BOARD_VOTE', $loan->loanNumber, "Recorded {$voteVal} vote");
+    }
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function disburseLoan(mixed $actorId, mixed $loanId): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff authorization required to disburse.'];
+    }
+    $lid = jsNum($loanId);
+    $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $lid);
+    if (!$loan) {
+        return ['ok' => false, 'error' => 'Loan not found.'];
+    }
+    if ($loan->status !== 'approved') {
+        return ['ok' => false, 'error' => 'Loan must be approved before disbursement.'];
+    }
+
+    $borrower = memberById($db, $loan->memberId);
+    if (!$borrower) {
+        return ['ok' => false, 'error' => 'Borrower not found.'];
+    }
+
+    $quote = (object) [
+        'principal' => $loan->principal,
+        'termMonths' => $loan->termMonths,
+        'interestRateAnnual' => $loan->interestRateAnnual,
+        'interestMethod' => $loan->interestMethod,
+        'totalInterest' => $loan->totalInterest,
+        'monthlyPayment' => $loan->monthlyPayment,
+    ];
+    $loan->schedule = buildScheduleInternal($quote, todayStr());
+    $loan->status = 'active';
+    $loan->disbursedAt = nowIso();
+    $db->treasury->feesEarned = round2($db->treasury->feesEarned + $loan->processingFee);
+
+    if ($loan->isAppliance && jsTruthy($loan->applianceProductId)) {
+        $loan->deliveryStatus = 'approved_for_release';
+        $prod = findFirst($db->storeProducts, static fn (object $p): bool => $p->id === $loan->applianceProductId);
+        if ($prod && $prod->stock > 0 && !jsTruthy($loan->orderId)) {
+            $prod->stock -= 1;
+            $db->treasury->storeRevenue = round2($db->treasury->storeRevenue + $loan->cashPrice);
+        }
+        if (jsTruthy($loan->orderId)) {
+            $ord = findFirst($db->storeOrders, static fn (object $o): bool => $o->id === $loan->orderId);
+            if ($ord) {
+                $ord->status = 'ready_for_release';
+                $db->treasury->storeRevenue = round2($db->treasury->storeRevenue + $ord->totalAmount);
+            }
+        }
+        if ($loan->downPayment > 0) {
+            $db->treasury->cashOnHand = round2($db->treasury->cashOnHand + $loan->downPayment);
+        }
+        addSavingsTxn($db, $borrower, 'regular_savings', 'appliance_release', 0, $borrower->regularSavings, $loan->loanNumber, 'Appliance loan released: ' . jsStr($loan->applianceName));
+    } else {
+        $borrower->regularSavings = round2($borrower->regularSavings + $loan->netProceeds);
+        $db->treasury->cashOnHand = round2($db->treasury->cashOnHand - $loan->netProceeds);
+        addSavingsTxn($db, $borrower, 'regular_savings', 'loan_disbursement', $loan->netProceeds, $borrower->regularSavings, $loan->loanNumber, 'Net loan proceeds (fee ₱' . jsStr($loan->processingFee) . ')');
+    }
+
+    addAudit($db, $actor->name, 'LOAN_DISBURSE', $loan->loanNumber, 'Disbursed ₱' . jsLocale($loan->principal) . " to {$borrower->name}");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function repayLoanInstallment(mixed $actorId, mixed $loanId, mixed $paymentSource): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    $lid = jsNum($loanId);
+    $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $lid);
+    if (!$actor || !$loan) {
+        return ['ok' => false, 'error' => 'Loan not found.'];
+    }
+    if ($loan->status !== 'active') {
+        return ['ok' => false, 'error' => 'Loan is not active.'];
+    }
+    if ($actor->id !== $loan->memberId && !$actor->isEmployee && !$actor->isDirector) {
+        return ['ok' => false, 'error' => 'Not authorized to pay this loan.'];
+    }
+
+    $nextRow = findFirst($loan->schedule, static fn (object $r): bool => !$r->paid);
+    if (!$nextRow) {
+        return ['ok' => false, 'error' => 'All installments are already paid.'];
+    }
+
+    $borrower = memberById($db, $loan->memberId);
+    if (!$borrower) {
+        return ['ok' => false, 'error' => 'Borrower not found.'];
+    }
+
+    if ($paymentSource === 'savings') {
+        if ($borrower->regularSavings < $nextRow->total) {
+            return ['ok' => false, 'error' => 'Insufficient Regular Savings (need ₱' . jsLocale($nextRow->total) . ').'];
+        }
+        $borrower->regularSavings = round2($borrower->regularSavings - $nextRow->total);
+        addSavingsTxn($db, $borrower, 'regular_savings', 'loan_repayment', -$nextRow->total, $borrower->regularSavings, $loan->loanNumber, "Installment #{$nextRow->installment} from savings");
+    } else {
+        $db->treasury->cashOnHand = round2($db->treasury->cashOnHand + $nextRow->total);
+        addSavingsTxn($db, $borrower, 'regular_savings', 'loan_repayment', 0, $borrower->regularSavings, $loan->loanNumber, "Installment #{$nextRow->installment} cash payment (₱" . jsStr($nextRow->total) . ')');
+    }
+
+    $nextRow->paid = true;
+    $nextRow->paidAt = nowIso();
+    $loan->remainingBalance = jsMax(0, round2($loan->remainingBalance - $nextRow->total));
+    $db->treasury->interestEarned = round2($db->treasury->interestEarned + $nextRow->interest);
+    $borrower->rewardPoints += 15;
+
+    if (allMatch($loan->schedule, static fn (object $r): bool => (bool) $r->paid)) {
+        $loan->remainingBalance = 0;
+        $loan->status = 'paid';
+    }
+    addAudit($db, $actor->name, 'LOAN_REPAYMENT', $loan->loanNumber, "Paid installment #{$nextRow->installment} (₱" . jsLocale($nextRow->total) . ')');
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function markApplianceDelivered(mixed $actorId, mixed $loanId): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff authorization required.'];
+    }
+    $lid = jsNum($loanId);
+    $loan = findFirst($db->loans, static fn (object $l): bool => $l->id === $lid);
+    if (!$loan || !$loan->isAppliance) {
+        return ['ok' => false, 'error' => 'Appliance loan not found.'];
+    }
+    $loan->deliveryStatus = 'delivered';
+    if (jsTruthy($loan->orderId)) {
+        $ord = findFirst($db->storeOrders, static fn (object $o): bool => $o->id === $loan->orderId);
+        if ($ord) {
+            $ord->status = 'completed';
+        }
+    }
+    addAudit($db, $actor->name, 'APPLIANCE_DELIVERED', $loan->loanNumber, 'Released & delivered ' . jsStr($loan->applianceName));
+    saveDb($db);
+    return ['ok' => true];
+}
+
+// --- Online Store ---
+
+function getStoreData(mixed $memberId): array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    return toPlain([
+        'member' => sanitizeMember($member),
+        'products' => $db->storeProducts,
+        'orders' => filterList($db->storeOrders, static fn (object $o): bool => $o->memberId === $memberId),
+        'allOrders' => $member && ($member->isEmployee || $member->isDirector) ? $db->storeOrders : [],
+        'applianceConfig' => findFirst($db->loanConfigs, static fn (object $c): bool => $c->isAppliance && $c->active) ?? ($db->loanConfigs[0] ?? null),
+        'peers' => array_map(
+            static fn (object $m): array => ['id' => $m->id, 'name' => $m->name, 'memberCode' => $m->memberCode],
+            filterList($db->members, static fn (object $m): bool => $m->status === 'active' && $m->id !== $memberId),
+        ),
+    ]);
+}
+
+function placeStoreOrder(mixed $memberId, array $input): array
+{
+    $memberId = idArg($memberId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $member = memberById($db, $memberId);
+    if (!$member || $member->status !== 'active') {
+        return ['ok' => false, 'error' => 'Active member account required.'];
+    }
+
+    $reqItems = is_array($input['items'] ?? null) ? array_values($input['items']) : [];
+    if (count($reqItems) === 0) {
+        return ['ok' => false, 'error' => 'Your cart is empty.'];
+    }
+
+    $resolvedItems = [];
+    $totalAmount = 0;
+
+    foreach ($reqItems as $row) {
+        $row = is_array($row) ? $row : [];
+        $productId = jsNumKey($row, 'productId');
+        $prod = findFirst($db->storeProducts, static fn (object $p): bool => $p->id === $productId);
+        $qty = jsMax(1, jsRound(jsOr(jsNumKey($row, 'qty'), 1)));
+        if (!$prod) {
+            return ['ok' => false, 'error' => 'Product not found.'];
+        }
+        if ($prod->stock < $qty) {
+            return ['ok' => false, 'error' => "Insufficient stock for {$prod->name}."];
+        }
+        $subtotal = round2($prod->memberPrice * $qty);
+        $resolvedItems[] = (object) [
+            'productId' => $prod->id,
+            'name' => $prod->name,
+            'qty' => $qty,
+            'unitPrice' => $prod->memberPrice,
+            'subtotal' => $subtotal,
+            'applianceEligible' => $prod->applianceEligible,
+        ];
+        $totalAmount = round2($totalAmount + $subtotal);
+    }
+
+    $paymentMethod = jsOr($input['paymentMethod'] ?? null, 'cash_pickup');
+    if ($paymentMethod === 'savings_deduct' && $member->regularSavings < $totalAmount) {
+        return ['ok' => false, 'error' => 'Insufficient Regular Savings (need ₱' . jsLocale($totalAmount) . ').'];
+    }
+
+    if ($paymentMethod === 'appliance_loan') {
+        if (count($resolvedItems) !== 1 || $resolvedItems[0]->qty !== 1 || !$resolvedItems[0]->applianceEligible) {
+            return ['ok' => false, 'error' => 'Appliance Loan checkout applies to 1 eligible appliance item per order.'];
+        }
+        $appCfg = findFirst($db->loanConfigs, static fn (object $c): bool => $c->isAppliance && $c->active);
+        if (!$appCfg) {
+            return ['ok' => false, 'error' => 'Appliance Loan product is currently inactive.'];
+        }
+
+        $downPayment = jsMax(0, round2(jsOr(jsNumKey($input, 'downPayment'), 0)));
+        $financedPrincipal = round2($totalAmount - $downPayment);
+        $coMakerIds = is_array($input['coMakerIds'] ?? null) ? array_map(jsNum(...), array_values($input['coMakerIds'])) : [];
+        $termMonths = jsRound(jsOr(jsNumKey($input, 'loanTermMonths'), 12));
+
+        $orderId = $db->nextIds->order++;
+        $orderNumber = 'ORD-2026-' . jsPad($orderId, 3);
+
+        $loanRes = applyForLoan($memberId, [
+            'configId' => $appCfg->id,
+            'principal' => $financedPrincipal,
+            'termMonths' => $termMonths,
+            'downPayment' => $downPayment,
+            'coMakerIds' => $coMakerIds,
+            'applianceProductId' => $resolvedItems[0]->productId,
+            'orderId' => $orderId,
+            'purpose' => "Store Appliance Checkout ({$orderNumber})",
+        ]);
+        if (!$loanRes['ok']) {
+            $db->nextIds->order--;
+            return $loanRes;
+        }
+
+        // Reserve stock upon order placement
+        $prod = findFirst($db->storeProducts, static fn (object $p): bool => $p->id === $resolvedItems[0]->productId);
+        if ($prod) {
+            $prod->stock -= 1;
+        }
+
+        array_unshift($db->storeOrders, (object) [
+            'id' => $orderId,
+            'orderNumber' => $orderNumber,
+            'memberId' => $member->id,
+            'memberName' => $member->name,
+            'items' => $resolvedItems,
+            'totalAmount' => $totalAmount,
+            'paymentMethod' => 'appliance_loan',
+            'fulfillmentType' => jsOr($input['fulfillmentType'] ?? null, 'delivery'),
+            'deliveryAddress' => jsStr(jsOr($input['deliveryAddress'] ?? null, $member->address)),
+            'status' => 'awaiting_loan_approval',
+            'loanId' => $loanRes['loanId'],
+            'createdAt' => nowIso(),
+        ]);
+        saveDb($db);
+        return ['ok' => true, 'orderNumber' => $orderNumber, 'loanNumber' => $loanRes['loanNumber']];
+    }
+
+    // Cash pickup or savings deduct
+    foreach ($resolvedItems as $item) {
+        $prod = findFirst($db->storeProducts, static fn (object $p): bool => $p->id === $item->productId);
+        if ($prod) {
+            $prod->stock -= $item->qty;
+        }
+    }
+
+    $orderId = $db->nextIds->order++;
+    $orderNumber = 'ORD-2026-' . jsPad($orderId, 3);
+
+    if ($paymentMethod === 'savings_deduct') {
+        $member->regularSavings = round2($member->regularSavings - $totalAmount);
+        $member->rewardPoints += (int) floor($totalAmount / 100);
+        $db->treasury->storeRevenue = round2($db->treasury->storeRevenue + $totalAmount);
+        addSavingsTxn($db, $member, 'regular_savings', 'store_purchase', -$totalAmount, $member->regularSavings, $orderNumber, 'Coop Mart order (' . count($resolvedItems) . ' item/s)');
+    }
+
+    array_unshift($db->storeOrders, (object) [
+        'id' => $orderId,
+        'orderNumber' => $orderNumber,
+        'memberId' => $member->id,
+        'memberName' => $member->name,
+        'items' => $resolvedItems,
+        'totalAmount' => $totalAmount,
+        'paymentMethod' => $paymentMethod,
+        'fulfillmentType' => jsOr($input['fulfillmentType'] ?? null, 'pickup'),
+        'deliveryAddress' => jsStr(jsOr($input['deliveryAddress'] ?? null, $member->address)),
+        'status' => 'pending_fulfillment',
+        'loanId' => null,
+        'createdAt' => nowIso(),
+    ]);
+    addAudit($db, $member->name, 'STORE_ORDER', $orderNumber, 'Placed ₱' . jsLocale($totalAmount) . ' order (' . jsStr($paymentMethod) . ')');
+    saveDb($db);
+    return ['ok' => true, 'orderNumber' => $orderNumber];
+}
+
+function updateOrderStatus(mixed $actorId, mixed $orderId, mixed $status): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Store clerk or staff authorization required.'];
+    }
+    $oid = jsNum($orderId);
+    $order = findFirst($db->storeOrders, static fn (object $o): bool => $o->id === $oid);
+    if (!$order) {
+        return ['ok' => false, 'error' => 'Order not found.'];
+    }
+    $order->status = $status;
+    if ($status === 'completed' && $order->paymentMethod === 'cash_pickup') {
+        $db->treasury->cashOnHand = round2($db->treasury->cashOnHand + $order->totalAmount);
+        $db->treasury->storeRevenue = round2($db->treasury->storeRevenue + $order->totalAmount);
+        $buyer = memberById($db, $order->memberId);
+        if ($buyer) {
+            $buyer->rewardPoints += (int) floor($order->totalAmount / 100);
+        }
+    }
+    addAudit($db, $actor->name, 'STORE_ORDER_UPDATE', $order->orderNumber, 'Updated status to ' . jsStr($status));
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function saveStoreProduct(mixed $actorId, array $input): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff authorization required.'];
+    }
+    $id = jsNumKey($input, 'id');
+    $prodData = [
+        'sku' => mb_strtoupper(jsTrim(jsStr(jsOr($input['sku'] ?? null, 'SKU-NEW')))),
+        'name' => jsTrim(jsStr(jsOr($input['name'] ?? null, ''))),
+        'category' => jsTrim(jsStr(jsOr($input['category'] ?? null, 'Groceries'))),
+        'retailPrice' => round2(jsOr(jsNumKey($input, 'retailPrice'), 0)),
+        'memberPrice' => round2(jsOr(jsNumKey($input, 'memberPrice'), 0)),
+        'stock' => jsMax(0, jsRound(jsOr(jsNumKey($input, 'stock'), 0))),
+        'applianceEligible' => jsTruthy($input['applianceEligible'] ?? null),
+        'warrantyMonths' => jsMax(0, jsRound(jsOr(jsNumKey($input, 'warrantyMonths'), 0))),
+        'description' => jsTrim(jsStr(jsOr($input['description'] ?? null, ''))),
+    ];
+    if ($prodData['name'] === '' || $prodData['memberPrice'] <= 0) {
+        return ['ok' => false, 'error' => 'Product name and valid member price are required.'];
+    }
+    if ($id > 0) {
+        $idx = findIndexOf($db->storeProducts, static fn (object $p): bool => $p->id === $id);
+        if ($idx === -1) {
+            return ['ok' => false, 'error' => 'Product not found.'];
+        }
+        $db->storeProducts[$idx] = (object) (['id' => $id] + $prodData);
+    } else {
+        $db->storeProducts[] = (object) (['id' => $db->nextIds->product++] + $prodData);
+    }
+    addAudit($db, $actor->name, 'STORE_PRODUCT_SAVE', $prodData['sku'], 'Saved product ' . $prodData['name'] . ' (stock: ' . jsStr($prodData['stock']) . ')');
+    saveDb($db);
+    return ['ok' => true];
+}
+
+// --- Approvals & Employees & Board of Directors ---
+
+function getApprovalsData(mixed $actorId): ?array
+{
+    $actorId = idArg($actorId);
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor) {
+        return null;
+    }
+    return toPlain([
+        'actor' => sanitizeMember($actor),
+        'pendingMembers' => array_map(sanitizeMember(...), filterList($db->members, static fn (object $m): bool => $m->status === 'pending')),
+        'staffLoanQueue' => filterList($db->loans, static fn (object $l): bool => $l->status === 'pending_staff' || $l->status === 'approved'),
+        'boardLoanQueue' => filterList($db->loans, static fn (object $l): bool => $l->status === 'pending_board'),
+        'awaitingCoMakerLoans' => filterList($db->loans, static fn (object $l): bool => $l->status === 'awaiting_comakers'),
+        'pettyCashQueue' => filterList($db->pettyCash->vouchers, static fn (object $v): bool => $v->status === 'requested' || $v->status === 'approved'),
+        'coMakerRequests' => $db->coMakerRequests,
+    ]);
+}
+
+function approveMemberSignup(mixed $actorId, mixed $targetMemberId, mixed $decision): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $target = memberById($db, jsNum($targetMemberId));
+    if (!$target || $target->status !== 'pending') {
+        return ['ok' => false, 'error' => 'Pending member not found.'];
+    }
+
+    if ($decision === 'approve') {
+        $target->status = 'active';
+        $target->approvedBy = $actor->name;
+        $target->approvedAt = nowIso();
+        if ($target->pledgedShareCapital > 0) {
+            $target->shareCapital = round2($target->pledgedShareCapital);
+            $db->treasury->cashOnHand = round2($db->treasury->cashOnHand + $target->pledgedShareCapital);
+            addSavingsTxn($db, $target, 'share_capital', 'deposit', $target->pledgedShareCapital, $target->shareCapital, 'CBU-OPEN', 'Initial Share Capital on approval');
+        }
+        addAudit($db, $actor->name, 'MEMBER_APPROVE', $target->memberCode, "Approved membership for {$target->name}");
+    } else {
+        $target->status = 'rejected';
+        $target->approvedBy = $actor->name;
+        $target->approvedAt = nowIso();
+        addAudit($db, $actor->name, 'MEMBER_REJECT', $target->memberCode, "Rejected membership for {$target->name}");
+    }
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function getEmployeesPortalData(mixed $actorId): ?array
+{
+    $actorId = idArg($actorId);
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor) {
+        return null;
+    }
+    return toPlain([
+        'actor' => sanitizeMember($actor),
+        'employees' => array_map(sanitizeMember(...), filterList($db->members, static fn (object $m): bool => (bool) $m->isEmployee)),
+        'allMembers' => array_map(sanitizeMember(...), filterList($db->members, static fn (object $m): bool => $m->status === 'active')),
+        'loanConfigs' => $db->loanConfigs,
+        'storeProducts' => $db->storeProducts,
+        'auditLogs' => array_slice($db->auditLogs, 0, 25),
+    ]);
+}
+
+function updateMemberRoles(mixed $actorId, mixed $targetMemberId, array $roles): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isDirector && $actor->staffRole !== 'manager')) {
+        return ['ok' => false, 'error' => 'Board Director or Coop Manager authorization required.'];
+    }
+    $target = memberById($db, jsNum($targetMemberId));
+    if (!$target || $target->status !== 'active') {
+        return ['ok' => false, 'error' => 'Active member not found.'];
+    }
+
+    if (array_key_exists('isEmployee', $roles)) {
+        $target->isEmployee = jsTruthy($roles['isEmployee']);
+        $target->staffRole = $target->isEmployee ? jsStr(jsOr($roles['staffRole'] ?? null, 'teller')) : 'none';
+        $target->monthlySalary = $target->isEmployee ? jsMax(0, round2(jsOr(jsNumKey($roles, 'monthlySalary'), 25000))) : 0;
+    }
+    if (array_key_exists('isDirector', $roles)) {
+        $target->isDirector = jsTruthy($roles['isDirector']);
+        $target->boardRole = $target->isDirector ? jsStr(jsOr($roles['boardRole'] ?? null, 'director')) : 'none';
+    }
+    addAudit($db, $actor->name, 'ROLE_UPDATE', $target->memberCode, "Updated staff/board role for {$target->name}");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function getBoardData(mixed $actorId): array
+{
+    $actorId = idArg($actorId);
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    return toPlain([
+        'actor' => sanitizeMember($actor),
+        'directors' => array_map(sanitizeMember(...), filterList($db->members, static fn (object $m): bool => (bool) $m->isDirector)),
+        'resolutions' => $db->boardResolutions,
+        'boardLoans' => filterList($db->loans, static fn (object $l): bool => $l->status === 'pending_board' || count($l->boardVotes) > 0),
+        'loanConfigs' => $db->loanConfigs,
+        'balanceSheet' => getCoopBalanceSheet(),
+    ]);
+}
+
+function createBoardResolution(mixed $actorId, array $input): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || !$actor->isDirector) {
+        return ['ok' => false, 'error' => 'Only Board Directors can file resolutions.'];
+    }
+    $id = $db->nextIds->resolution++;
+    $code = 'RES-2026-' . jsPad($id, 2);
+    $res = (object) [
+        'id' => $id,
+        'code' => $code,
+        'title' => jsTrim(jsStr(jsOr($input['title'] ?? null, ''))),
+        'category' => jsTrim(jsStr(jsOr($input['category'] ?? null, 'Policy'))),
+        'summary' => jsTrim(jsStr(jsOr($input['summary'] ?? null, ''))),
+        'proposedBy' => $actor->name,
+        'status' => 'open',
+        'votes' => [(object) ['memberId' => $actor->id, 'memberName' => $actor->name, 'vote' => 'approve', 'remark' => 'Proponent', 'votedAt' => nowIso()]],
+        'createdAt' => nowIso(),
+    ];
+    if ($res->title === '' || $res->summary === '') {
+        return ['ok' => false, 'error' => 'Title and summary are required.'];
+    }
+    array_unshift($db->boardResolutions, $res);
+    addAudit($db, $actor->name, 'BOARD_RESOLUTION_NEW', $code, $res->title);
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function voteBoardResolution(mixed $actorId, mixed $resolutionId, mixed $vote, mixed $remark = null): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || !$actor->isDirector) {
+        return ['ok' => false, 'error' => 'Only Board Directors can vote.'];
+    }
+    $rid = jsNum($resolutionId);
+    $res = findFirst($db->boardResolutions, static fn (object $r): bool => $r->id === $rid);
+    if (!$res) {
+        return ['ok' => false, 'error' => 'Resolution not found.'];
+    }
+    if ($res->status !== 'open') {
+        return ['ok' => false, 'error' => 'Resolution voting is closed.'];
+    }
+
+    $v = $vote === 'approve' || $vote === 'reject' ? $vote : 'abstain';
+    $existing = findFirst($res->votes, static fn (object $x): bool => $x->memberId === $actorId);
+    if ($existing) {
+        $existing->vote = $v;
+        $existing->remark = jsTrim(jsStr(jsOr($remark, '')));
+        $existing->votedAt = nowIso();
+    } else {
+        $res->votes[] = (object) ['memberId' => $actorId, 'memberName' => $actor->name, 'vote' => $v, 'remark' => jsTrim(jsStr(jsOr($remark, ''))), 'votedAt' => nowIso()];
+    }
+
+    $directorsCount = countWhere($db->members, static fn (object $m): bool => $m->isDirector && $m->status === 'active');
+    $quorum = max(2, (int) ceil($directorsCount / 2));
+    $approvals = countWhere($res->votes, static fn (object $x): bool => $x->vote === 'approve');
+    $rejections = countWhere($res->votes, static fn (object $x): bool => $x->vote === 'reject');
+
+    if ($approvals >= $quorum) {
+        $res->status = 'passed';
+    } elseif ($rejections >= $quorum) {
+        $res->status = 'rejected';
+    }
+
+    addAudit($db, $actor->name, 'BOARD_VOTE', $res->code, "Voted {$v} (status: {$res->status})");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+// --- Petty Cash ---
+
+function getPettyCashData(mixed $actorId): array
+{
+    $actorId = idArg($actorId);
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    return toPlain([
+        'actor' => sanitizeMember($actor),
+        'pettyCash' => $db->pettyCash,
+    ]);
+}
+
+function createPettyCashVoucher(mixed $actorId, array $input): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $amount = round2(jsNumKey($input, 'amount'));
+    if (!is_finite($amount) || $amount <= 0 || $amount > $db->pettyCash->fundLimit) {
+        return ['ok' => false, 'error' => 'Amount must be between ₱1 and ₱' . jsLocale($db->pettyCash->fundLimit) . '.'];
+    }
+    $id = $db->nextIds->voucher++;
+    $voucherNo = 'PCV-2026-' . jsPad($id + 10, 3);
+    array_unshift($db->pettyCash->vouchers, (object) [
+        'id' => $id,
+        'voucherNo' => $voucherNo,
+        'requestedById' => $actor->id,
+        'requestedByName' => $actor->name,
+        'payee' => jsTrim(jsStr(jsOr($input['payee'] ?? null, ''))),
+        'category' => jsTrim(jsStr(jsOr($input['category'] ?? null, 'Operations'))),
+        'purpose' => jsTrim(jsStr(jsOr($input['purpose'] ?? null, ''))),
+        'amount' => $amount,
+        'actualSpent' => null,
+        'receiptRef' => jsOr(jsTrim(jsStr(jsOr($input['receiptRef'] ?? null, ''))), 'PENDING'),
+        'status' => 'requested',
+        'approvedBy' => null,
+        'createdAt' => nowIso(),
+        'updatedAt' => nowIso(),
+    ]);
+    $payee = array_key_exists('payee', $input) ? jsStr($input['payee']) : 'undefined';
+    addAudit($db, $actor->name, 'PETTY_CASH_REQUEST', $voucherNo, 'Requested ₱' . jsLocale($amount) . " for {$payee}");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function actionPettyCashVoucher(mixed $actorId, mixed $voucherId, mixed $action, array $extra = []): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $vid = jsNum($voucherId);
+    $v = findFirst($db->pettyCash->vouchers, static fn (object $x): bool => $x->id === $vid);
+    if (!$v) {
+        return ['ok' => false, 'error' => 'Voucher not found.'];
+    }
+
+    if ($action === 'approve' && $v->status === 'requested') {
+        $v->status = 'approved';
+        $v->approvedBy = $actor->name;
+    } elseif ($action === 'reject' && ($v->status === 'requested' || $v->status === 'approved')) {
+        $v->status = 'rejected';
+        $v->approvedBy = $actor->name;
+    } elseif ($action === 'disburse' && $v->status === 'approved') {
+        if ($db->pettyCash->balance < $v->amount) {
+            return ['ok' => false, 'error' => 'Insufficient petty cash fund balance. Replenish first.'];
+        }
+        $db->pettyCash->balance = round2($db->pettyCash->balance - $v->amount);
+        $v->status = 'disbursed';
+    } elseif ($action === 'liquidate' && $v->status === 'disbursed') {
+        $actual = round2(jsNum($extra['actualSpent'] ?? $v->amount));
+        if ($actual < 0 || $actual > $v->amount) {
+            return ['ok' => false, 'error' => 'Actual spent must be between ₱0 and voucher amount.'];
+        }
+        $changeReturned = round2($v->amount - $actual);
+        $db->pettyCash->balance = round2($db->pettyCash->balance + $changeReturned);
+        $v->actualSpent = $actual;
+        if (jsTruthy($extra['receiptRef'] ?? null)) {
+            $v->receiptRef = jsTrim(jsStr($extra['receiptRef']));
+        }
+        $v->status = 'liquidated';
+    } else {
+        return ['ok' => false, 'error' => 'Invalid transition (' . jsStr($action) . ") from {$v->status}."];
+    }
+    $v->updatedAt = nowIso();
+    addAudit($db, $actor->name, 'PETTY_CASH_' . mb_strtoupper(jsStr($action)), $v->voucherNo, "Voucher {$v->status}");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function replenishPettyCash(mixed $actorId, mixed $amount, mixed $note = null): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Authorization required.'];
+    }
+    $amt = round2(jsNum($amount));
+    if (!is_finite($amt) || $amt <= 0) {
+        return ['ok' => false, 'error' => 'Invalid replenishment amount.'];
+    }
+    if ($db->pettyCash->balance + $amt > $db->pettyCash->fundLimit) {
+        return ['ok' => false, 'error' => 'Cannot exceed fund limit of ₱' . jsLocale($db->pettyCash->fundLimit) . '.'];
+    }
+    $db->pettyCash->balance = round2($db->pettyCash->balance + $amt);
+    $db->treasury->cashOnHand = round2($db->treasury->cashOnHand - $amt);
+    array_unshift($db->pettyCash->replenishments, (object) [
+        'id' => $db->nextIds->replenishment++,
+        'amount' => $amt,
+        'byName' => $actor->name,
+        'note' => jsTrim(jsStr(jsOr($note, 'Petty cash replenishment'))),
+        'createdAt' => nowIso(),
+    ]);
+    addAudit($db, $actor->name, 'PETTY_CASH_REPLENISH', 'PETTY-FUND', 'Replenished ₱' . jsLocale($amt));
+    saveDb($db);
+    return ['ok' => true];
+}
+
+// --- Raffle Draws ---
+
+function getRafflesData(mixed $memberId): array
+{
+    $memberId = idArg($memberId);
+    $db = loadDb();
+    $actor = memberById($db, $memberId);
+    return toPlain([
+        'actor' => sanitizeMember($actor),
+        'raffles' => $db->raffles,
+        'activeMembers' => array_map(
+            static fn (object $m): array => ['id' => $m->id, 'name' => $m->name, 'memberCode' => $m->memberCode],
+            filterList($db->members, static fn (object $m): bool => $m->status === 'active'),
+        ),
+    ]);
+}
+
+function createRaffleCampaign(mixed $actorId, array $input): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $title = jsTrim(jsStr(jsOr($input['title'] ?? null, '')));
+    $prizeList = array_values(array_filter(
+        array_map(jsTrim(...), explode("\n", jsStr(jsOr($input['prizesText'] ?? null, '')))),
+        static fn (string $s): bool => $s !== '',
+    ));
+    if ($title === '' || count($prizeList) === 0) {
+        return ['ok' => false, 'error' => 'Campaign title and at least one prize line are required.'];
+    }
+    $tiers = ['Grand Prize', '2nd Prize', '3rd Prize'];
+    $prizes = [];
+    foreach ($prizeList as $idx => $name) {
+        $prizes[] = (object) [
+            'tier' => $tiers[$idx] ?? 'Consolation #' . ($idx - 2),
+            'prizeName' => $name,
+            'winnerTicketNo' => null,
+            'winnerMemberId' => null,
+            'winnerName' => null,
+            'drawnAt' => null,
+        ];
+    }
+    $id = $db->nextIds->raffle++;
+    array_unshift($db->raffles, (object) [
+        'id' => $id,
+        'title' => $title,
+        'description' => jsOr(jsTrim(jsStr(jsOr($input['description'] ?? null, ''))), 'Cooperative member appreciation raffle draw.'),
+        'drawDate' => jsStr(jsOr($input['drawDate'] ?? null, todayStr())),
+        'status' => 'open',
+        'prizes' => $prizes,
+        'tickets' => [],
+    ]);
+    addAudit($db, $actor->name, 'RAFFLE_CREATE', "RAF-{$id}", "Created raffle: {$title}");
+    saveDb($db);
+    return ['ok' => true];
+}
+
+function issueRaffleTickets(mixed $actorId, mixed $campaignId, mixed $targetMemberId, mixed $count, mixed $reason = null): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $cid = jsNum($campaignId);
+    $campaign = findFirst($db->raffles, static fn (object $r): bool => $r->id === $cid);
+    if (!$campaign || $campaign->status !== 'open') {
+        return ['ok' => false, 'error' => 'Open raffle campaign not found.'];
+    }
+    $tid = jsNum($targetMemberId);
+    $target = findFirst($db->members, static fn (object $m): bool => $m->id === $tid && $m->status === 'active');
+    if (!$target) {
+        return ['ok' => false, 'error' => 'Active target member not found.'];
+    }
+
+    $qty = jsMax(1, jsMin(25, jsRound(jsOr(jsNum($count), 1))));
+    for ($i = 0; $i < $qty; $i++) {
+        $ticketId = $db->nextIds->ticket++;
+        $campaign->tickets[] = (object) [
+            'id' => $ticketId,
+            'ticketNo' => "R{$campaign->id}-" . jsPad($ticketId, 4),
+            'memberId' => $target->id,
+            'memberName' => $target->name,
+            'reason' => jsTrim(jsStr(jsOr($reason, 'Manual Issuance'))),
+            'issuedAt' => nowIso(),
+        ];
+    }
+    addAudit($db, $actor->name, 'RAFFLE_ISSUE', "RAF-{$campaign->id}", 'Issued ' . jsStr($qty) . " ticket(s) to {$target->name}");
+    saveDb($db);
+    return ['ok' => true, 'issued' => $qty];
+}
+
+function bulkIssueSavingsTickets(mixed $actorId, mixed $campaignId, mixed $amountPerTicket): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $cid = jsNum($campaignId);
+    $campaign = findFirst($db->raffles, static fn (object $r): bool => $r->id === $cid);
+    if (!$campaign || $campaign->status !== 'open') {
+        return ['ok' => false, 'error' => 'Open raffle campaign not found.'];
+    }
+    $divisor = jsMax(1000, jsOr(jsNum($amountPerTicket), 10000));
+    $totalIssued = 0;
+
+    foreach ($db->members as $m) {
+        if ($m->status !== 'active') {
+            continue;
+        }
+        $eligibleCount = min(10, (int) floor(($m->shareCapital + $m->regularSavings) / $divisor));
+        for ($i = 0; $i < $eligibleCount; $i++) {
+            $ticketId = $db->nextIds->ticket++;
+            $campaign->tickets[] = (object) [
+                'id' => $ticketId,
+                'ticketNo' => "R{$campaign->id}-" . jsPad($ticketId, 4),
+                'memberId' => $m->id,
+                'memberName' => $m->name,
+                'reason' => 'Savings Tier (₱' . jsLocale($divisor) . '/ticket)',
+                'issuedAt' => nowIso(),
+            ];
+            $totalIssued++;
+        }
+    }
+    addAudit($db, $actor->name, 'RAFFLE_BULK_ISSUE', "RAF-{$campaign->id}", "Bulk-issued {$totalIssued} tickets");
+    saveDb($db);
+    return ['ok' => true, 'totalIssued' => $totalIssued];
+}
+
+function drawRafflePrize(mixed $actorId, mixed $campaignId, mixed $prizeIndex): array
+{
+    $actorId = idArg($actorId);
+    $lock = DbLock::acquire();
+    $db = loadDb();
+    $actor = memberById($db, $actorId);
+    if (!$actor || (!$actor->isEmployee && !$actor->isDirector)) {
+        return ['ok' => false, 'error' => 'Staff or Board authorization required.'];
+    }
+    $cid = jsNum($campaignId);
+    $campaign = findFirst($db->raffles, static fn (object $r): bool => $r->id === $cid);
+    if (!$campaign) {
+        return ['ok' => false, 'error' => 'Campaign not found.'];
+    }
+    $index = jsNum($prizeIndex);
+    $prize = is_int($index) && $index >= 0 ? ($campaign->prizes[$index] ?? null) : null;
+    if (!$prize) {
+        return ['ok' => false, 'error' => 'Prize not found.'];
+    }
+    if (jsTruthy($prize->winnerTicketNo)) {
+        return ['ok' => false, 'error' => 'This prize has already been drawn.'];
+    }
+
+    $alreadyWonMembers = array_values(array_filter(array_map(static fn (object $p): mixed => $p->winnerMemberId, $campaign->prizes), jsTruthy(...)));
+    $pool = filterList($campaign->tickets, static fn (object $t): bool => !in_array($t->memberId, $alreadyWonMembers, true));
+    if (count($pool) === 0) {
+        $pool = $campaign->tickets;
+    }
+    if (count($pool) === 0) {
+        return ['ok' => false, 'error' => 'No raffle tickets in the drum yet.'];
+    }
+
+    $winnerIdx = random_int(0, count($pool) - 1);
+    $winningTicket = $pool[$winnerIdx];
+    $prize->winnerTicketNo = $winningTicket->ticketNo;
+    $prize->winnerMemberId = $winningTicket->memberId;
+    $prize->winnerName = $winningTicket->memberName;
+    $prize->drawnAt = nowIso();
+
+    if (allMatch($campaign->prizes, static fn (object $p): bool => jsTruthy($p->winnerTicketNo))) {
+        $campaign->status = 'completed';
+    }
+    addAudit($db, $actor->name, 'RAFFLE_DRAW', $winningTicket->ticketNo, "Drew {$winningTicket->memberName} for {$prize->tier}: {$prize->prizeName}");
+    saveDb($db);
+    return toPlain(['ok' => true, 'winner' => $prize]);
+}
+
+// --- Public API summaries ---
+
+function getPublicSummary(): array
+{
+    $db = loadDb();
+    return [
+        'cooperative' => 'BayaniCoop Multi-Purpose Cooperative',
+        'activeMembers' => countWhere($db->members, static fn (object $m): bool => $m->status === 'active'),
+        'loanProducts' => countWhere($db->loanConfigs, static fn (object $c): bool => (bool) $c->active),
+        'storeProducts' => count($db->storeProducts),
+        'openRaffles' => countWhere($db->raffles, static fn (object $r): bool => $r->status === 'open'),
+        'balanceSheet' => getCoopBalanceSheet(),
+    ];
+}
+
+function getPublicLoanConfigs(): array
+{
+    return toPlain(loadDb()->loanConfigs);
+}
+
+function getPublicStoreProducts(): array
+{
+    return toPlain(loadDb()->storeProducts);
+}
+
+function getPublicRaffles(): array
+{
+    return toPlain(array_map(static fn (object $r): array => [
+        'id' => $r->id,
+        'title' => $r->title,
+        'drawDate' => $r->drawDate,
+        'status' => $r->status,
+        'ticketCount' => count($r->tickets),
+        'prizes' => $r->prizes,
+    ], loadDb()->raffles));
+}

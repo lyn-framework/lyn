@@ -1,0 +1,49 @@
+<?php
+// The public JSON API, for apps and partners: GET /api/v1/...
+namespace Coop\Ui\Api;
+
+use Lyn\Route;
+use Lyn\Runtime\RpcError;
+
+use function Coop\Ui\Data\getPublicLoanConfigs;
+use function Coop\Ui\Data\getPublicRaffles;
+use function Coop\Ui\Data\getPublicStoreProducts;
+use function Coop\Ui\Data\getPublicSummary;
+use function Coop\Ui\Data\previewLoanQuote;
+
+#[Route('/api/v1/health')]
+function health(): array
+{
+    return ['ok' => true, 'service' => 'bayanicoop-api'];
+}
+
+#[Route('/api/v1/summary')]
+function summary(): array
+{
+    return getPublicSummary();
+}
+
+#[Route('/api/v1/loan-configs')]
+function loanConfigs(): array
+{
+    return getPublicLoanConfigs();
+}
+
+#[Route('/api/v1/loan-quote')]
+function loanQuote(int $configId, float $principal, int $termMonths): array
+{
+    return previewLoanQuote($configId, $principal, $termMonths, 0)
+        ?? throw new RpcError('Loan config not found', 404);
+}
+
+#[Route('/api/v1/store/products')]
+function storeProducts(): array
+{
+    return getPublicStoreProducts();
+}
+
+#[Route('/api/v1/raffles')]
+function raffles(): array
+{
+    return getPublicRaffles();
+}

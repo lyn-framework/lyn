@@ -1,0 +1,18 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use Lyn\Page;
+
+use function Coop\Ui\Components\LoginCard;
+use function Coop\Ui\Lib\currentMember;
+
+function Login(): mixed
+{
+    $m = currentMember();
+    if ($m !== null) {
+        Page::redirect($m['status'] === 'pending' ? '/pending' : '/');
+    }
+    Page::title('Sign In — BayaniCoop');
+    return <div class="auth-page"><LoginCard /></div>;
+}

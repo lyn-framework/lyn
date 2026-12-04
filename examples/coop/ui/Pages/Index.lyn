@@ -1,0 +1,232 @@
+<?php
+
+namespace Coop\Ui\Pages;
+
+use function Coop\Ui\Components\Shell;
+use function Coop\Ui\Data\{getDashboardData, respondCoMaker};
+use function Coop\Ui\Lib\{fmt, pageMember, requireActiveMember, switchDemo};
+
+/** Accepts or declines a co-maker request from the dashboard. */
+function respondDashCoMaker(int $requestId, string $decision): array
+{
+    $m = requireActiveMember();
+    if ($m === null) {
+        return ['ok' => false, 'error' => 'Sign in required.'];
+    }
+    return respondCoMaker($m['id'], $requestId, $decision, 'Responded from dashboard');
+}
+
+function DashboardCoMakerAlerts(array $initial): mixed
+{
+    $list = state($initial);
+    $msg = state('');
+
+    return (
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+                    <div class="card-sub">Members asking you to co-guarantee their loan application</div>
+                </div>
+                <a class="btn btn-sm" href="/loans">Open Loans Portal</a>
+            </div>
+            {$msg !== '' ? <div class="alert alert-info" style="margin-bottom:12px;">{$msg}</div> : null}
+            {count($list) === 0 ? (
+                <div class="empty-state">No pending co-maker invitations right now.</div>
+            ) : (
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Loan #</th>
+                                <th>Borrower</th>
+                                <th class="num">Guaranteed Share</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {array_map(fn($r) => (
+                                <tr>
+                                    <td class="mono">{$r['loanNumber']}</td>
+                                    <td>{$r['borrowerName']}</td>
+                                    <td class="num">₱{fmt($r['guaranteedAmount'])}</td>
+                                    <td>
+                                        <div class="row-actions">
+                                            <button class="btn btn-primary btn-sm" onClick={() => {
+                                                $res = respondDashCoMaker($r['id'], 'accept');
+                                                if ($res['ok']) {
+                                                    $list = array_values(array_filter($list, fn($x) => $x['id'] !== $r['id']));
+                                                    $msg = 'Co-maker guarantee accepted.';
+                                                } else {
+                                                    $msg = $res['error'] ?? 'Unable to respond.';
+                                                }
+                                            }}>Accept</button>
+                                            <button class="btn btn-danger btn-sm" onClick={() => {
+                                                $res = respondDashCoMaker($r['id'], 'decline');
+                                                if ($res['ok']) {
+                                                    $list = array_values(array_filter($list, fn($x) => $x['id'] !== $r['id']));
+                                                    $msg = 'Co-maker request declined.';
+                                                } else {
+                                                    $msg = $res['error'] ?? 'Unable to respond.';
+                                                }
+                                            }}>Decline</button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            ), $list)}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+}
+
+function RoleSwitcher(): mixed
+{
+    $busy = state(false);
+    return (
+        <div class="row-actions">
+            <button class="btn btn-sm" type="button" disabled={$busy} onClick={() => { $busy = true; navigate(switchDemo('elena@coop.local')); }}>Elena (Board Chair)</button>
+            <button class="btn btn-sm" type="button" disabled={$busy} onClick={() => { $busy = true; navigate(switchDemo('marco@coop.local')); }}>Marco (Loan Officer)</button>
+            <button class="btn btn-sm" type="button" disabled={$busy} onClick={() => { $busy = true; navigate(switchDemo('carla@coop.local')); }}>Carla (Member)</button>
+            <button class="btn btn-sm" type="button" disabled={$busy} onClick={() => { $busy = true; navigate(switchDemo('sofia@coop.local')); }}>Sofia (Store &amp; Petty Cash)</button>
+            <button class="btn btn-sm" type="button" disabled={$busy} onClick={() => { $busy = true; navigate(switchDemo('david@coop.local')); }}>David (Treasurer)</button>
+            <button class="btn btn-sm" type="button" disabled={$busy} onClick={() => { $busy = true; navigate(switchDemo('ramon@coop.local')); }}>Ramon (Director)</button>
+        </div>
+    );
+}
+
+function Index(): mixed
+{
+    $m = pageMember();
+    $data = getDashboardData($m['id']);
+    $member = $data['member'];
+    $totalSavings = $member['shareCapital'] + $member['regularSavings'] + $member['timeDeposit'];
+    $netEquity = $totalSavings - $data['loanBalance'];
+
+    return (
+        <Shell title="Cooperative Dashboard" subtitle="Welcome back to BayaniCoop Multi-Purpose Cooperative" activePath="/" member={$member} badges={$data['badges']}>
+            <div class="grid grid-4">
+                <div class="stat-card">
+                    <span class="stat-label">Total Savings &amp; CBU</span>
+                    <span class="stat-value">₱{fmt($totalSavings)}</span>
+                    <span class="stat-note">CBU ₱{fmt($member['shareCapital'])} · Reg ₱{fmt($member['regularSavings'])}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Active Loan Balance</span>
+                    <span class="stat-value">₱{fmt($data['loanBalance'])}</span>
+                    <span class="stat-note">Net Member Equity: ₱{fmt($netEquity)}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Co-Maker Exposure</span>
+                    <span class="stat-value">₱{fmt($data['coMakerExposure'])}</span>
+                    <span class="stat-note">{$data['pendingCoMakerCount']} pending invitation(s)</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Raffle &amp; Rewards</span>
+                    <span class="stat-value">{$data['myTicketCount']} Tickets</span>
+                    <span class="stat-note">{$member['rewardPoints']} Coop Mart points</span>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Quick Role Switcher (Demo)</h2>
+                        <div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+                    </div>
+                </div>
+                <RoleSwitcher />
+            </div>
+
+            <div class="grid grid-2">
+                <DashboardCoMakerAlerts initial={$data['pendingCoMakerList']} />
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Open Board Resolutions</h2>
+                            <div class="card-sub">Active cooperative governance items</div>
+                        </div>
+                        <a class="btn btn-sm" href="/board">Board Portal</a>
+                    </div>
+                    {count($data['openResolutions']) === 0 ? (
+                        <div class="empty-state">No open board resolutions.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr><th>Code</th><th>Title</th><th>Votes</th></tr>
+                                </thead>
+                                <tbody>
+                                    {array_map(fn($res) => (
+                                        <tr>
+                                            <td class="mono">{$res['code']}</td>
+                                            <td>{$res['title']}</td>
+                                            <td><span class="badge badge-info">{count($res['votes'])} cast</span></td>
+                                        </tr>
+                                    ), $data['openResolutions'])}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Recent Account Transactions</h2>
+                            <div class="card-sub">Latest movements in your cooperative ledger</div>
+                        </div>
+                        <a class="btn btn-sm" href="/balances">Full Balance View</a>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr><th>Ref</th><th>Account</th><th>Description</th><th class="num">Amount</th></tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($t) => (
+                                    <tr>
+                                        <td class="mono">{$t['reference']}</td>
+                                        <td>{$t['accountType']}</td>
+                                        <td>{$t['note']}</td>
+                                        <td class="num">₱{fmt($t['amount'])}</td>
+                                    </tr>
+                                ), $data['recentTxns'])}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Cooperative Activity Feed</h2>
+                            <div class="card-sub">Recent approvals, disbursements, and store orders</div>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr><th>Actor</th><th>Action</th><th>Detail</th></tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn($a) => (
+                                    <tr>
+                                        <td><strong>{$a['actorName']}</strong></td>
+                                        <td><span class="badge">{$a['action']}</span></td>
+                                        <td>{$a['detail']}</td>
+                                    </tr>
+                                ), $data['recentAudit'])}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </Shell>
+    );
+}
