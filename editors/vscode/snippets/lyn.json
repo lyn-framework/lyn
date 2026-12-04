@@ -1,0 +1,59 @@
+{
+  "Lyn Component": {
+    "prefix": "pcomp",
+    "body": [
+      "function ${1:MyComponent}(${2:string \\$title = 'Hello'}): mixed",
+      "{",
+      "\treturn (",
+      "\t\t<div class=\"${3:card}\">",
+      "\t\t\t${0:<h2>{\\$title}</h2>}",
+      "\t\t</div>",
+      "\t);",
+      "}"
+    ],
+    "description": "Create a capitalized Lyn component function"
+  },
+  "Lyn Stateful Component": {
+    "prefix": "pscomp",
+    "body": [
+      "function ${1:Counter}(${2:int \\$initial = 0}): mixed",
+      "{",
+      "\t\\$${3:count} = state(${4:\\$initial});",
+      "",
+      "\treturn (",
+      "\t\t<div class=\"${5:counter}\">",
+      "\t\t\t<p>{\\$${3:count}}</p>",
+      "\t\t\t<button type=\"button\" onClick={() => \\$${3:count}++}>${0:+1}</button>",
+      "\t\t</div>",
+      "\t);",
+      "}"
+    ],
+    "description": "Create a stateful reactive Lyn component"
+  },
+  "Lyn State": {
+    "prefix": "pstate",
+    "body": [
+      "\\$${1:value} = state(${0:null});"
+    ],
+    "description": "Declare a reactive state variable"
+  },
+  "Lyn Array Map List": {
+    "prefix": "pmap",
+    "body": [
+      "{array_map(fn(\\$${1:item}) => (",
+      "\t<li>{\\$${1:item}}</li>",
+      "), \\$${2:items})}"
+    ],
+    "description": "Render a list in JSX using array_map"
+  },
+  "Lyn Server Call": {
+    "prefix": "pserver",
+    "body": [
+      "function ${1:saveData}(${2:string \\$input}): ${3:string}",
+      "{",
+      "\t${0:return \\$input;}",
+      "}"
+    ],
+    "description": "A function for event handlers to call: called from onClick/onSubmit/..., it runs on the server"
+  }
+}

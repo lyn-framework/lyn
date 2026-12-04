@@ -1,0 +1,258 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Runtime;
+
+/**
+ * Render-time state of one component instance: its state() values, the server-side values its browser code
+ * reads, and the bindings rendered so far.
+ */
+final class ComponentContext
+{
+    /** @var array<string, mixed> */
+    private array $state = [];
+
+    /** @var array<string, mixed> server-side values the browser code of this instance reads (sent as "props") */
+    private array $captured = [];
+
+    /** @var array<string, true> binding keys already rendered by this instance */
+    private array $renderedBindings = [];
+
+    public function __construct(
+        public readonly string $componentName,
+        public readonly string $instanceId,
+        private bool $interactive = false,
+    ) {
+    }
+
+    public function state(string $name, mixed $initial): mixed
+    {
+        $this->interactive = true;
+        $this->assertBrowserSafe($initial, "the initial value of state \${$name}");
+        $this->state[$name] = $initial;
+        return $initial;
+    }
+
+    /**
+     * $var = context('cart', []): state shared by every component that names the context. On the server it
+     * holds the value the app set (Context::set) or the first default; in the browser, one value per page.
+     */
+    public function context(string $name, string $key, mixed $default = null): mixed
+    {
+        return $this->state($name, \Lyn\Context::use($key, $default));
+    }
+
+    /**
+     * Records server-side variables that browser code (handlers, reactive markup) reads.
+     *
+     * @param array<string, mixed> $values
+     */
+    public function capture(array $values): void
+    {
+        foreach ($values as $name => $value) {
+            $this->assertBrowserSafe($value, "\${$name}");
+            $this->captured[$name] = $value;
+        }
+    }
+
+    /** Marks an element that has event handlers or reactive attributes; returns its data-pe-e value. */
+    public function element(int $id, array $captures = []): string
+    {
+        $this->interactive = true;
+        $this->claimBinding('e' . $id, 'An element with event handlers or attributes that depend on state');
+        $this->capture($captures);
+        return (string) $id;
+    }
+
+    /** A handler this component passes to a child component as a prop. */
+    public function handler(int $id, array $captures = []): Handler
+    {
+        $this->interactive = true;
+        $this->claimBinding('h' . $id, 'An event handler passed to a component');
+        $this->capture($captures);
+        return new Handler($this->instanceId, $id);
+    }
+
+    public function markInteractive(): void
+    {
+        $this->interactive = true;
+    }
+
+    public function isInteractive(): bool
+    {
+        return $this->interactive;
+    }
+
+    /** @return array<string, mixed> */
+    public function getState(): array
+    {
+        return $this->state;
+    }
+
+    /** @return array<string, mixed> */
+    public function getProps(): array
+    {
+        return $this->captured;
+    }
+
+    public function reactiveText(int $bindingId, mixed $value, array $captures = []): RawHtml
+    {
+        $this->interactive = true;
+        $this->claimBinding('t' . $bindingId, 'A value that depends on state');
+        $this->capture($captures);
+        $escaped = Html::text($value);
+        return new RawHtml("<!--pe:t:{$bindingId}-->{$escaped}<!--/pe:t:{$bindingId}-->");
+    }
+
+    public function reactiveBlock(int $bindingId, mixed $value, array $captures = []): RawHtml
+    {
+        $this->interactive = true;
+        $this->claimBinding('b' . $bindingId, 'Markup that depends on state');
+        $this->capture($captures);
+        $rendered = Html::renderChildren(is_array($value) ? $value : [$value]);
+        return new RawHtml("<!--pe:b:{$bindingId}-->{$rendered}<!--/pe:b:{$bindingId}-->");
+    }
+
+    public function wrapOutput(RawHtml $output): RawHtml
+    {
+        if (!$this->interactive) {
+            return $output;
+        }
+
+        $html = trim($output->html);
+        $idAttr = 'data-pe-id="' . Html::escape($this->instanceId) . '" data-pe-comp="' . Html::escape($this->componentName) . '"';
+
+        $injected = $this->injectRootAttributes($html, $idAttr);
+        if ($injected === null) {
+            $injected = "<div {$idAttr} style=\"display:contents\">{$html}</div>";
+        }
+
+        $payload = [
+            'component' => $this->componentName,
+            'state' => (object) $this->state,
+            'props' => (object) $this->captured,
+        ];
+
+        try {
+            $json = json_encode($payload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new \RuntimeException("<{$this->componentName}>: its state or the values its browser code reads can't be encoded as JSON: {$e->getMessage()}", 0, $e);
+        }
+        $script = '<script type="application/json" data-pe-state="' . Html::escape($this->instanceId) . '">' . $json . '</script>';
+
+        return new RawHtml($injected . $script);
+    }
+
+    private function claimBinding(string $key, string $what): void
+    {
+        if (isset($this->renderedBindings[$key])) {
+            throw new \RuntimeException(
+                "<{$this->componentName}>: {$what} was rendered more than once, for example in a loop in the component body."
+                . ' Put repeated markup inside a JSX expression such as {array_map(fn($x) => <li>...</li>, $items)} so the browser can re-render it.'
+            );
+        }
+        $this->renderedBindings[$key] = true;
+    }
+
+    /** Values sent to the browser must survive JSON: scalars, arrays of them, stdClass and JsonSerializable. */
+    private function assertBrowserSafe(mixed $value, string $label, int $depth = 0): void
+    {
+        if ($value === null || is_bool($value) || is_int($value) || is_string($value)) {
+            return;
+        }
+        if (is_float($value)) {
+            if (!is_finite($value)) {
+                throw new \RuntimeException("<{$this->componentName}>: {$label} is INF or NAN, which can't be sent to the browser");
+            }
+            return;
+        }
+        if ($value instanceof RawHtml) {
+            throw new \RuntimeException(
+                "<{$this->componentName}>: {$label} contains rendered markup, which can't be sent to the browser."
+                . ' Markup that depends on state is re-rendered in the browser, so it can only use data (strings, numbers, arrays).'
+            );
+        }
+        if ($value instanceof \Closure) {
+            throw new \RuntimeException("<{$this->componentName}>: {$label} is a function, which can't be sent to the browser");
+        }
+        if ($value instanceof Handler) {
+            throw new \RuntimeException(
+                "<{$this->componentName}>: {$label} is an event handler passed in as a prop. It can only be attached to an element"
+                . " (onClick={{$label}}), not called from another handler or used in markup that re-renders in the browser."
+            );
+        }
+        if ($depth > 64) {
+            throw new \RuntimeException("<{$this->componentName}>: {$label} is nested too deeply to send to the browser");
+        }
+        if (is_array($value) || $value instanceof \stdClass) {
+            foreach ((array) $value as $k => $item) {
+                $this->assertBrowserSafe($item, "{$label}[{$k}]", $depth + 1);
+            }
+            return;
+        }
+        if ($value instanceof \JsonSerializable || $value instanceof \UnitEnum) {
+            return;
+        }
+        $type = get_debug_type($value);
+        throw new \RuntimeException("<{$this->componentName}>: {$label} is a {$type} object, which can't be sent to the browser; pass an array or implement JsonSerializable");
+    }
+
+    /**
+     * Injects hydration attributes into a single root HTML element when possible,
+     * avoiding extra wrapper DOM nodes.
+     */
+    private function injectRootAttributes(string $html, string $idAttr): ?string
+    {
+        if ($html === '' || $html[0] !== '<') {
+            return null;
+        }
+
+        // Do not inject if root starts with a comment or doctype
+        if (str_starts_with($html, '<!--') || str_starts_with(strtolower($html), '<!doctype')) {
+            return null;
+        }
+
+        if (!preg_match('/^<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/', $html, $m, PREG_OFFSET_CAPTURE)) {
+            return null;
+        }
+
+        $tag = strtolower($m[1][0]);
+        $fullOpenLen = strlen($m[0][0]);
+
+        // Verify there is only one root element by checking if a matching close tag ends at strlen($html)
+        if (Html::isVoidTag($tag)) {
+            if ($fullOpenLen !== strlen($html)) {
+                return null;
+            }
+            return substr($html, 0, 1 + strlen($m[1][0])) . ' ' . $idAttr . substr($html, 1 + strlen($m[1][0]));
+        }
+
+        // Quick balanced-tag scan for the root tag
+        $depth = 1;
+        $pos = $fullOpenLen;
+        $len = strlen($html);
+        $openPattern = '/<\/?' . preg_quote($tag, '/') . '\b[^>]*>/i';
+
+        while ($pos < $len && preg_match($openPattern, $html, $tm, PREG_OFFSET_CAPTURE, $pos)) {
+            $matchStr = $tm[0][0];
+            $matchPos = $tm[0][1];
+            $pos = $matchPos + strlen($matchStr);
+
+            if (str_starts_with($matchStr, '</')) {
+                $depth--;
+                if ($depth === 0) {
+                    if (trim(substr($html, $pos)) !== '') {
+                        return null; // Multiple root elements
+                    }
+                    $insertAt = 1 + strlen($m[1][0]);
+                    return substr($html, 0, $insertAt) . ' ' . $idAttr . substr($html, $insertAt);
+                }
+            } elseif (!str_ends_with(rtrim($matchStr), '/>')) {
+                $depth++;
+            }
+        }
+
+        return null;
+    }
+}

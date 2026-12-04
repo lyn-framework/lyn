@@ -1,0 +1,20 @@
+<?php
+
+namespace Site\Ui\Pages;
+
+use Lyn\Page;
+
+// The file name is the URL: /about
+function About(): mixed
+{
+    Page::title('About us');
+    Page::head('<meta name="description" content="Who sells the tea">');
+
+    return (
+        <section>
+            <h1>About us</h1>
+            <p>A small shop. This page has no interactive parts, so it ships no JavaScript of its own.</p>
+            <p><a href="/nowhere">A broken link</a> shows the NotFound page.</p>
+        </section>
+    );
+}

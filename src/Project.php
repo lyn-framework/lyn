@@ -1,0 +1,1022 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn;
+
+use FilesystemIterator;
+use Lyn\Compiler\CompileError;
+use Lyn\Compiler\FileCompiler;
+use Lyn\Compiler\Project\CompileSession;
+use Lyn\Compiler\Project\LookupLog;
+use Lyn\Compiler\Project\SourceUnit;
+use Lyn\Compiler\Project\Symbol;
+use Lyn\Compiler\Project\SymbolTable;
+use Lyn\Runtime\ComponentRegistry;
+use Lyn\Routing\RouteTable;
+use Lyn\Runtime\Loader;
+use Lyn\Runtime\RawHtml;
+use Lyn\Runtime\ServerRegistry;
+use Lyn\Runtime\SymbolSource;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use RuntimeException;
+
+/**
+ * A set of .lyn files that see each other: components and functions are shared across files through
+ * PHP namespaces and `use function` imports.
+ *
+ * Compiled files are cached in $cacheDir with a manifest. In development (watch mode) every refresh checks
+ * the sources and recompiles a file when it changed or when something it uses in another file changed.
+ * freeze() compiles everything up front and writes a frozen manifest; a frozen project never looks at the
+ * sources again (run it on deploy, like `php artisan view:cache`).
+ *
+ * Files load lazily: rendering a component loads its file, and files load the files whose functions they call.
+ */
+final class Project implements SymbolSource
+{
+    private const MANIFEST_VERSION = 2;
+    private const SKIP_DIRS = ['vendor', 'node_modules', '.git'];
+
+    /** @var array<string, string|null> absolute source directory (or file) => namespace prefix it maps to */
+    private array $sources = [];
+
+    private string $basePath;
+
+    /** @var array<string, mixed>|null */
+    private ?array $manifest = null;
+
+    private ?SymbolTable $table = null;
+
+    /** @var array<string, string> path => why the file can't be used (scan errors, duplicates) */
+    private array $fileProblems = [];
+
+    /** @var array<string, SourceUnit> */
+    private array $units = [];
+
+    /** @var array<string, true> */
+    private array $loaded = [];
+
+    /** @var list<string> files compiled by the last refresh/check/freeze */
+    private array $recompiled = [];
+
+    private ?RouteTable $routes = null;
+
+    private ?SymbolTable $routesTable = null;
+
+    /**
+     * @param string|array<int|string, string|null> $sources directories (or single files) of .lyn sources.
+     *        A map `dir => 'App\\Ui'` also enforces namespaces: files in dir/Forms must declare `namespace App\Ui\Forms;`
+     * @param string $cacheDir where compiled files and the manifest go
+     * @param string|null $basePath paths in messages are shown relative to it (default: the current directory)
+     * @param bool|null $watch check sources for changes on every refresh; null = unless the cache is frozen
+     * @param string|false|null $pages the pages folder (component-based routing); null: a Pages folder in the
+     *        first source directory, if there is one; false: no pages folder (#[Route] still works)
+     * @param string $navigation 'spa': after the first page, links load the next page in the background and
+     *        swap it in, keeping shared layouts alive; 'ssr': every link loads a whole page
+     */
+    public function __construct(
+        string|array $sources,
+        private readonly string $cacheDir,
+        ?string $basePath = null,
+        private readonly ?bool $watch = null,
+        private readonly string|false|null $pages = null,
+        private readonly string $navigation = 'spa',
+    ) {
+        if (!in_array($navigation, ['spa', 'ssr'], true)) {
+            throw new RuntimeException("navigation must be 'spa' or 'ssr', not '{$navigation}'");
+        }
+        foreach ((array) $sources as $key => $value) {
+            [$dir, $prefix] = is_int($key) ? [$value, null] : [$key, $value];
+            if ($dir === null) {
+                continue;
+            }
+            $real = realpath($dir);
+            if ($real === false) {
+                throw new RuntimeException("Lyn source directory not found: {$dir}");
+            }
+            $this->sources[$real] = $prefix === null || $prefix === '' ? null : trim($prefix, '\\');
+        }
+        $this->basePath = rtrim($basePath ?? (getcwd() ?: ''), DIRECTORY_SEPARATOR);
+    }
+
+    /**
+     * Reads a lyn.json file: {"sources": ["src"] or {"resources/lyn": "App\\Ui"}, "cache": ".lyn-cache"}.
+     */
+    public static function fromConfigFile(string $configPath, ?bool $watch = null): self
+    {
+        $json = file_get_contents($configPath);
+        $config = $json === false ? null : json_decode($json, true);
+        if (!is_array($config) || !isset($config['sources'])) {
+            throw new RuntimeException("{$configPath} must be a JSON object with a \"sources\" key");
+        }
+        $root = dirname((string) realpath($configPath));
+        $sources = [];
+        foreach ((array) $config['sources'] as $key => $value) {
+            if (is_int($key)) {
+                $sources[] = self::absolute($root, (string) $value);
+            } else {
+                $sources[self::absolute($root, $key)] = $value;
+            }
+        }
+        $cache = self::absolute($root, (string) ($config['cache'] ?? '.lyn-cache'));
+        $pages = $config['pages'] ?? null;
+        if (is_string($pages)) {
+            $pages = self::absolute($root, $pages);
+        } elseif ($pages !== null && $pages !== false) {
+            throw new RuntimeException("{$configPath}: \"pages\" is a folder path, or false for none");
+        }
+        return new self($sources, $cache, $root, $watch, $pages, (string) ($config['navigation'] ?? 'spa'));
+    }
+
+    /** The same project (folders, pages, navigation) compiled into another cache folder. */
+    public function withCache(string $cacheDir, ?bool $watch = null): self
+    {
+        return new self($this->sources, $cacheDir, $this->basePath, $watch, $this->pages, $this->navigation);
+    }
+
+    /** Makes this project the one compiled files load their dependencies from, and refreshes it. */
+    public function boot(): self
+    {
+        Loader::use($this);
+        $this->refresh();
+        return $this;
+    }
+
+    /** Renders a component (loading its file) with the given props. */
+    public function render(string $component, array $props = [], mixed $children = null): RawHtml
+    {
+        if (Loader::source() !== $this) {
+            $this->boot();
+        }
+        return ComponentRegistry::render($component, $props, $children);
+    }
+
+    /**
+     * Brings the cache up to date (watch mode) or reads the frozen manifest.
+     *
+     * @throws RuntimeException when frozen and the manifest is missing
+     */
+    public function refresh(): void
+    {
+        $this->units = [];
+        $manifest = $this->readManifest();
+        $frozen = $manifest !== null && ($manifest['frozen'] ?? false);
+        if ($this->watch === false || ($this->watch === null && $frozen)) {
+            if ($manifest === null) {
+                throw new RuntimeException("The Lyn cache in {$this->cacheDir} is empty. Compile the project first (lyn build, or php artisan lyn:cache)");
+            }
+            $this->manifest = $manifest;
+            $this->table = $this->tableFromManifest($manifest);
+            return;
+        }
+
+        $this->ensureDir($this->cacheDir . '/compiled');
+        $lock = fopen($this->cacheDir . '/.lock', 'c');
+        if ($lock !== false) {
+            flock($lock, LOCK_EX);
+        }
+        try {
+            $this->update($this->readManifest() ?? $this->emptyManifest(), false);
+        } finally {
+            if ($lock !== false) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    /**
+     * Compiles one file against the rest of the project, without touching the cache. With $content, compiles
+     * that text as if it were the file's contents (for editors checking unsaved changes).
+     *
+     * @throws CompileError with path, line and column
+     */
+    public function compileFile(string $path, ?string $content = null): \Lyn\Compiler\CompiledFile
+    {
+        $real = realpath($path) ?: $path;
+        $source = $content ?? @file_get_contents($real);
+        if (!is_string($source)) {
+            throw new RuntimeException("Cannot read {$path}");
+        }
+        $this->tableOrRefresh();
+
+        try {
+            $unit = SourceUnit::parse($source, $real);
+            $this->checkNamespace($unit);
+            $table = new SymbolTable();
+            foreach ($this->table->all() as $symbol) {
+                if ($symbol->path !== $real) {
+                    $table->add($symbol);
+                }
+            }
+            foreach ($this->table->brokenFiles() as $brokenPath => $reason) {
+                if ($brokenPath !== $real) {
+                    $table->markBroken($brokenPath, $reason);
+                }
+            }
+            foreach ($unit->symbols() as $symbol) {
+                $existing = $table->add($symbol);
+                if ($existing !== null) {
+                    $what = $symbol->isComponent() ? "Component <{$symbol->shortName()}>" : "Function {$symbol->shortName()}()";
+                    throw new CompileError("{$what} ({$symbol->fqn}) is already declared in " . $this->display($existing->path) . ':' . $this->lineOf($existing), $symbol->offset);
+                }
+            }
+            $previous = $this->units[$real] ?? null;
+            $this->units[$real] = $unit;
+            try {
+                $session = new CompileSession($table, fn (string $p): SourceUnit => $this->unit($p), $this->display(...));
+                return (new FileCompiler())->compileUnit($unit, $session);
+            } finally {
+                if ($previous === null) {
+                    unset($this->units[$real]);
+                } else {
+                    $this->units[$real] = $previous;
+                }
+            }
+        } catch (CompileError $e) {
+            throw $e->withLocation($source, $this->display($real));
+        }
+    }
+
+    /** Whether $path is inside one of the project's source directories. */
+    public function contains(string $path): bool
+    {
+        $real = realpath($path) ?: $path;
+        foreach (array_keys($this->sources) as $root) {
+            if ($real === $root || str_starts_with($real, $root . DIRECTORY_SEPARATOR)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Finds the project a file or directory belongs to: a lyn.json above it, or else a Laravel app
+     * (an `artisan` file above it) with the default layout: resources/lyn => App\Ui.
+     *
+     * @param string|null $cacheDir use this cache instead of the project's (tools that shouldn't touch it)
+     */
+    public static function locate(string $path, ?bool $watch = null, ?string $cacheDir = null): ?self
+    {
+        $config = self::findConfig($path);
+        if ($config !== null) {
+            $project = self::fromConfigFile($config, $watch);
+            if ($cacheDir !== null) {
+                $project = $project->withCache($cacheDir, $watch);
+            }
+            return $project->contains($path) ? $project : null;
+        }
+        $dir = is_dir($path) ? realpath($path) : dirname((string) realpath($path));
+        while (is_string($dir) && $dir !== '' && $dir !== dirname($dir)) {
+            if (is_file($dir . '/artisan') && is_dir($dir . '/resources/lyn')) {
+                $project = new self([$dir . '/resources/lyn' => 'App\\Ui'], $cacheDir ?? $dir . '/storage/framework/lyn', $dir, $watch);
+                return $project->contains($path) ? $project : null;
+            }
+            $dir = dirname($dir);
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a name as written in a file (with that file's namespace and imports), for editors: go to
+     * definition, hover. $content is the file's current text, which may not be saved.
+     *
+     * @return array{fqn: string, kind: string, path: string, line: int, params: list<array<string, mixed>>}|null
+     */
+    public function lookup(string $path, string $content, string $written): ?array
+    {
+        $table = $this->tableOrRefresh();
+        $symbol = null;
+        try {
+            $unit = SourceUnit::parse($content, realpath($path) ?: $path);
+            foreach ($unit->symbols() as $own) {
+                if (strcasecmp($own->shortName(), ltrim($written, '\\')) === 0 || strcasecmp($own->fqn, ltrim($written, '\\')) === 0) {
+                    $symbol = $own;
+                    break;
+                }
+            }
+            $symbol ??= (new \Lyn\Compiler\Project\Resolver($unit, $table, new LookupLog(), $this->display(...)))->resolve($written);
+        } catch (CompileError) {
+            $matches = $table->withShortName(ltrim($written, '\\'));
+            $symbol = count($matches) === 1 ? $matches[0] : null;
+        }
+        if ($symbol === null) {
+            return null;
+        }
+        $source = $symbol->path === (realpath($path) ?: $path) ? $content : (string) @file_get_contents($symbol->path);
+        return [
+            'fqn' => $symbol->fqn,
+            'kind' => $symbol->kind,
+            'path' => $symbol->path,
+            'line' => CompileError::lineColumn($source, $symbol->offset)[0],
+            'params' => $symbol->params,
+        ];
+    }
+
+    /**
+     * Finds the lyn.json that governs $path (a file or directory), searching upward.
+     */
+    public static function findConfig(string $path): ?string
+    {
+        $dir = is_dir($path) ? realpath($path) : dirname((string) realpath($path));
+        while (is_string($dir) && $dir !== '') {
+            if (is_file($dir . '/lyn.json')) {
+                return $dir . '/lyn.json';
+            }
+            $parent = dirname($dir);
+            if ($parent === $dir) {
+                break;
+            }
+            $dir = $parent;
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a component name given on a command line or in config: a fully qualified name, or a short
+     * name that only one component has.
+     */
+    public function resolveComponentName(string $name): string
+    {
+        $table = $this->tableOrRefresh();
+        $symbol = $table->get($name);
+        if ($symbol !== null && $symbol->isComponent()) {
+            return $symbol->fqn;
+        }
+        $matches = array_values(array_filter($table->withShortName($name), static fn (Symbol $s): bool => $s->isComponent()));
+        if (count($matches) === 1) {
+            return $matches[0]->fqn;
+        }
+        if ($matches === []) {
+            throw new RuntimeException("No component named {$name} in the project");
+        }
+        throw new RuntimeException("Several components are named {$name}: " . implode(', ', array_map(static fn (Symbol $s): string => $s->fqn, $matches)) . '. Use the full name');
+    }
+
+    /**
+     * Compiles every file (whatever the cache says) and returns every problem found, for CI.
+     *
+     * @return list<CompileError> with paths, lines and columns
+     */
+    public function check(): array
+    {
+        $this->ensureDir($this->cacheDir . '/compiled');
+        $this->update($this->emptyManifest(), false);
+        return $this->problems();
+    }
+
+    /**
+     * Compiles every file and freezes the cache, so the sources are never checked again until clear().
+     *
+     * @return list<CompileError> problems; the cache is frozen only if there are none
+     */
+    public function freeze(): array
+    {
+        $this->clear();
+        $this->ensureDir($this->cacheDir . '/compiled');
+        $this->update($this->emptyManifest(), false);
+        $problems = $this->problems();
+        if ($problems === []) {
+            $this->manifest['frozen'] = true;
+            $this->writeManifest($this->manifest);
+        }
+        return $problems;
+    }
+
+    /** Deletes the cache. */
+    public function clear(): void
+    {
+        foreach (glob($this->cacheDir . '/compiled/*.php') ?: [] as $file) {
+            @unlink($file);
+        }
+        @unlink($this->cacheDir . '/manifest.php');
+        $this->manifest = null;
+        $this->table = null;
+    }
+
+    public function isFrozen(): bool
+    {
+        return (bool) ($this->manifestOrRefresh()['frozen'] ?? false);
+    }
+
+    /** @return list<CompileError> compile errors and server-function problems across the project */
+    public function problems(): array
+    {
+        $manifest = $this->manifestOrRefresh();
+        $out = [];
+        foreach ($manifest['files'] as $path => $entry) {
+            if ($entry['error'] !== null) {
+                $out[] = self::errorFromArray($entry['error']);
+            }
+        }
+        foreach ($this->routes()->problems() as $problem) {
+            $out[] = $problem;
+        }
+        foreach ($this->serverFunctions() as $fqn => $info) {
+            $symbol = $this->table?->get($fqn);
+            if ($symbol === null) {
+                continue;
+            }
+            foreach ($symbol->params as $param) {
+                $problem = self::browserParamProblem($param);
+                if ($problem === null) {
+                    continue;
+                }
+                $callers = implode(', ', array_slice($info['callers'], 0, 3));
+                $error = new CompileError(
+                    "{$symbol->fqn}() is called from an event handler ({$callers}), so the browser sends its arguments, but parameter \${$param['name']} {$problem}",
+                    $symbol->offset,
+                );
+                $source = @file_get_contents($symbol->path);
+                $out[] = $source === false ? $error->withPath($this->display($symbol->path)) : $error->withLocation($source, $this->display($symbol->path));
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * @return array<string, array{path: string, line: int, props: list<array<string, mixed>>, interactive: bool}>
+     *         fully qualified name => where it is declared and its props
+     */
+    public function components(): array
+    {
+        $manifest = $this->manifestOrRefresh();
+        $out = [];
+        foreach ($this->table?->all() ?? [] as $symbol) {
+            if (!$symbol->isComponent()) {
+                continue;
+            }
+            $entry = $manifest['files'][$symbol->path] ?? null;
+            $out[$symbol->fqn] = [
+                'path' => $this->display($symbol->path),
+                'line' => $this->lineOf($symbol),
+                'props' => $symbol->params,
+                'interactive' => in_array($symbol->fqn, $entry['interactive'] ?? [], true),
+            ];
+        }
+        ksort($out);
+        return $out;
+    }
+
+    /**
+     * Every function reachable from the browser, with where it is declared and which handlers call it.
+     *
+     * @return array<string, array{path: string, line: int, callers: list<string>}>
+     */
+    public function serverFunctions(): array
+    {
+        $manifest = $this->manifestOrRefresh();
+        $out = [];
+        foreach ($manifest['files'] as $entry) {
+            foreach ($entry['serverCalls'] as $call) {
+                $symbol = $this->table?->get($call['fqn']);
+                if ($symbol === null) {
+                    continue;
+                }
+                $out[$symbol->fqn] ??= ['path' => $this->display($symbol->path), 'line' => $this->lineOf($symbol), 'callers' => []];
+                foreach ($call['callers'] as $caller) {
+                    $out[$symbol->fqn]['callers'][] = $caller;
+                }
+            }
+        }
+        foreach ($out as &$info) {
+            $info['callers'] = array_values(array_unique($info['callers']));
+            sort($info['callers']);
+        }
+        unset($info);
+        ksort($out);
+        return $out;
+    }
+
+    /** JavaScript of every interactive component (for static builds). */
+    public function allScripts(): string
+    {
+        $manifest = $this->manifestOrRefresh();
+        $chunks = [];
+        foreach ($manifest['files'] as $entry) {
+            if ($entry['js'] !== '') {
+                $chunks[] = $entry['js'];
+            }
+        }
+        return implode("\n\n", $chunks);
+    }
+
+    /** @return list<string> absolute paths of the project's .lyn files */
+    public function files(): array
+    {
+        $files = [];
+        foreach (array_keys($this->sources) as $root) {
+            if (is_file($root)) {
+                $files[] = $root;
+                continue;
+            }
+            $iterator = new RecursiveIteratorIterator(
+                new \RecursiveCallbackFilterIterator(
+                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+                    static fn (\SplFileInfo $f): bool => !($f->isDir() && (in_array($f->getFilename(), self::SKIP_DIRS, true) || str_starts_with($f->getFilename(), '.'))),
+                ),
+            );
+            foreach ($iterator as $file) {
+                if ($file->isFile() && str_ends_with($file->getFilename(), '.lyn')) {
+                    $files[] = $file->getPathname();
+                }
+            }
+        }
+        $files = array_values(array_unique($files));
+        sort($files);
+        return $files;
+    }
+
+    /** @return list<string> files (as displayed) the last refresh, check or freeze compiled */
+    public function recompiled(): array
+    {
+        return $this->recompiled;
+    }
+
+    /** The folder file paths are shown relative to (where lyn.json is). */
+    public function basePath(): string
+    {
+        return $this->basePath;
+    }
+
+    /** @return array<string, string|null> source directory => namespace prefix it maps to (null: no rule) */
+    public function sources(): array
+    {
+        return $this->sources;
+    }
+
+    public function cacheDir(): string
+    {
+        return $this->cacheDir;
+    }
+
+    /** @return array<string, string> files that can't be compiled ('ui/Cart.lyn:12:5' when known) => why */
+    public function brokenFiles(): array
+    {
+        $table = $this->tableOrRefresh();
+        $out = [];
+        foreach ($table->brokenFiles() as $path => $reason) {
+            $at = $table->brokenAt($path);
+            $out[$this->display($path) . ($at !== null ? ":{$at[0]}:{$at[1]}" : '')] = $reason;
+        }
+        return $out;
+    }
+
+    /** The pages folder, or null if there is none. */
+    public function pagesDir(): ?string
+    {
+        if ($this->pages === false) {
+            return null;
+        }
+        if ($this->pages !== null) {
+            $real = realpath($this->pages);
+            if ($real === false || !is_dir($real)) {
+                throw new RuntimeException("The pages folder {$this->pages} does not exist");
+            }
+            return $real;
+        }
+        foreach (array_keys($this->sources) as $root) {
+            if (is_dir($root . DIRECTORY_SEPARATOR . 'Pages')) {
+                return $root . DIRECTORY_SEPARATOR . 'Pages';
+            }
+            break;
+        }
+        return null;
+    }
+
+    /** 'spa' or 'ssr'. */
+    public function navigation(): string
+    {
+        return $this->navigation;
+    }
+
+    /** The project's pages and their URLs. */
+    public function routes(): RouteTable
+    {
+        $table = $this->tableOrRefresh();
+        if ($this->routes === null || $this->routesTable !== $table) {
+            $this->routes = RouteTable::build($table, $this->pagesDir(), $this->display(...), $this->requireSymbol(...));
+            $this->routesTable = $table;
+        }
+        return $this->routes;
+    }
+
+    public function display(string $path): string
+    {
+        if ($this->basePath !== '' && str_starts_with($path, $this->basePath . DIRECTORY_SEPARATOR)) {
+            return substr($path, strlen($this->basePath) + 1);
+        }
+        return $path;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // SymbolSource: loading compiled files on demand
+
+    public function requireSymbol(string $fqn): void
+    {
+        $symbol = $this->tableOrRefresh()->get($fqn);
+        if ($symbol === null) {
+            throw new RuntimeException("No .lyn file in the project declares {$fqn}()");
+        }
+        $this->requireFile($symbol->path);
+    }
+
+    public function loadComponent(string $fqn): bool
+    {
+        $symbol = $this->tableOrRefresh()->get($fqn);
+        if ($symbol === null || !$symbol->isComponent()) {
+            return false;
+        }
+        $this->requireFile($symbol->path);
+        return true;
+    }
+
+    public function loadServerFunction(string $fqn): bool
+    {
+        $exposed = $this->serverFunctions();
+        $symbol = $this->tableOrRefresh()->get($fqn);
+        if ($symbol === null || $symbol->isComponent() || !isset($exposed[$symbol->fqn])) {
+            return false; // never reachable unless an event handler calls it
+        }
+        $this->requireFile($symbol->path);
+        if (!ServerRegistry::has($symbol->fqn)) {
+            ServerRegistry::register($symbol->fqn, \Closure::fromCallable($symbol->fqn));
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Internals
+
+    private function requireFile(string $path): void
+    {
+        $manifest = $this->manifestOrRefresh();
+        $entry = $manifest['files'][$path] ?? null;
+        if ($entry === null) {
+            throw new RuntimeException("{$path} is not part of the Lyn project");
+        }
+        if ($entry['error'] !== null) {
+            throw self::errorFromArray($entry['error']);
+        }
+        $compiled = $this->cacheDir . '/compiled/' . $entry['compiled'];
+        if (isset($this->loaded[$compiled])) {
+            return;
+        }
+        $this->loaded[$compiled] = true;
+        require_once $compiled;
+    }
+
+    /**
+     * Rescans the sources and recompiles what is stale. With $manifest empty, everything is compiled.
+     *
+     * @param array<string, mixed> $manifest
+     */
+    private function update(array $manifest, bool $frozen): void
+    {
+        $signature = Lyn::compilerSignature() . ':' . sha1(serialize($this->sources));
+        if (($manifest['signature'] ?? null) !== $signature) {
+            $manifest = $this->emptyManifest();
+        }
+        $manifest['signature'] = $signature;
+        $manifest['frozen'] = $frozen;
+        $changed = false;
+        $this->recompiled = [];
+
+        // 1. Scan: what each file declares
+        $files = $this->files();
+        $present = array_flip($files);
+        foreach (array_keys($manifest['files']) as $path) {
+            if (!isset($present[$path])) {
+                $this->deleteCompiled($manifest['files'][$path]['compiled'] ?? null);
+                unset($manifest['files'][$path]);
+                $changed = true;
+            }
+        }
+        foreach ($files as $path) {
+            clearstatcache(true, $path);
+            $mtime = (int) @filemtime($path);
+            $size = (int) @filesize($path);
+            $entry = $manifest['files'][$path] ?? null;
+            // Timestamps have one-second resolution: a file modified in the second it was last read may
+            // have changed again without its size or time changing, so it is re-read until it settles
+            if ($entry !== null && $entry['mtime'] === $mtime && $entry['size'] === $size && $mtime < ($entry['verifiedAt'] ?? 0) - 1) {
+                continue;
+            }
+            $source = (string) @file_get_contents($path);
+            $hash = sha1($source);
+            if ($entry !== null && $entry['hash'] === $hash) {
+                if ($entry['mtime'] !== $mtime || $entry['size'] !== $size || $mtime >= ($entry['verifiedAt'] ?? 0) - 1) {
+                    $manifest['files'][$path]['mtime'] = $mtime;
+                    $manifest['files'][$path]['size'] = $size;
+                    $manifest['files'][$path]['verifiedAt'] = time();
+                    $changed = true;
+                }
+                continue;
+            }
+            $manifest['files'][$path] = $this->scan($path, $source, $mtime, $size, $hash, $entry);
+            $changed = true;
+        }
+
+        // 2. Symbol table; a name declared twice is an error in the second file (in path order)
+        $table = new SymbolTable();
+        $this->fileProblems = [];
+        foreach ($manifest['files'] as $path => $entry) {
+            if ($entry['scanError'] !== null) {
+                $this->fileProblems[$path] = $entry['scanError']['reason'];
+                $table->markBroken($path, $entry['scanError']['reason'], $entry['scanError']['line'] ?? null, $entry['scanError']['column'] ?? null);
+                continue;
+            }
+            foreach ($entry['symbols'] as $data) {
+                $symbol = Symbol::fromArray($data);
+                $existing = $table->add($symbol);
+                if ($existing !== null && !isset($this->fileProblems[$path])) {
+                    $what = $symbol->isComponent() ? "Component <{$symbol->shortName()}>" : "Function {$symbol->shortName()}()";
+                    $this->fileProblems[$path] = "{$what} ({$symbol->fqn}) is already declared in "
+                        . $this->display($existing->path) . ':' . $this->lineOf($existing)
+                        . '. Rename one of them or put them in different namespaces';
+                    $manifest['files'][$path]['duplicate'] = $this->errorToArray(
+                        $this->located(new CompileError($this->fileProblems[$path], $symbol->offset), $path),
+                    );
+                    $table->markBroken($path, $this->fileProblems[$path]);
+                }
+            }
+            if (!isset($this->fileProblems[$path]) && ($entry['duplicate'] ?? null) !== null) {
+                $manifest['files'][$path]['duplicate'] = null;
+                $manifest['files'][$path]['compiledHash'] = null; // recompile now that it is usable
+            }
+        }
+        $this->table = $table;
+
+        // 3. Compile what is stale
+        foreach ($manifest['files'] as $path => $entry) {
+            $problem = $entry['scanError'] ?? $entry['duplicate'] ?? null;
+            if ($problem !== null) {
+                if ($entry['error'] !== $problem) {
+                    $this->deleteCompiled($entry['compiled']);
+                    $manifest['files'][$path] = ['error' => $problem, 'compiled' => null, 'compiledHash' => null, 'js' => '', 'serverCalls' => [], 'interactive' => []] + $entry;
+                    $changed = true;
+                }
+                continue;
+            }
+            $fresh = $entry['compiledHash'] === $entry['hash']
+                && LookupLog::stillValid($entry['lookups'], $table)
+                && ($entry['compiled'] === null || is_file($this->cacheDir . '/compiled/' . $entry['compiled']));
+            if ($fresh) {
+                continue;
+            }
+            $manifest['files'][$path] = $this->compile($path, $entry, $table);
+            $changed = true;
+        }
+
+        if ($changed || $this->manifest === null) {
+            $this->writeManifest($manifest);
+        }
+        $this->manifest = $manifest;
+    }
+
+    /**
+     * @param array<string, mixed>|null $previous
+     * @return array<string, mixed>
+     */
+    private function scan(string $path, string $source, int $mtime, int $size, string $hash, ?array $previous): array
+    {
+        $entry = [
+            'mtime' => $mtime,
+            'size' => $size,
+            'hash' => $hash,
+            'verifiedAt' => time(),
+            'symbols' => [],
+            'scanError' => null,
+            'duplicate' => null,
+            'error' => null,
+            'compiled' => $previous['compiled'] ?? null,
+            'compiledHash' => null,
+            'lookups' => [],
+            'serverCalls' => [],
+            'interactive' => [],
+            'js' => '',
+        ];
+        try {
+            $unit = SourceUnit::parse($source, $path);
+            $this->checkNamespace($unit);
+            $this->units[$path] = $unit;
+            $entry['symbols'] = array_map(static fn (Symbol $s): array => $s->toArray(), $unit->symbols());
+        } catch (CompileError $e) {
+            $entry['scanError'] = $this->errorToArray($e->withLocation($source, $this->display($path)));
+        }
+        return $entry;
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     * @return array<string, mixed>
+     */
+    private function compile(string $path, array $entry, SymbolTable $table): array
+    {
+        $session = new CompileSession($table, fn (string $p): SourceUnit => $this->unit($p), $this->display(...));
+        $entry['compiledHash'] = $entry['hash'];
+        $this->recompiled[] = $this->display($path);
+        try {
+            $unit = $this->unit($path);
+            $compiled = (new FileCompiler())->compileUnit($unit, $session);
+        } catch (CompileError $e) {
+            $this->deleteCompiled($entry['compiled']);
+            $source = isset($unit) ? $unit->source : (string) @file_get_contents($path);
+            return ['error' => $this->errorToArray($e->withLocation($source, $this->display($path))), 'compiled' => null,
+                'lookups' => $session->log->entries(), 'serverCalls' => [], 'interactive' => [], 'js' => ''] + $entry;
+        }
+
+        $name = $entry['compiled'] ?? self::compiledName($this->display($path), $path);
+        $this->writeAtomic($this->cacheDir . '/compiled/' . $name, $compiled->phpCode);
+        unset($this->loaded[$this->cacheDir . '/compiled/' . $name]);
+
+        $serverCalls = [];
+        foreach ($compiled->serverCalls as $call) {
+            $callers = [];
+            foreach ($call['callers'] as $caller) {
+                [$line] = CompileError::lineColumn($unit->source, $caller['offset']);
+                $callers[] = $this->display($caller['path']) . ':' . $line;
+            }
+            $serverCalls[] = ['fqn' => $call['fqn'], 'callers' => array_values(array_unique($callers))];
+        }
+
+        return [
+            'error' => null,
+            'compiled' => $name,
+            'lookups' => $compiled->lookups,
+            'serverCalls' => $serverCalls,
+            'interactive' => array_values(array_filter(
+                $compiled->componentNames,
+                static fn (string $fqn): bool => str_contains($compiled->jsCode, 'register(' . json_encode($fqn, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . ','),
+            )),
+            'js' => $compiled->jsCode,
+        ] + $entry;
+    }
+
+    private function unit(string $path): SourceUnit
+    {
+        if (!isset($this->units[$path])) {
+            $source = @file_get_contents($path);
+            if ($source === false) {
+                throw new RuntimeException("Cannot read {$path}");
+            }
+            $this->units[$path] = SourceUnit::parse($source, $path);
+        }
+        return $this->units[$path];
+    }
+
+    /** With a namespace prefix configured for a source directory, a file's namespace must follow its folder. */
+    private function checkNamespace(SourceUnit $unit): void
+    {
+        foreach ($this->sources as $root => $prefix) {
+            if ($prefix === null || !str_starts_with($unit->path, $root . DIRECTORY_SEPARATOR)) {
+                continue;
+            }
+            $relativeDir = trim(dirname(substr($unit->path, strlen($root))), DIRECTORY_SEPARATOR . '.');
+            $expected = $prefix . ($relativeDir === '' ? '' : '\\' . str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDir));
+            if (strcasecmp($unit->namespace, $expected) !== 0) {
+                $found = $unit->namespace === '' ? 'no namespace' : "namespace {$unit->namespace}";
+                throw new CompileError("This file declares {$found}, but files in this folder belong to `namespace {$expected};`", 0);
+            }
+            return;
+        }
+    }
+
+    private function lineOf(Symbol $symbol): int
+    {
+        $source = $this->units[$symbol->path]->source ?? @file_get_contents($symbol->path);
+        return is_string($source) ? CompileError::lineColumn($source, $symbol->offset)[0] : 0;
+    }
+
+    private function located(CompileError $e, string $path): CompileError
+    {
+        $source = $this->units[$path]->source ?? @file_get_contents($path);
+        return is_string($source) ? $e->withLocation($source, $this->display($path)) : $e->withPath($this->display($path));
+    }
+
+    /** @param array{name: string, type: string, byRef: bool} $param */
+    private static function browserParamProblem(array $param): ?string
+    {
+        if ($param['byRef']) {
+            return 'is passed by reference, which the browser can\'t do';
+        }
+        $type = strtolower(ltrim($param['type'], '?'));
+        if ($type === '') {
+            return null;
+        }
+        $allowed = ['int', 'float', 'string', 'bool', 'array', 'mixed', 'null', 'true', 'false', 'iterable'];
+        foreach (explode('|', str_replace(['(', ')'], '', $type)) as $part) {
+            if (!in_array(trim($part), $allowed, true)) {
+                return "has type {$param['type']}, which the browser can't send. Use int, float, string, bool, array or mixed";
+            }
+        }
+        return null;
+    }
+
+    /** @return array<string, mixed> */
+    private function manifestOrRefresh(): array
+    {
+        if ($this->manifest === null) {
+            $this->refresh();
+        }
+        return $this->manifest;
+    }
+
+    private function tableOrRefresh(): SymbolTable
+    {
+        if ($this->table === null) {
+            $this->refresh();
+        }
+        return $this->table;
+    }
+
+    /** @param array<string, mixed> $manifest */
+    private function tableFromManifest(array $manifest): SymbolTable
+    {
+        $table = new SymbolTable();
+        foreach ($manifest['files'] as $entry) {
+            if ($entry['error'] !== null) {
+                continue;
+            }
+            foreach ($entry['symbols'] as $data) {
+                $table->add(Symbol::fromArray($data));
+            }
+        }
+        return $table;
+    }
+
+    /** @return array<string, mixed> */
+    private function emptyManifest(): array
+    {
+        return ['version' => self::MANIFEST_VERSION, 'signature' => null, 'frozen' => false, 'files' => []];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function readManifest(): ?array
+    {
+        $file = $this->cacheDir . '/manifest.php';
+        if (!is_file($file)) {
+            return null;
+        }
+        $data = @include $file;
+        return is_array($data) && ($data['version'] ?? null) === self::MANIFEST_VERSION ? $data : null;
+    }
+
+    /** @param array<string, mixed> $manifest */
+    private function writeManifest(array $manifest): void
+    {
+        $this->ensureDir($this->cacheDir);
+        $this->writeAtomic($this->cacheDir . '/manifest.php', "<?php\n\n// Generated by Lyn. Do not edit.\nreturn " . var_export($manifest, true) . ";\n");
+        $this->manifest = $manifest;
+    }
+
+    private function writeAtomic(string $path, string $contents): void
+    {
+        $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (file_put_contents($tmp, $contents) === false || !rename($tmp, $path)) {
+            @unlink($tmp);
+            throw new RuntimeException("Cannot write {$path}");
+        }
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($path, true);
+        }
+    }
+
+    private function deleteCompiled(?string $name): void
+    {
+        if ($name !== null) {
+            @unlink($this->cacheDir . '/compiled/' . $name);
+        }
+    }
+
+    private function ensureDir(string $dir): void
+    {
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new RuntimeException("Cannot create the Lyn cache directory {$dir}");
+        }
+    }
+
+    private static function compiledName(string $displayPath, string $path): string
+    {
+        $slug = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', preg_replace('/\.lyn$/', '', $displayPath)), '_');
+        return substr($slug, -80) . '.' . substr(sha1($path), 0, 10) . '.php';
+    }
+
+    /** @return array<string, mixed> */
+    private function errorToArray(CompileError $e): array
+    {
+        return ['reason' => $e->reason, 'offset' => $e->offset, 'line' => $e->sourceLine, 'column' => $e->sourceColumn, 'path' => $e->sourcePath];
+    }
+
+    /** @param array<string, mixed> $data */
+    private static function errorFromArray(array $data): CompileError
+    {
+        return new CompileError($data['reason'], $data['offset'], $data['line'], $data['column'], $data['path']);
+    }
+
+    private static function absolute(string $root, string $path): string
+    {
+        return str_starts_with($path, '/') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) ? $path : $root . '/' . $path;
+    }
+}

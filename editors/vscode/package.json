@@ -1,0 +1,105 @@
+{
+  "name": "lyn-vscode",
+  "displayName": "Lyn",
+  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets and CLI commands.",
+  "version": "0.2.0",
+  "publisher": "lyn",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "keywords": [
+    "lyn",
+    "php",
+    "jsx",
+    "components"
+  ],
+  "activationEvents": [
+    "onLanguage:lyn"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "lyn",
+        "aliases": [
+          "Lyn",
+          "lyn"
+        ],
+        "extensions": [
+          ".lyn"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lyn",
+        "scopeName": "source.lyn",
+        "path": "./syntaxes/lyn.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lyn",
+        "path": "./snippets/lyn.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "lyn.compilePreview",
+        "title": "Lyn: Compile & Preview PHP + JS",
+        "icon": "$(code)"
+      },
+      {
+        "command": "lyn.build",
+        "title": "Lyn: Build Static HTML + JS (dist/)",
+        "icon": "$(package)"
+      },
+      {
+        "command": "lyn.serve",
+        "title": "Lyn: Start Dev Server",
+        "icon": "$(play)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "lyn.compilePreview",
+          "when": "editorLangId == lyn",
+          "group": "navigation"
+        },
+        {
+          "command": "lyn.serve",
+          "when": "editorLangId == lyn",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Lyn",
+      "properties": {
+        "lyn.phpPath": {
+          "type": "string",
+          "default": "php",
+          "description": "Path to the PHP executable used for Lyn diagnostics and CLI commands."
+        },
+        "lyn.diagnostics.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable live JSX + PHP compilation diagnostics for .lyn files."
+        },
+        "lyn.serve.port": {
+          "type": "number",
+          "default": 8080,
+          "description": "Default port for Lyn dev server."
+        }
+      }
+    }
+  }
+}

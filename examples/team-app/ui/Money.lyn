@@ -1,0 +1,15 @@
+<?php
+
+namespace App\Ui;
+
+// Shared formatting. Used in markup that updates in the browser, so Lyn compiles it to JavaScript too.
+
+function format_money(int $cents, string $currency = 'USD'): string
+{
+    $symbol = match ($currency) {
+        'EUR' => '€',
+        'GBP' => '£',
+        default => '$',
+    };
+    return $symbol . number_format($cents / 100, 2);
+}

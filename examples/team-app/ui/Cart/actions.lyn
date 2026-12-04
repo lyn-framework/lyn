@@ -1,0 +1,34 @@
+<?php
+
+namespace App\Ui\Cart;
+
+use function App\Ui\format_money;
+use Lyn\Runtime\RpcError;
+
+// Server functions for the cart. Nothing marks them: the Cart's event handlers call them, so they run on
+// the server. Anyone can call them with any arguments, so they validate their input.
+
+function place_order(array $quantities): string
+{
+    $total = 0;
+    foreach ($quantities as $sku => $qty) {
+        if (!is_int($qty) || $qty < 0 || $qty > 99) {
+            throw new RpcError("Invalid quantity for {$sku}", 422);
+        }
+        $total += catalog_price((string) $sku) * $qty;
+    }
+    if ($total === 0) {
+        throw new RpcError('Your cart is empty', 422);
+    }
+    return 'Order placed: ' . format_money($total);
+}
+
+// Not called by any handler: stays private to the server.
+function catalog_price(string $sku): int
+{
+    return match ($sku) {
+        'tea' => 450,
+        'mug' => 1200,
+        default => throw new RpcError("Unknown product {$sku}", 404),
+    };
+}

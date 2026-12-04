@@ -1,0 +1,37 @@
+<?php
+
+namespace Site\Ui\Pages\Products;
+
+use Lyn\Page;
+use Lyn\Route;
+use function Site\Ui\{catalog, money};
+
+// #[Route] picks the URL instead of the file name. {sku} fills the required parameter $sku.
+// It still sits in Products/, so it gets the same layouts as the other pages here.
+#[Route('/products/{sku}')]
+function Product(string $sku): mixed
+{
+    if ($sku === 'tea') {
+        Page::redirect(Page::url('Product', ['sku' => 'green-tea']));
+    }
+    $product = catalog()[$sku] ?? Page::notFound();
+    Page::title($product['name']);
+    $qty = state(1);
+    $cart = context('cart', []); // sku => quantity, shared with the layout's cart count
+
+    return (
+        <article>
+            <h1>{$product['name']}</h1>
+            <p>{$product['about']}</p>
+            <p>
+                <button onClick={() => $qty = max(1, $qty - 1)}>-</button>
+                {$qty}
+                <button onClick={() => $qty++}>+</button>
+                {' '}{money($product['price'])} each
+                {' '}<button class="add" onClick={() => $cart[$sku] = ($cart[$sku] ?? 0) + $qty}>Add to cart</button>
+            </p>
+            <p class="in-cart">{($cart[$sku] ?? 0) > 0 ? ($cart[$sku] . ' in your cart') : ''}</p>
+            <p><a href="/products">Back to products</a></p>
+        </article>
+    );
+}

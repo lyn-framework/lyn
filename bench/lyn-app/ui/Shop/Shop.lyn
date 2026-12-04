@@ -1,0 +1,63 @@
+<?php
+
+namespace Bench\Ui\Shop;
+
+use Lyn\Runtime\RpcError;
+
+// The benchmark page: 50 products rendered on the server, and a cart with a counter that changes in the
+// browser and a button that calls a server function. The Laravel versions render the same markup.
+
+function products(): array
+{
+    $out = [];
+    for ($i = 1; $i <= 50; $i++) {
+        $out[] = ['id' => $i, 'name' => "Product {$i}", 'price' => 199 + $i * 37, 'stock' => ($i * 7) % 13];
+    }
+    return $out;
+}
+
+function Shop(): mixed
+{
+    $products = products();
+    return (
+        <main class="shop">
+            <h1>Shop</h1>
+            <table class="products">
+                <thead><tr><th>Name</th><th>Price</th><th>Stock</th></tr></thead>
+                <tbody>
+                    {array_map(fn($p) => (
+                        <tr>
+                            <td>{$p['name']}</td>
+                            <td>{'$' . number_format($p['price'] / 100, 2)}</td>
+                            <td>{$p['stock'] > 0 ? "{$p['stock']} left" : 'Sold out'}</td>
+                        </tr>
+                    ), $products)}
+                </tbody>
+            </table>
+            <Cart />
+        </main>
+    );
+}
+
+function Cart(): mixed
+{
+    $count = state(0);
+    $total = state(0);
+    return (
+        <section class="cart">
+            <p>Items: {$count}</p>
+            <button class="inc" onClick={() => $count++}>+1</button>
+            <button class="add" onClick={() => $total = add_to_cart(7, $count)}>Add to cart</button>
+            <p>Total: {$total}</p>
+        </section>
+    );
+}
+
+// Server function: the "Add to cart" handler calls it.
+function add_to_cart(int $productId, int $quantity): int
+{
+    if ($quantity < 0 || $quantity > 99) {
+        throw new RpcError('Invalid quantity', 422);
+    }
+    return (199 + $productId * 37) * $quantity;
+}

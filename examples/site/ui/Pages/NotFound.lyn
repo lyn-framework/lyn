@@ -1,0 +1,17 @@
+<?php
+
+namespace Site\Ui\Pages;
+
+use Lyn\Page;
+
+// Shown, with status 404, for URLs no page matches and when a page calls Page::notFound()
+function NotFound(): mixed
+{
+    Page::title('Not found');
+    return (
+        <section>
+            <h1>Nothing here</h1>
+            <p>There is no page at {Page::path()}. <a href="/">Go home</a></p>
+        </section>
+    );
+}

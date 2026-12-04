@@ -1,0 +1,34 @@
+{
+    "name": "lyn/lyn",
+    "description": "PHP components with JSX: rendered on the server, updated in the browser, with server functions called straight from event handlers.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["components", "jsx", "ssr", "islands", "laravel", "server functions"],
+    "require": {
+        "php": ">=8.2"
+    },
+    "suggest": {
+        "laravel/framework": "Use Lyn components in Blade views, with server functions behind Laravel's middleware (^11.0 or ^12.0)"
+    },
+    "autoload": {
+        "psr-4": {
+            "Lyn\\": "src/"
+        },
+        "files": [
+            "src/Runtime/helpers.php"
+        ]
+    },
+    "bin": [
+        "bin/lyn"
+    ],
+    "scripts": {
+        "test": "php tests/run.php"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Lyn\\Laravel\\LynServiceProvider"
+            ]
+        }
+    }
+}

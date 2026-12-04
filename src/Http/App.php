@@ -1,0 +1,104 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Http;
+
+use Lyn\Dev\Hmr;
+use Lyn\Integration\Islands;
+use Lyn\Project;
+use Lyn\Routing\Pages;
+use Lyn\Runtime\RpcRequest;
+use Lyn\Runtime\ServerRegistry;
+
+/**
+ * A whole Lyn app without a framework: pages, server functions and the browser runtime.
+ *
+ *     // public/index.php
+ *     require __DIR__ . '/../vendor/autoload.php';
+ *     \Lyn\Http\App::fromConfig(__DIR__ . '/../lyn.json')->run();
+ */
+final class App
+{
+    private readonly Islands $islands;
+    private readonly Pages $pages;
+    private ?Hmr $hmr = null;
+
+    public function __construct(
+        private readonly Project $project,
+        private readonly string $rpcPath = '/_lyn/rpc',
+        private readonly string $runtimePath = '/_lyn/lyn.js',
+        string $lang = 'en',
+    ) {
+        $this->islands = new Islands($project, $rpcPath, $runtimePath);
+        $this->pages = new Pages($this->islands, $lang);
+    }
+
+    public static function fromConfig(string $lynJson): self
+    {
+        return new self(Project::fromConfigFile($lynJson));
+    }
+
+    /**
+     * Development: hot reloading. Saving a .lyn file updates open pages in place, keeping island state;
+     * saving a stylesheet in $publicDir reloads just the stylesheets. `lyn serve` turns it on.
+     */
+    public function hot(?string $publicDir = null): self
+    {
+        $this->hmr = new Hmr($this->project, $publicDir);
+        $this->islands->hmr(Hmr::PATH);
+        return $this;
+    }
+
+    public function project(): Project
+    {
+        return $this->project;
+    }
+
+    /** Handles the current request from PHP's globals and sends the response. */
+    public function run(): void
+    {
+        $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+        $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
+        if (parse_url($uri, PHP_URL_PATH) === $this->rpcPath) {
+            $this->rpc(RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes()))->send();
+            return;
+        }
+        $this->handle($method, $uri)->send();
+    }
+
+    /**
+     * @param array<string, string> $headers lowercase names, for server function calls
+     */
+    public function handle(string $method, string $uri, array $headers = [], string $body = ''): Response
+    {
+        $path = (string) parse_url($uri, PHP_URL_PATH);
+        if ($path === $this->rpcPath) {
+            return $this->rpc(new RpcRequest(strtoupper($method), $headers, $body));
+        }
+        if ($this->hmr !== null && $path === Hmr::PATH) {
+            return $this->hmr->response();
+        }
+        if ($path === $this->runtimePath) {
+            parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
+            $current = ($query['v'] ?? null) === Islands::runtimeVersion($this->project->cacheDir());
+            return new Response(200, [
+                'Content-Type' => 'application/javascript; charset=utf-8',
+                'Cache-Control' => $current ? 'public, max-age=31536000, immutable' : 'no-cache',
+                'X-Content-Type-Options' => 'nosniff',
+            ], Islands::runtimeSource());
+        }
+        return $this->pages->handle($method, $uri);
+    }
+
+    private function rpc(RpcRequest $request): Response
+    {
+        $this->project->boot();
+        $response = ServerRegistry::handle($request);
+        return new Response($response['status'], [
+            'Content-Type' => 'application/json; charset=utf-8',
+            'Cache-Control' => 'no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ] + $response['headers'], ServerRegistry::encodeBody($response));
+    }
+}

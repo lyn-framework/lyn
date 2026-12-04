@@ -1,0 +1,21 @@
+<?php
+
+namespace Site\Ui;
+
+// Plain PHP: pages call it while they render on the server.
+
+/** @return array<string, array{name: string, price: int, about: string}> */
+function catalog(): array
+{
+    return [
+        'green-tea' => ['name' => 'Green tea', 'price' => 450, 'about' => 'Sencha from Shizuoka.'],
+        'black-tea' => ['name' => 'Black tea', 'price' => 390, 'about' => 'Assam, strong and malty.'],
+        'mug' => ['name' => 'Mug', 'price' => 1200, 'about' => 'Stoneware, 350 ml.'],
+        'teapot' => ['name' => 'Teapot', 'price' => 3400, 'about' => 'Cast iron, 0.8 l.'],
+    ];
+}
+
+function money(int $cents): string
+{
+    return '$' . number_format($cents / 100, 2);
+}

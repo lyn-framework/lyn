@@ -1,0 +1,162 @@
+<?php
+
+// Lowercase functions are standard PHP helpers (never treated as components)
+function pluralize(int $count, string $singular, string $plural): string
+{
+    return $count === 1 ? "{$count} {$singular}" : "{$count} {$plural}";
+}
+
+// A plain function that an event handler calls: it runs on the server, called from the browser over RPC
+function pingServer(string $message): string
+{
+    return 'PHP ' . PHP_VERSION . ' received "' . trim($message) . '" at ' . date('H:i:s');
+}
+
+// Capitalized function with no state or events = pure zero-JS SSR component
+function Card(string $title, mixed $children = null): mixed
+{
+    return (
+        <section class="card">
+            <h2>{$title}</h2>
+            <div class="card-body">{$children}</div>
+        </section>
+    );
+}
+
+// Capitalized component with reactive state and event handlers
+function Counter(int $initial = 0, string $label = 'Clicks'): mixed
+{
+    $count = state($initial);
+    $doubled = $count * 2;
+
+    return (
+        <div class="counter">
+            <p class="metric">
+                {$label}: <strong>{$count}</strong> (2x: {$doubled})
+            </p>
+            <div class="actions">
+                <button type="button" onClick={() => $count++}>+1</button>
+                <button type="button" onClick={() => $count--} disabled={$count <= 0}>-1</button>
+                <button type="button" onClick={() => $count = $initial}>Reset</button>
+            </div>
+        </div>
+    );
+}
+
+// Capitalized component with reactive list rendering and input binding
+function TodoList(): mixed
+{
+    $draft = state('');
+    $items = state(['Write PHP components', 'Compile HTML + JS']);
+
+    return (
+        <div class="todo-app">
+            <form
+                class="todo-form"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    if (trim($draft) !== '') {
+                        $items[] = trim($draft);
+                        $draft = '';
+                    }
+                }}
+            >
+                <input
+                    type="text"
+                    placeholder="Add a task..."
+                    value={$draft}
+                    onInput={(e) => $draft = e.target.value}
+                />
+                <button type="submit" disabled={trim($draft) === ''}>Add</button>
+            </form>
+
+            <p class="summary">Total items: {count($items)}</p>
+
+            <ul class="todo-list">
+                {array_map(
+                    fn($item) => (
+                        <li class="todo-item">
+                            <span>{$item}</span>
+                            <button
+                                type="button"
+                                onClick={() => $items = array_values(array_filter($items, fn($t) => $t !== $item))}
+                            >
+                                Remove
+                            </button>
+                        </li>
+                    ),
+                    $items
+                )}
+            </ul>
+        </div>
+    );
+}
+
+function ServerActionDemo(): mixed
+{
+    $input = state('Hello from browser');
+    $reply = state('Click "Call PHP Server" to run pingServer() on the server.');
+
+    return (
+        <div class="server-demo">
+            <div class="todo-form">
+                <input
+                    type="text"
+                    value={$input}
+                    onInput={(e) => $input = e.target.value}
+                />
+                <button
+                    type="button"
+                    onClick={() => $reply = pingServer($input)}
+                >
+                    Call PHP Server
+                </button>
+            </div>
+            <p class="summary">{$reply}</p>
+        </div>
+    );
+}
+
+function App(string $heading = 'Lyn Showcase'): mixed
+{
+    $year = date('Y');
+    $note = pluralize(2, 'island', 'islands');
+
+    return (
+        <main class="container">
+            <style>{'
+                body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 2rem; }
+                .container { max-width: 720px; margin: 0 auto; display: grid; gap: 1.5rem; }
+                .subtitle { color: #94a3b8; margin-top: -0.75rem; }
+                .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 1.25rem; }
+                .card h2 { margin: 0 0 0.75rem; font-size: 1.15rem; color: #38bdf8; }
+                .actions { display: flex; gap: 0.5rem; }
+                button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0.45rem 0.9rem; cursor: pointer; font-weight: 600; }
+                button:disabled { opacity: 0.4; cursor: not-allowed; }
+                input { background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 0.45rem 0.75rem; flex: 1; }
+                .todo-form { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+                .todo-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+                .todo-item { display: flex; justify-content: space-between; align-items: center; background: #0f172a; padding: 0.5rem 0.75rem; border-radius: 8px; }
+                .todo-item button { background: #ef4444; padding: 0.25rem 0.6rem; font-size: 0.85rem; }
+                footer { color: #64748b; font-size: 0.85rem; }
+            '}</style>
+
+            <h1>{$heading}</h1>
+            <p class="subtitle">Capitalized PHP functions compiled into SSR HTML + reactive JS ({$note}).</p>
+
+            <Card title="Reactive Counter">
+                <Counter initial={3} label="Score" />
+            </Card>
+
+            <Card title="Interactive Todo List">
+                <TodoList />
+            </Card>
+
+            <Card title="Server Function (RPC)">
+                <ServerActionDemo />
+            </Card>
+
+            <footer>Built with Lyn &copy; {$year}</footer>
+        </main>
+    );
+}

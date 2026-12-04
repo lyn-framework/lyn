@@ -1,0 +1,8 @@
+/vendor/
+/composer.lock
+/dist/
+.lyn-cache/
+.DS_Store
+*.vsix
+/bench/laravel-app/
+/bench/lyn-app/cache/

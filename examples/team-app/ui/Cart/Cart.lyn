@@ -1,0 +1,37 @@
+<?php
+
+namespace App\Ui\Cart;
+
+use function App\Ui\Design\{Card, Badge};
+use function App\Ui\format_money;
+
+function Cart(array $products): mixed
+{
+    $quantities = state(array_fill_keys(array_keys($products), 0));
+    $message = state('');
+
+    return (
+        <Card title="Your cart">
+            <ul class="cart">
+                {array_map(fn($sku) => (
+                    <li>
+                        <span>{$products[$sku]['name']}</span>
+                        <Badge text={format_money($products[$sku]['price'])} />
+                    </li>
+                ), array_keys($products))}
+            </ul>
+            <p>Tea: {$quantities['tea']} · Mugs: {$quantities['mug']}</p>
+            <button onClick={() => $quantities['tea']++}>Add tea</button>
+            <button onClick={() => $quantities['mug']++}>Add mug</button>
+            <p class="total">Total: {format_money($quantities['tea'] * 450 + $quantities['mug'] * 1200)}</p>
+            <button onClick={() => {
+                try {
+                    $message = place_order($quantities);
+                } catch (\Throwable $e) {
+                    $message = $e->getMessage();
+                }
+            }}>Place order</button>
+            <p>{$message}</p>
+        </Card>
+    );
+}

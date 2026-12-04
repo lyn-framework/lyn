@@ -1,0 +1,45 @@
+<?php
+
+use Illuminate\Support\Facades\Route;
+use Lyn\Laravel\Http\HmrController;
+use Lyn\Laravel\Http\PageController;
+use Lyn\Laravel\Http\RpcController;
+use Lyn\Laravel\Http\RuntimeController;
+use Lyn\Project;
+
+Route::post(config('lyn.rpc.path', '/_lyn/rpc'), RpcController::class)
+    ->middleware(config('lyn.rpc.middleware', ['web']))
+    ->name('lyn.rpc');
+
+Route::get(config('lyn.assets.path', '/_lyn/lyn.js'), RuntimeController::class)
+    ->name('lyn.runtime');
+
+// Hot reloading, in development only (config lyn.hmr)
+if (\Lyn\Laravel\LynServiceProvider::hmrEnabled()) {
+    Route::get(\Lyn\Dev\Hmr::PATH, HmrController::class)->name('lyn.hmr');
+}
+
+// Pages: one Laravel route per page in resources/lyn/Pages (and per #[Route] component). A route your
+// app declares for the same URL wins, since app routes load after this file. After `php artisan route:cache`,
+// new pages appear when you cache again (`php artisan optimize` does both).
+(static function (): void {
+    if (config('lyn.pages.enabled', true) === false) {
+        return;
+    }
+    try {
+        $routes = app(Project::class)->routes();
+    } catch (Throwable $e) {
+        if (app()->runningInConsole()) {
+            return; // artisan keeps working; `php artisan lyn:check` shows the problem
+        }
+        throw $e;
+    }
+    $middleware = config('lyn.pages.middleware', ['web']);
+    foreach ($routes->all() as $page) {
+        Route::get($page->path, PageController::class)->middleware($middleware);
+    }
+    if ($routes->notFound() !== null) {
+        // URLs no route matches render NotFound.lyn (an app's own Route::fallback() replaces this)
+        Route::fallback(PageController::class)->middleware($middleware);
+    }
+})();

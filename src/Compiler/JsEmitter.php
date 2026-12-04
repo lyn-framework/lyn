@@ -1,0 +1,83 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Compiler;
+
+/**
+ * Assembles the browser script of an interactive component from the bindings in its CompileState.
+ */
+final class JsEmitter
+{
+    /**
+     * @param array<string, string> $helpers FQN => JS of the functions compiled to JS that the component's markup calls
+     */
+    public function emitComponentScript(CompileState $state, array $helpers = []): string
+    {
+        if ($state->component === null || !$state->hasAnyInteractiveBindings()) {
+            return '';
+        }
+
+        $compName = json_encode($state->componentFqn(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        $eventLines = [];
+        foreach ($state->events as $ev) {
+            $eventJson = json_encode($ev['event'], JSON_UNESCAPED_UNICODE);
+            $eventLines[] = "    { el: {$ev['el']}, event: {$eventJson}, fn: " . self::indent($ev['js']) . ' }';
+        }
+
+        $textLines = [];
+        foreach ($state->texts as $id => $jsExpr) {
+            $textLines[] = "    {$id}: (s, p) => ({$jsExpr})";
+        }
+
+        $attrLines = [];
+        foreach ($state->attrs as $attr) {
+            $attrName = json_encode($attr['attr'], JSON_UNESCAPED_UNICODE);
+            $attrLines[] = "    { el: {$attr['el']}, attr: {$attrName}, fn: (s, p) => ({$attr['js']}) }";
+        }
+
+        $blockLines = [];
+        foreach ($state->blocks as $id => $jsExpr) {
+            $blockLines[] = "    {$id}: (s, p) => ({$jsExpr})";
+        }
+
+        $eventsStr = $eventLines === [] ? '[]' : "[\n" . implode(",\n", $eventLines) . "\n  ]";
+        $textsStr = $textLines === [] ? '{}' : "{\n" . implode(",\n", $textLines) . "\n  }";
+        $attrsStr = $attrLines === [] ? '[]' : "[\n" . implode(",\n", $attrLines) . "\n  ]";
+        $blocksStr = $blockLines === [] ? '{}' : "{\n" . implode(",\n", $blockLines) . "\n  }";
+
+        $handlersPart = '';
+        if ($state->handlers !== []) {
+            $handlerLines = [];
+            foreach ($state->handlers as $id => $js) {
+                $handlerLines[] = "    {$id}: " . self::indent($js);
+            }
+            $handlersPart = ",\n  handlers: {\n" . implode(",\n", $handlerLines) . "\n  }";
+        }
+
+        // Shared state: variable => context name
+        if ($state->component->contexts !== []) {
+            $handlersPart .= ",\n  context: " . json_encode($state->component->contexts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
+
+        $prelude = '';
+        foreach ($helpers as $fqn => $js) {
+            $prelude .= \Lyn\Compiler\Client\ClientEnv::fnRef($fqn) . " = {$js};\n";
+        }
+
+        return $prelude . <<<JS
+window.__lyn && window.__lyn.register({$compName}, {
+  events: {$eventsStr},
+  texts: {$textsStr},
+  attrs: {$attrsStr},
+  blocks: {$blocksStr}{$handlersPart}
+});
+JS;
+    }
+
+    private static function indent(string $js): string
+    {
+        return str_replace("\n", "\n    ", $js);
+    }
+}

@@ -1,0 +1,24 @@
+<?php
+
+namespace App\Ui;
+
+use function App\Ui\Cart\Cart;
+use function App\Ui\Design\Card;
+
+function App(): mixed
+{
+    $products = [
+        'tea' => ['name' => 'Green tea', 'price' => 450],
+        'mug' => ['name' => 'Mug', 'price' => 1200],
+    ];
+
+    return (
+        <main>
+            <h1>Lyn team app</h1>
+            <Card title="About" tone="muted">
+                <p>Components live in many files and namespaces; each team owns a folder.</p>
+            </Card>
+            <Cart products={$products} />
+        </main>
+    );
+}

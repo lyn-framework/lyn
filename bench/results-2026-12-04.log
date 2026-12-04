@@ -1,0 +1,40 @@
+round 1  Lyn, no framework                      20944 req/s  p50   1.45 ms  p99   4.89 ms  non-2xx 0 
+round 1  Laravel + Blade (not interactive)          2643 req/s  p50  11.05 ms  p99  51.35 ms  non-2xx 0 
+round 1  Laravel + Lyn                           2654 req/s  p50  11.06 ms  p99  40.28 ms  non-2xx 0 
+round 1  Laravel + Livewire                         2245 req/s  p50  13.43 ms  p99  38.89 ms  non-2xx 0 
+round 1  Lyn "Add to cart", no framework        32880 req/s  p50   0.93 ms  p99   2.15 ms  non-2xx 0 
+round 1  Lyn "Add to cart", in Laravel           3210 req/s  p50   9.42 ms  p99  25.97 ms  non-2xx 0 
+round 1  Livewire "+1"                              2725 req/s  p50  11.20 ms  p99  22.92 ms  non-2xx 0 
+round 1  Livewire "Add to cart"                     2753 req/s  p50  10.80 ms  p99  34.43 ms  non-2xx 0 
+round 2  Lyn, no framework                      26819 req/s  p50   1.18 ms  p99   1.73 ms  non-2xx 0 
+round 2  Laravel + Blade (not interactive)          3537 req/s  p50   8.42 ms  p99  21.72 ms  non-2xx 0 
+round 2  Laravel + Lyn                           3512 req/s  p50   8.52 ms  p99  22.92 ms  non-2xx 0 
+round 2  Laravel + Livewire                         2961 req/s  p50  10.31 ms  p99  22.65 ms  non-2xx 0 
+round 2  Lyn "Add to cart", no framework        38099 req/s  p50   0.81 ms  p99   2.05 ms  non-2xx 0 
+round 2  Lyn "Add to cart", in Laravel           3502 req/s  p50   8.62 ms  p99  22.80 ms  non-2xx 0 
+round 2  Livewire "+1"                              2696 req/s  p50  11.24 ms  p99  27.15 ms  non-2xx 0 
+round 2  Livewire "Add to cart"                     2605 req/s  p50  11.84 ms  p99  23.36 ms  non-2xx 0 
+round 3  Lyn, no framework                      26056 req/s  p50   1.20 ms  p99   2.08 ms  non-2xx 0 
+round 3  Laravel + Blade (not interactive)          3553 req/s  p50   8.52 ms  p99  21.72 ms  non-2xx 0 
+round 3  Laravel + Lyn                           3606 req/s  p50   8.47 ms  p99  20.21 ms  non-2xx 0 
+round 3  Laravel + Livewire                         2826 req/s  p50  10.56 ms  p99  27.26 ms  non-2xx 0 
+round 3  Lyn "Add to cart", no framework        35878 req/s  p50   0.84 ms  p99   2.77 ms  non-2xx 0 
+round 3  Lyn "Add to cart", in Laravel           3180 req/s  p50   9.05 ms  p99  41.91 ms  non-2xx 0 
+round 3  Livewire "+1"                              2423 req/s  p50  12.37 ms  p99  31.87 ms  non-2xx 0 
+round 3  Livewire "Add to cart"                     2429 req/s  p50  12.28 ms  p99  81.14 ms  non-2xx 0 
+round 4  Lyn, no framework                      24146 req/s  p50   1.26 ms  p99   3.15 ms  non-2xx 0 
+round 4  Laravel + Blade (not interactive)          2333 req/s  p50  12.82 ms  p99  49.79 ms  non-2xx 0 
+round 4  Laravel + Lyn                           2233 req/s  p50  13.10 ms  p99  52.16 ms  non-2xx 0 
+round 4  Laravel + Livewire                         1835 req/s  p50  16.34 ms  p99  53.56 ms  non-2xx 0 
+round 4  Lyn "Add to cart", no framework        27081 req/s  p50   1.09 ms  p99   5.55 ms  non-2xx 0 
+round 4  Lyn "Add to cart", in Laravel           2457 req/s  p50  12.10 ms  p99  50.21 ms  non-2xx 0 
+round 4  Livewire "+1"                              1800 req/s  p50  16.35 ms  p99  63.41 ms  non-2xx 0 
+round 4  Livewire "Add to cart"                     1747 req/s  p50  16.85 ms  p99  67.15 ms  non-2xx 0 
+round 5  Lyn, no framework                      19296 req/s  p50   1.51 ms  p99   7.59 ms  non-2xx 0 
+round 5  Laravel + Blade (not interactive)          2523 req/s  p50  11.67 ms  p99  40.14 ms  non-2xx 0 
+round 5  Laravel + Lyn                           2743 req/s  p50  10.71 ms  p99  29.79 ms  non-2xx 0 
+round 5  Laravel + Livewire                         2547 req/s  p50  11.87 ms  p99  28.91 ms  non-2xx 0 
+round 5  Lyn "Add to cart", no framework        33921 req/s  p50   0.90 ms  p99   1.56 ms  non-2xx 0 
+round 5  Lyn "Add to cart", in Laravel           3358 req/s  p50   9.10 ms  p99  21.18 ms  non-2xx 0 
+round 5  Livewire "+1"                              2725 req/s  p50  11.15 ms  p99  24.23 ms  non-2xx 0 
+round 5  Livewire "Add to cart"                     2869 req/s  p50  10.62 ms  p99  22.07 ms  non-2xx 0 

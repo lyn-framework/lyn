@@ -1,0 +1,33 @@
+<?php
+
+namespace Site\Ui\Pages\Products;
+
+use Lyn\Page;
+use function Site\Ui\{catalog, money};
+
+// /products. Optional parameters come from the query string, typed: /products?sort=price&q=tea
+function Index(string $sort = 'name', string $q = ''): mixed
+{
+    Page::title($q === '' ? 'Products' : "Products matching {$q}");
+    $items = array_filter(catalog(), fn($p) => $q === '' || stripos($p['name'], $q) !== false);
+    uasort($items, fn($a, $b) => $sort === 'price' ? $a['price'] <=> $b['price'] : strcmp($a['name'], $b['name']));
+
+    return (
+        <section>
+            <h1>Products</h1>
+            <div class="tabs">
+                <a href={Page::url('Index', ['q' => $q])}>By name</a>
+                <a href={Page::url('Index', ['sort' => 'price', 'q' => $q])}>By price</a>
+            </div>
+            <ul class="products">
+                {array_map(fn($sku) => (
+                    <li>
+                        <a href={Page::url('Product', ['sku' => $sku])}>{$items[$sku]['name']}</a>
+                        <span>{money($items[$sku]['price'])}</span>
+                    </li>
+                ), array_keys($items))}
+            </ul>
+            {count($items) === 0 ? <p>No products match “{$q}”.</p> : null}
+        </section>
+    );
+}

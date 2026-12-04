@@ -1,0 +1,1266 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Compiler\Client;
+
+use Lyn\Compiler\Ast\ComponentDefinition;
+use Lyn\Compiler\Ast\JsxAttributeNode;
+use Lyn\Compiler\Ast\JsxElementNode;
+use Lyn\Compiler\Ast\JsxExprNode;
+use Lyn\Compiler\Ast\JsxTextNode;
+use Lyn\Compiler\CompileError;
+use Lyn\Compiler\Project\Symbol;
+use stdClass;
+
+/**
+ * Turns parsed browser code into JavaScript.
+ *
+ * Three modes, which decide what code may do:
+ *  - render:  markup that re-renders in the browser. Runs in PHP too, so it may only use what exists in both:
+ *             state, server-rendered values, supported PHP functions, and file functions (compiled to JS).
+ *  - handler: event handlers. May change state, call file functions (they run on the server), and use browser APIs.
+ *  - helper:  the body of a file function compiled to JS for markup. Same rules as render, plus statements.
+ *
+ * Every emitted expression is either atomic (identifier, member chain, call, literal) or wrapped in
+ * parentheses, so PHP and JS operator precedence never interact.
+ */
+final class Emitter
+{
+    private const SUPERGLOBALS = ['GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV'];
+
+    /** @var list<stdClass> frames: mode, allowAssign, async, lets (array<string,string>), letScope */
+    private array $frames = [];
+
+    /** @var list<array<int, JsxElementNode>> */
+    private array $jsxStack = [];
+
+    /** @var list<array<string, true>> */
+    private array $captureStack = [];
+
+    /** @var array<string, true> lowercase file functions compiled to JS that this code calls */
+    private array $usedHelpers = [];
+
+    /** @var array<string, array<string, mixed>> */
+    private array $derivedAst = [];
+
+    /** @var array<string, true> */
+    private array $derivedActive = [];
+
+    private int $tmpCounter = 0;
+
+    public function __construct(
+        private readonly ClientEnv $env,
+        private readonly ?ComponentDefinition $component,
+    ) {
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Entry points
+
+    /** Compiles a markup expression that re-renders in the browser. */
+    public function renderExpr(JsxExprNode $expr, Scope $scope): string
+    {
+        $ast = $this->parse($expr)->parseExpressionOnly();
+        $this->jsxStack[] = $expr->nestedJsx;
+        $this->pushFrame('render', false);
+        try {
+            return $this->expr($ast, $scope)[0];
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
+    /** Compiles an event handler attribute into "(s, p, e) => { ... }". */
+    public function handler(JsxExprNode $expr, Scope $scope, string $attrName): string
+    {
+        $ast = $this->parse($expr)->parseExpressionOnly();
+        if ($ast['k'] === 'var') {
+            throw new CompileError(
+                "{$attrName}={\${$ast['name']}} passes on a handler received as a prop, which can't be done inside markup that re-renders in the browser",
+                $ast['p'],
+            );
+        }
+        if ($ast['k'] !== 'lambda') {
+            throw new CompileError(
+                "{$attrName} must be an arrow function, for example {$attrName}={() => \$count++}",
+                $ast['p'],
+            );
+        }
+        if (count($ast['params']) > 1) {
+            throw new CompileError("{$attrName} handlers receive one argument (the event), but this one declares " . count($ast['params']), $ast['p']);
+        }
+
+        $this->jsxStack[] = $expr->nestedJsx;
+        $frame = $this->pushFrame('handler', true);
+        $frame->async = $ast['async'];
+        try {
+            $inner = $scope->child();
+            $frame->letScope = $inner;
+            $eventJs = 'e';
+            if ($ast['params'] !== []) {
+                $param = $ast['params'][0];
+                if ($param['default'] !== null || $param['variadic']) {
+                    throw new CompileError('The event parameter cannot have a default value or be variadic', $param['p']);
+                }
+                $eventJs = $param['php'] ? Scope::phpVar($param['name']) : $param['name'];
+                $inner->declare($param['name'], 'js', $eventJs);
+            }
+            $lines = $ast['stmts'] !== null
+                ? $this->statements($ast['stmts'], $inner, 1)
+                : $this->exprStatement($ast['expr'], $inner, 1);
+            $body = $this->withLets($frame, $lines, 1);
+            return ($frame->async ? 'async ' : '') . "(s, p, {$eventJs}) => {\n" . implode("\n", $body) . "\n}";
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
+    /** Compiles a JSX element for client-side rendering. */
+    public function element(JsxElementNode $node, Scope $scope): string
+    {
+        if ($this->frames === []) {
+            $this->pushFrame('render', false);
+            try {
+                return $this->jsxElement($node, $scope);
+            } finally {
+                array_pop($this->frames);
+            }
+        }
+        return $this->jsxElement($node, $scope);
+    }
+
+    public function beginCapture(): void
+    {
+        $this->captureStack[] = [];
+    }
+
+    /** @return list<string> server-rendered variables the code compiled since beginCapture() reads */
+    public function endCapture(): array
+    {
+        $names = array_keys(array_pop($this->captureStack) ?? []);
+        sort($names);
+        return $names;
+    }
+
+    /** @return list<string> lowercase names of file functions compiled to JS that this code calls */
+    public function usedHelpers(): array
+    {
+        return array_keys($this->usedHelpers);
+    }
+
+    /**
+     * @param array{name: string, params: string, paramsOffset: int, body: string, bodyOffset: int, offset: int} $fn
+     * @return array{0: string, 1: list<string>} JS function expression and the file functions it calls
+     */
+    public function compileHelper(array $fn): array
+    {
+        $prefix = 'function (';
+        $middle = ') {';
+        $code = $prefix . $fn['params'] . $middle . $fn['body'] . '}';
+        $pLen = strlen($fn['params']);
+        $map = $this->env->templateToSource;
+        $toSource = static function (int $pos) use ($fn, $pLen, $map): int {
+            $prefixLen = 10;
+            if ($pos < $prefixLen) {
+                return $map($fn['offset']);
+            }
+            if ($pos < $prefixLen + $pLen) {
+                return $map($fn['paramsOffset'] + $pos - $prefixLen);
+            }
+            if ($pos < $prefixLen + $pLen + 3) {
+                return $map($fn['paramsOffset'] + $pLen);
+            }
+            return $map($fn['bodyOffset'] + $pos - ($prefixLen + $pLen + 3));
+        };
+        $ast = (new Parser($code, $toSource))->parseExpressionOnly();
+
+        $this->jsxStack[] = $this->env->topNodes;
+        $frame = $this->pushFrame('helper', true);
+        try {
+            $scope = new Scope();
+            $frame->letScope = $scope;
+            $params = $this->params($ast['params'], $scope);
+            $lines = $this->statements($ast['stmts'], $scope, 1);
+            $body = $this->withLets($frame, $lines, 1);
+            $js = 'function (' . $params . ") {\n" . implode("\n", $body) . "\n}";
+            return [$js, $this->usedHelpers()];
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Frames, scopes, errors
+
+    private function parse(JsxExprNode $expr): Parser
+    {
+        return new Parser($expr->templateExpr, static fn (int $pos): int => $expr->sourceOffset($pos));
+    }
+
+    private function pushFrame(string $mode, bool $allowAssign): stdClass
+    {
+        $frame = new stdClass();
+        $frame->mode = $mode;
+        $frame->allowAssign = $allowAssign;
+        $frame->async = false;
+        $frame->lets = [];
+        $frame->letScope = null;
+        $this->frames[] = $frame;
+        return $frame;
+    }
+
+    private function frame(): stdClass
+    {
+        return $this->frames[count($this->frames) - 1];
+    }
+
+    private function mode(): string
+    {
+        return $this->frame()->mode;
+    }
+
+    /**
+     * @param list<string> $lines
+     * @return list<string>
+     */
+    private function withLets(stdClass $frame, array $lines, int $indent): array
+    {
+        if ($frame->lets === []) {
+            return $lines;
+        }
+        return array_merge([str_repeat('  ', $indent) . 'let ' . implode(', ', array_values($frame->lets)) . ';'], $lines);
+    }
+
+    private function where(): string
+    {
+        return match ($this->mode()) {
+            'handler' => 'event handlers',
+            'helper' => 'functions compiled for the browser',
+            default => 'markup that updates in the browser',
+        };
+    }
+
+    private function componentLabel(): string
+    {
+        return $this->component !== null ? "<{$this->component->name}>" : 'this function';
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Statements
+
+    /**
+     * @param list<array<string, mixed>> $stmts
+     * @return list<string>
+     */
+    private function statements(array $stmts, Scope $scope, int $indent): array
+    {
+        $lines = [];
+        foreach ($stmts as $stmt) {
+            foreach ($this->statement($stmt, $scope, $indent) as $line) {
+                $lines[] = $line;
+            }
+        }
+        return $lines;
+    }
+
+    /**
+     * @param array<string, mixed> $expr
+     * @return list<string>
+     */
+    private function exprStatement(array $expr, Scope $scope, int $indent): array
+    {
+        return [str_repeat('  ', $indent) . $this->expr($expr, $scope, stmt: true)[0] . ';'];
+    }
+
+    /**
+     * @param array<string, mixed> $s
+     * @return list<string>
+     */
+    private function statement(array $s, Scope $scope, int $indent): array
+    {
+        $pad = str_repeat('  ', $indent);
+        switch ($s['k']) {
+            case 'expr':
+                if ($s['x']['k'] === 'throwexpr') {
+                    return [$pad . 'throw ' . $this->throwValue($s['x']['x'], $scope) . ';'];
+                }
+                return $this->exprStatement($s['x'], $scope, $indent);
+            case 'block':
+                return array_merge([$pad . '{'], $this->statements($s['body'], $scope->child(), $indent + 1), [$pad . '}']);
+            case 'if':
+                $lines = [$pad . 'if (' . $this->cond($s['c'], $scope) . ') {'];
+                $lines = array_merge($lines, $this->statements($s['then'], $scope, $indent + 1));
+                foreach ($s['elifs'] as [$c, $body]) {
+                    $lines[] = $pad . '} else if (' . $this->cond($c, $scope) . ') {';
+                    $lines = array_merge($lines, $this->statements($body, $scope, $indent + 1));
+                }
+                if ($s['else'] !== null) {
+                    $lines[] = $pad . '} else {';
+                    $lines = array_merge($lines, $this->statements($s['else'], $scope, $indent + 1));
+                }
+                $lines[] = $pad . '}';
+                return $lines;
+            case 'foreach':
+                [$subject] = $this->expr($s['subject'], $scope);
+                $inner = $scope->child();
+                $val = Scope::phpVar($s['val']);
+                $this->checkLoopVar($s['val'], $scope, $s['p']);
+                $inner->declare($s['val'], 'php', $val);
+                if ($s['key'] !== null) {
+                    $this->checkLoopVar($s['key'], $scope, $s['p']);
+                    $key = Scope::phpVar($s['key']);
+                    $inner->declare($s['key'], 'php', $key);
+                    $head = "for (let [{$key}, {$val}] of __pe.php.entries({$subject})) {";
+                } else {
+                    $head = "for (let {$val} of __pe.php.values({$subject})) {";
+                }
+                return array_merge([$pad . $head], $this->statements($s['body'], $inner, $indent + 1), [$pad . '}']);
+            case 'for':
+                $init = implode(', ', array_map(fn (array $e): string => $this->expr($e, $scope, stmt: true)[0], $s['init']));
+                $conds = array_map(fn (array $e): string => $this->expr($e, $scope)[0], array_slice($s['cond'], 0, -1));
+                $last = $s['cond'] === [] ? '' : $this->cond($s['cond'][count($s['cond']) - 1], $scope);
+                $cond = implode(', ', array_merge($conds, $last === '' ? [] : [$last]));
+                $step = implode(', ', array_map(fn (array $e): string => $this->expr($e, $scope, stmt: true)[0], $s['step']));
+                return array_merge(
+                    [$pad . "for ({$init}; {$cond}; {$step}) {"],
+                    $this->statements($s['body'], $scope, $indent + 1),
+                    [$pad . '}'],
+                );
+            case 'while':
+                return array_merge(
+                    [$pad . 'while (' . $this->cond($s['c'], $scope) . ') {'],
+                    $this->statements($s['body'], $scope, $indent + 1),
+                    [$pad . '}'],
+                );
+            case 'dowhile':
+                return array_merge(
+                    [$pad . 'do {'],
+                    $this->statements($s['body'], $scope, $indent + 1),
+                    [$pad . '} while (' . $this->cond($s['c'], $scope) . ');'],
+                );
+            case 'switch':
+                $tmp = '__sw' . ($this->tmpCounter++);
+                [$subject] = $this->expr($s['subject'], $scope);
+                $lines = [$pad . "{ const {$tmp} = {$subject};", $pad . 'switch (true) {'];
+                foreach ($s['cases'] as $case) {
+                    if ($case['test'] === null) {
+                        $lines[] = $pad . '  default:';
+                    } else {
+                        [$test] = $this->expr($case['test'], $scope);
+                        $lines[] = $pad . "  case __pe.php.eq({$tmp}, {$test}):";
+                    }
+                    $lines = array_merge($lines, $this->statements($case['body'], $scope, $indent + 2));
+                }
+                $lines[] = $pad . '} }';
+                return $lines;
+            case 'return':
+                if ($s['x'] === null) {
+                    return [$pad . 'return;'];
+                }
+                return [$pad . 'return ' . $this->expr($s['x'], $scope)[0] . ';'];
+            case 'break':
+                return [$pad . 'break;'];
+            case 'continue':
+                return [$pad . 'continue;'];
+            case 'throw':
+                return [$pad . 'throw ' . $this->throwValue($s['x'], $scope) . ';'];
+            case 'try':
+                $lines = array_merge([$pad . 'try {'], $this->statements($s['body'], $scope->child(), $indent + 1));
+                if ($s['catch'] !== null) {
+                    $inner = $scope->child();
+                    if ($s['catchVar'] !== null) {
+                        $js = Scope::phpVar($s['catchVar']);
+                        $inner->declare($s['catchVar'], 'error', $js);
+                        $lines[] = $pad . "} catch ({$js}) {";
+                    } else {
+                        $lines[] = $pad . '} catch {';
+                    }
+                    $lines = array_merge($lines, $this->statements($s['catch'], $inner, $indent + 1));
+                }
+                if ($s['finally'] !== null) {
+                    $lines[] = $pad . '} finally {';
+                    $lines = array_merge($lines, $this->statements($s['finally'], $scope->child(), $indent + 1));
+                }
+                $lines[] = $pad . '}';
+                return $lines;
+            case 'unset':
+                $lines = [];
+                foreach ($s['xs'] as $target) {
+                    if ($target['k'] === 'idx' && $target['index'] !== null) {
+                        $obj = $this->target($target['obj'], $scope, 'unset an element of');
+                        [$key] = $this->expr($target['index'], $scope);
+                        $lines[] = $pad . "__pe.php.unset({$obj}, {$key});";
+                    } elseif ($target['k'] === 'prop') {
+                        $obj = $this->target($target['obj'], $scope, 'unset a property of');
+                        $lines[] = $pad . "delete {$obj}." . $target['name'] . ';';
+                    } elseif ($target['k'] === 'var') {
+                        $js = $this->target($target, $scope, 'unset');
+                        $lines[] = $pad . "{$js} = null;";
+                    } else {
+                        throw new CompileError('unset() needs a variable, array element or property', $target['p']);
+                    }
+                }
+                return $lines;
+        }
+        throw new CompileError("Unsupported statement '{$s['k']}' in browser code", $s['p']);
+    }
+
+    private function checkLoopVar(string $name, Scope $scope, int $pos): void
+    {
+        if ($scope->lookup($name) === null && $this->component !== null && isset($this->component->states[$name])) {
+            throw new CompileError("foreach cannot use the state variable \${$name} as its loop variable", $pos);
+        }
+    }
+
+    /** @param array<string, mixed> $x */
+    private function throwValue(array $x, Scope $scope): string
+    {
+        if ($x['k'] === 'newerror') {
+            return $this->newError($x, $scope);
+        }
+        return $this->expr($x, $scope)[0];
+    }
+
+    /** @param array<string, mixed> $n */
+    private function newError(array $n, Scope $scope): string
+    {
+        $msg = '""';
+        if ($n['args'] !== []) {
+            [$js, $type] = $this->expr($n['args'][0]['x'], $scope);
+            $msg = $this->toStr($js, $type);
+        }
+        return "new Error({$msg})";
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Expressions
+
+    /** @param array<string, mixed> $n */
+    private function cond(array $n, Scope $scope): string
+    {
+        [$js, $type] = $this->expr($n, $scope);
+        return $this->toBool($js, $type);
+    }
+
+    private function toBool(string $js, string $type): string
+    {
+        return $type === 'bool' ? $js : "__pe.php.bool({$js})";
+    }
+
+    private function toStr(string $js, string $type): string
+    {
+        return $type === 'str' ? $js : "__pe.php.strval({$js})";
+    }
+
+    /** @param array<string, mixed> $n */
+    private static function isScalarLiteral(array $n): bool
+    {
+        return in_array($n['k'], ['num', 'str', 'bool', 'null', 'tpl'], true)
+            || ($n['k'] === 'unary' && $n['op'] === '-' && $n['x']['k'] === 'num');
+    }
+
+    private static function json(mixed $value): string
+    {
+        return json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @param bool $opt emit member access null-safely (inside isset, empty and the left side of ??)
+     * @param bool $stmt the expression is a statement, so assignments need no parentheses
+     * @param bool $awaited the parent is an explicit await
+     * @return array{0: string, 1: string} JS and its type (num, str, bool, arr, null, any)
+     */
+    private function expr(array $n, Scope $scope, bool $opt = false, bool $stmt = false, bool $awaited = false): array
+    {
+        switch ($n['k']) {
+            case 'num':
+                return [$n['v'], 'num'];
+            case 'str':
+                return [self::json($n['v']), 'str'];
+            case 'bool':
+                return [$n['v'] ? 'true' : 'false', 'bool'];
+            case 'null':
+                return ['null', 'null'];
+            case 'tpl':
+                $parts = [];
+                foreach ($n['parts'] as $part) {
+                    [$js, $type] = $this->expr($part, $scope);
+                    $parts[] = $this->toStr($js, $type);
+                }
+                return $parts === [] ? ['""', 'str'] : ['(' . implode(' + ', $parts) . ')', 'str'];
+            case 'arr':
+                return [$this->arrayLiteral($n, $scope), 'arr'];
+            case 'var':
+                return $this->readVar($n['name'], $n['p'], $scope);
+            case 'ident':
+                return [$this->readIdent($n, $scope), 'any'];
+            case 'idx':
+                if ($n['index'] === null) {
+                    throw new CompileError('[] can only be used to append, as in $items[] = $value', $n['p']);
+                }
+                [$obj] = $this->expr($n['obj'], $scope, $opt);
+                [$key] = $this->expr($n['index'], $scope);
+                return [$obj . ($opt ? '?.' : '') . '[' . $key . ']', 'any'];
+            case 'prop':
+                [$obj] = $this->expr($n['obj'], $scope, $opt);
+                return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
+            case 'call':
+                return $this->call($n, $scope, $awaited);
+            case 'mcall':
+                return $this->methodCall($n, $scope, $opt);
+            case 'ccall':
+                [$callee] = $this->expr($n['callee'], $scope);
+                if ($n['callee']['k'] === 'lambda') {
+                    $callee = '(' . $callee . ')';
+                }
+                return [$callee . '(' . $this->plainArgs($n['args'], $scope, 'this call') . ')', 'any'];
+            case 'not':
+                [$js, $type] = $this->expr($n['x'], $scope);
+                return ['(!' . $this->toBool($js, $type) . ')', 'bool'];
+            case 'unary':
+                [$js, $type] = $this->expr($n['x'], $scope);
+                return ['(' . $n['op'] . $js . ')', 'num'];
+            case 'cast':
+                [$js] = $this->expr($n['x'], $scope);
+                return match ($n['type']) {
+                    'int' => ["__pe.php.intval({$js})", 'num'],
+                    'float' => ["__pe.php.floatval({$js})", 'num'],
+                    'string' => ["__pe.php.strval({$js})", 'str'],
+                    'bool' => ["__pe.php.boolval({$js})", 'bool'],
+                    'array' => ["__pe.php.toArray({$js})", 'arr'],
+                };
+            case 'incdec':
+                $target = $this->target($n['x'], $scope, $n['op'] === '++' ? 'increment' : 'decrement');
+                $js = $n['prefix'] ? $n['op'] . $target : $target . $n['op'];
+                return [$stmt ? $js : '(' . $js . ')', 'num'];
+            case 'bin':
+                return $this->binary($n, $scope);
+            case 'assign':
+                return $this->assign($n, $scope, $stmt);
+            case 'tern':
+                $c = $this->cond($n['c'], $scope);
+                [$t, $tt] = $this->expr($n['t'], $scope);
+                [$f, $ft] = $this->expr($n['f'], $scope);
+                return ["({$c} ? {$t} : {$f})", $tt === $ft ? $tt : 'any'];
+            case 'elvis':
+                [$x] = $this->expr($n['x'], $scope);
+                [$f] = $this->expr($n['f'], $scope);
+                return ["__pe.php.elvis({$x}, () => ({$f}))", 'any'];
+            case 'isset':
+                $checks = [];
+                foreach ($n['xs'] as $x) {
+                    [$js] = $this->expr($x, $scope, opt: true);
+                    $checks[] = "{$js} != null";
+                }
+                return ['(' . implode(' && ', $checks) . ')', 'bool'];
+            case 'empty':
+                [$js] = $this->expr($n['x'], $scope, opt: true);
+                return ["(!__pe.php.bool({$js}))", 'bool'];
+            case 'lambda':
+                return [$this->lambda($n, $scope), 'any'];
+            case 'match':
+                return $this->match($n, $scope);
+            case 'await':
+                if ($this->mode() !== 'handler') {
+                    throw new CompileError("'await' can only be used in event handlers", $n['p']);
+                }
+                $this->frame()->async = true;
+                [$js] = $this->expr($n['x'], $scope, awaited: true);
+                return ["(await {$js})", 'any'];
+            case 'jsx':
+                if ($this->mode() === 'handler') {
+                    throw new CompileError('JSX cannot be used inside an event handler; render markup from state instead', $n['p']);
+                }
+                $map = $this->jsxStack[count($this->jsxStack) - 1] ?? [];
+                if (!isset($map[$n['id']])) {
+                    throw new CompileError('Internal error: unknown JSX placeholder', $n['p']);
+                }
+                return [$this->jsxElement($map[$n['id']], $scope), 'any'];
+            case 'throwexpr':
+                return ['__pe.php.raise(' . $this->throwValue($n['x'], $scope) . ')', 'any'];
+            case 'newerror':
+                return [$this->newError($n, $scope), 'any'];
+        }
+        throw new CompileError("Unsupported expression '{$n['k']}' in browser code", $n['p']);
+    }
+
+    /** @param array<string, mixed> $n */
+    private function arrayLiteral(array $n, Scope $scope): string
+    {
+        $isMap = false;
+        foreach ($n['items'] as $item) {
+            if ($item['key'] !== null) {
+                $isMap = true;
+                break;
+            }
+        }
+        $parts = [];
+        if (!$isMap) {
+            foreach ($n['items'] as $item) {
+                [$js] = $this->expr($item['x'], $scope);
+                $parts[] = ($item['spread'] ? '...' : '') . $js;
+            }
+            return '[' . implode(', ', $parts) . ']';
+        }
+        $nextIndex = 0;
+        foreach ($n['items'] as $item) {
+            [$value] = $this->expr($item['x'], $scope);
+            if ($item['spread']) {
+                $parts[] = '...' . $value;
+                continue;
+            }
+            if ($item['key'] === null) {
+                $parts[] = self::json((string) $nextIndex++) . ': ' . $value;
+                continue;
+            }
+            $key = $item['key'];
+            if ($key['k'] === 'str') {
+                $parts[] = self::json($key['v']) . ': ' . $value;
+                if (ctype_digit($key['v'])) {
+                    $nextIndex = max($nextIndex, (int) $key['v'] + 1);
+                }
+            } elseif ($key['k'] === 'num' && ctype_digit($key['v'])) {
+                $parts[] = self::json($key['v']) . ': ' . $value;
+                $nextIndex = max($nextIndex, (int) $key['v'] + 1);
+            } else {
+                [$keyJs] = $this->expr($key, $scope);
+                $parts[] = '[' . $keyJs . ']: ' . $value;
+            }
+        }
+        return '{' . implode(', ', $parts) . '}';
+    }
+
+    /** @return array{0: string, 1: string} */
+    private function readVar(string $name, int $pos, Scope $scope): array
+    {
+        if ($name === 'this') {
+            throw new CompileError('$this is not available in the browser', $pos);
+        }
+        if (in_array($name, self::SUPERGLOBALS, true)) {
+            throw new CompileError("\${$name} is not available in the browser; read it on the server and pass the value down", $pos);
+        }
+        $hit = $scope->lookup($name);
+        if ($hit !== null) {
+            return [$hit['js'], 'any'];
+        }
+        $c = $this->component;
+        if ($c === null) {
+            throw new CompileError("Undefined variable \${$name}", $pos);
+        }
+        if (isset($c->states[$name])) {
+            return ['s.' . $name, 'any'];
+        }
+        if (isset($c->derived[$name])) {
+            return $this->inlineDerived($name, $pos);
+        }
+        if (isset($c->dependents[$name])) {
+            throw new CompileError(
+                "\${$name} depends on state, but it is assigned in more than one place or inside an if/loop, so it can't be recomputed in the browser."
+                . " Compute it in one assignment at the top of {$this->componentLabel()} (for example with ?: or match), or inline the expression here",
+                $pos,
+            );
+        }
+        if (in_array($name, $c->paramNames, true)
+            && preg_match('/(?<![\w\\\\])\\\\?(?:\w+\\\\)*Handler\b[^,$]*\$' . preg_quote($name, '/') . '\b/', $c->signatureParams)) {
+            throw new CompileError(
+                "\${$name} is an event handler passed in as a prop. It can only be attached to an element as it is"
+                . " (onClick={\${$name}}), not called or read in code that runs in the browser",
+                $pos,
+            );
+        }
+        if (isset($c->locals[$name]) || in_array($name, $c->paramNames, true)) {
+            $top = count($this->captureStack) - 1;
+            if ($top >= 0) {
+                $this->captureStack[$top][$name] = true;
+            }
+            return ['p.' . $name, 'any'];
+        }
+        throw new CompileError("Undefined variable \${$name} in {$this->componentLabel()}", $pos);
+    }
+
+    /** @return array{0: string, 1: string} */
+    private function inlineDerived(string $name, int $pos): array
+    {
+        if (isset($this->derivedActive[$name])) {
+            throw new CompileError("\${$name} is defined in terms of itself", $pos);
+        }
+        $def = $this->component->derived[$name];
+        if (!isset($this->derivedAst[$name])) {
+            $map = $this->env->templateToSource;
+            $base = $def['offset'];
+            $this->derivedAst[$name] = (new Parser($def['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
+        }
+        $this->derivedActive[$name] = true;
+        $this->jsxStack[] = $this->env->topNodes;
+        $this->pushFrame('render', false);
+        try {
+            return $this->expr($this->derivedAst[$name], new Scope());
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+            unset($this->derivedActive[$name]);
+        }
+    }
+
+    /** @param array<string, mixed> $n */
+    private function readIdent(array $n, Scope $scope): string
+    {
+        $name = $n['name'];
+        $hit = $scope->lookup($name);
+        if ($hit !== null && $hit['kind'] !== 'php') {
+            return $hit['js'];
+        }
+        if (isset(Builtins::CONSTANTS[$name])) {
+            return Builtins::CONSTANTS[$name];
+        }
+        if (in_array($name, Builtins::JS_GLOBALS, true)) {
+            if ($this->mode() === 'handler') {
+                return $name;
+            }
+            throw new CompileError("'{$name}' is a browser API and can only be used in event handlers", $n['p']);
+        }
+        if (preg_match('/^[A-Z][A-Z0-9_]*$/', $name)) {
+            throw new CompileError("Constant {$name} is not available in the browser; assign it to a variable in the component and use the variable", $n['p']);
+        }
+        throw new CompileError("Unknown name '{$name}'" . ($this->mode() === 'handler' ? ' (did you mean $' . $name . '?)' : ''), $n['p']);
+    }
+
+    /**
+     * Resolves an assignment target and checks it may be written here.
+     *
+     * @param array<string, mixed> $n
+     */
+    private function target(array $n, Scope $scope, string $verb): string
+    {
+        if ($n['k'] === 'idx') {
+            $obj = $this->target($n['obj'], $scope, $verb);
+            if ($n['index'] === null) {
+                throw new CompileError("Cannot {$verb} an append ([]) target", $n['p']);
+            }
+            [$key] = $this->expr($n['index'], $scope);
+            return "{$obj}[{$key}]";
+        }
+        if ($n['k'] === 'prop') {
+            $obj = $this->target($n['obj'], $scope, $verb);
+            return $obj . '.' . $n['name'];
+        }
+        if ($n['k'] !== 'var') {
+            throw new CompileError("Cannot {$verb} this expression", $n['p']);
+        }
+
+        $name = $n['name'];
+        $hit = $scope->lookup($name);
+        if ($hit !== null) {
+            if ($hit['kind'] === 'js' || $hit['kind'] === 'error') {
+                return $hit['js'];
+            }
+            if (!$this->frame()->allowAssign) {
+                throw new CompileError("Assignments are not allowed in {$this->where()}", $n['p']);
+            }
+            return $hit['js'];
+        }
+
+        $c = $this->component;
+        if ($c !== null && isset($c->states[$name])) {
+            if ($this->mode() !== 'handler') {
+                throw new CompileError("State \${$name} can only change in event handlers, not in {$this->where()}", $n['p']);
+            }
+            return 's.' . $name;
+        }
+        if ($c !== null && (isset($c->derived[$name]) || isset($c->dependents[$name]))) {
+            throw new CompileError("\${$name} is computed from state, so it can't be changed directly; change the state it depends on", $n['p']);
+        }
+        if ($c !== null && (isset($c->locals[$name]) || in_array($name, $c->paramNames, true))) {
+            throw new CompileError(
+                "\${$name} was computed on the server when the page rendered and can't change in the browser. Use \${$name} = state(...) for values that change",
+                $n['p'],
+            );
+        }
+        if (in_array($name, self::SUPERGLOBALS, true) || $name === 'this') {
+            throw new CompileError("\${$name} is not available in the browser", $n['p']);
+        }
+
+        // A new local variable of the current function
+        $frame = $this->frame();
+        if (!$frame->allowAssign) {
+            throw new CompileError("Assignments are not allowed in {$this->where()}", $n['p']);
+        }
+        $js = Scope::phpVar($name);
+        $frame->lets[$name] = $js;
+        ($frame->letScope ?? $scope)->declare($name, 'php', $js);
+        return $js;
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function assign(array $n, Scope $scope, bool $stmt): array
+    {
+        $op = $n['op'];
+        $targetNode = $n['target'];
+
+        // $items[] = $value  →  items = append(items, value), so the change is a plain assignment
+        if ($targetNode['k'] === 'idx' && $targetNode['index'] === null) {
+            if ($op !== '=') {
+                throw new CompileError("'{$op}' cannot be used with [] (append)", $n['p']);
+            }
+            $base = $this->target($targetNode['obj'], $scope, 'append to');
+            [$value] = $this->expr($n['value'], $scope);
+            $js = "{$base} = __pe.php.append({$base}, {$value})";
+            return [$stmt ? $js : '(' . $js . ')', 'arr'];
+        }
+
+        [$value, $vType] = $this->expr($n['value'], $scope);
+        $target = $this->target($targetNode, $scope, 'assign to');
+
+        $js = match ($op) {
+            '=' => "{$target} = {$value}",
+            '.=' => "{$target} = (__pe.php.strval({$target}) + " . $this->toStr($value, $vType) . ')',
+            '+=' => "{$target} = __pe.php.add({$target}, {$value})",
+            '??=' => "{$target} ??= {$value}",
+            default => "{$target} {$op} {$value}",
+        };
+        $type = match ($op) {
+            '=' => $vType,
+            '.=' => 'str',
+            '??=' => 'any',
+            default => 'num',
+        };
+        return [$stmt ? $js : '(' . $js . ')', $type];
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function binary(array $n, Scope $scope): array
+    {
+        $op = $n['op'];
+
+        if ($op === '.') {
+            $parts = [];
+            // The sides, not $n: a parenthesized ($a . $b) is not flattened into its parent, so flattening $n
+            // itself would hand the same node back here forever
+            foreach (array_merge($this->flattenConcat($n['l']), $this->flattenConcat($n['r'])) as $part) {
+                [$js, $type] = $this->expr($part, $scope);
+                $parts[] = $this->toStr($js, $type);
+            }
+            return ['(' . implode(' + ', $parts) . ')', 'str'];
+        }
+
+        if ($op === '??') {
+            [$l] = $this->expr($n['l'], $scope, opt: true);
+            [$r] = $this->expr($n['r'], $scope);
+            return ["({$l} ?? {$r})", 'any'];
+        }
+
+        [$l, $lt] = $this->expr($n['l'], $scope);
+        [$r, $rt] = $this->expr($n['r'], $scope);
+
+        switch ($op) {
+            case '&&':
+            case 'and':
+                return ['(' . $this->toBool($l, $lt) . ' && ' . $this->toBool($r, $rt) . ')', 'bool'];
+            case '||':
+            case 'or':
+                return ['(' . $this->toBool($l, $lt) . ' || ' . $this->toBool($r, $rt) . ')', 'bool'];
+            case 'xor':
+                return ['(' . $this->toBool($l, $lt) . ' !== ' . $this->toBool($r, $rt) . ')', 'bool'];
+            case '+':
+                if ($lt === 'num' && $rt === 'num') {
+                    return ["({$l} + {$r})", 'num'];
+                }
+                return ["__pe.php.add({$l}, {$r})", $lt === 'arr' || $rt === 'arr' ? 'arr' : 'num'];
+            case '-':
+            case '*':
+            case '/':
+            case '%':
+            case '**':
+            case '&':
+            case '|':
+            case '^':
+            case '<<':
+            case '>>':
+                return ["({$l} {$op} {$r})", 'num'];
+            case '==':
+                return ["__pe.php.eq({$l}, {$r})", 'bool'];
+            case '!=':
+                return ["(!__pe.php.eq({$l}, {$r}))", 'bool'];
+            case '===':
+            case '!==':
+                if (self::isScalarLiteral($n['l']) || self::isScalarLiteral($n['r'])) {
+                    return ["({$l} {$op} {$r})", 'bool'];
+                }
+                $same = "__pe.php.same({$l}, {$r})";
+                return [$op === '===' ? $same : "(!{$same})", 'bool'];
+            case '<':
+            case '>':
+            case '<=':
+            case '>=':
+                if (($lt === 'num' || $n['l']['k'] === 'num') || ($rt === 'num' || $n['r']['k'] === 'num')) {
+                    return ["({$l} {$op} {$r})", 'bool'];
+                }
+                return ["(__pe.php.cmp({$l}, {$r}) {$op} 0)", 'bool'];
+            case '<=>':
+                return ["__pe.php.cmp({$l}, {$r})", 'num'];
+        }
+        throw new CompileError("Operator '{$op}' is not supported in browser code", $n['p']);
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return list<array<string, mixed>>
+     */
+    private function flattenConcat(array $n): array
+    {
+        if ($n['k'] === 'bin' && $n['op'] === '.' && empty($n['paren'])) {
+            return array_merge($this->flattenConcat($n['l']), $this->flattenConcat($n['r']));
+        }
+        return [$n];
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function match(array $n, Scope $scope): array
+    {
+        $tmp = '__m' . ($this->tmpCounter++);
+        [$subject] = $this->expr($n['subject'], $scope);
+        $default = null;
+        $chain = '';
+        $closers = 0;
+        foreach ($n['arms'] as $arm) {
+            [$value] = $this->expr($arm['x'], $scope);
+            if ($arm['conds'] === null) {
+                $default = $value;
+                continue;
+            }
+            $tests = [];
+            foreach ($arm['conds'] as $cond) {
+                [$c] = $this->expr($cond, $scope);
+                $tests[] = self::isScalarLiteral($cond) ? "{$tmp} === {$c}" : "__pe.php.same({$tmp}, {$c})";
+            }
+            $chain .= '(' . implode(' || ', $tests) . ") ? {$value} : ";
+            $closers++;
+        }
+        $chain .= $default ?? "__pe.php.unhandledMatch({$tmp})";
+        return ["(({$tmp}) => ({$chain}))({$subject})", 'any'];
+    }
+
+    /** @param array<string, mixed> $n */
+    private function lambda(array $n, Scope $scope): string
+    {
+        $parent = $this->frame();
+        if ($n['style'] === 'js' && $parent->mode !== 'handler') {
+            throw new CompileError('Use fn($x) => ... for arrow functions here; (x) => ... is only allowed in event handlers', $n['p']);
+        }
+        $frame = $this->pushFrame($parent->mode, true);
+        $frame->async = $n['async'];
+        try {
+            $inner = $scope->child();
+            $frame->letScope = $inner;
+            foreach ($n['uses'] ?? [] as $use) {
+                $this->readVar($use['name'], $use['p'], $scope);
+            }
+            $params = $this->params($n['params'], $inner);
+            if ($n['expr'] !== null) {
+                [$body] = $this->expr($n['expr'], $inner);
+                if ($frame->lets !== []) {
+                    $js = "({$params}) => { let " . implode(', ', array_values($frame->lets)) . "; return {$body}; }";
+                } else {
+                    $js = "({$params}) => ({$body})";
+                }
+            } else {
+                $lines = $this->statements($n['stmts'], $inner, 1);
+                $js = "({$params}) => {\n" . implode("\n", $this->withLets($frame, $lines, 1)) . "\n}";
+            }
+            return ($frame->async ? 'async ' : '') . $js;
+        } finally {
+            array_pop($this->frames);
+        }
+    }
+
+    /** @param list<array{name: string, php: bool, default: array<string, mixed>|null, variadic: bool, p: int}> $params */
+    private function params(array $params, Scope $scope): string
+    {
+        $out = [];
+        foreach ($params as $param) {
+            $js = $param['php'] ? Scope::phpVar($param['name']) : $param['name'];
+            $scope->declare($param['name'], $param['php'] ? 'php' : 'js', $js);
+            $piece = ($param['variadic'] ? '...' : '') . $js;
+            if ($param['default'] !== null) {
+                [$default] = $this->expr($param['default'], $scope);
+                $piece .= ' = ' . $default;
+            }
+            $out[] = $piece;
+        }
+        return implode(', ', $out);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Calls
+
+    /**
+     * @param list<array{name: string|null, x: array<string, mixed>, spread: bool}> $args
+     */
+    private function plainArgs(array $args, Scope $scope, string $what): string
+    {
+        $out = [];
+        foreach ($args as $arg) {
+            if ($arg['name'] !== null) {
+                throw new CompileError("Named arguments are not supported for {$what} in browser code", $arg['x']['p']);
+            }
+            [$js] = $this->expr($arg['x'], $scope);
+            $out[] = ($arg['spread'] ? '...' : '') . $js;
+        }
+        return implode(', ', $out);
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function call(array $n, Scope $scope, bool $awaited): array
+    {
+        $written = $n['name'];
+        $name = ltrim($written, '\\');
+        $lower = strtolower($name);
+
+        // Functions declared in .lyn files: in handlers they run on the server, in markup they are compiled to JS
+        $symbol = $this->env->resolve($written);
+        if ($symbol !== null) {
+            if ($symbol->isComponent()) {
+                throw new CompileError("{$symbol->shortName()} is a component; render it with <{$symbol->shortName()} /> in markup instead of calling it", $n['p']);
+            }
+            if ($this->mode() === 'handler') {
+                return $this->serverCall($n, $symbol, $scope, $awaited);
+            }
+            $this->env->requireHelper($symbol, $n['p']);
+            $this->usedHelpers[$symbol->key()] = true;
+            return [ClientEnv::fnRef($symbol->fqn) . '(' . $this->plainArgs($n['args'], $scope, "{$symbol->shortName()}()") . ')', 'any'];
+        }
+
+        $qualified = str_contains($name, '\\');
+        if (!$qualified && in_array($name, Builtins::JS_FUNCTIONS, true)) {
+            if ($this->mode() !== 'handler') {
+                throw new CompileError("{$name}() is a browser API and can only be used in event handlers", $n['p']);
+            }
+            return [$name . '(' . $this->plainArgs($n['args'], $scope, "{$name}()") . ')', 'any'];
+        }
+
+        // navigate('/path'): go to another page (in place when the app navigates in the browser)
+        if (!$qualified && $lower === 'navigate') {
+            if ($this->mode() !== 'handler') {
+                throw new CompileError('navigate() changes the page, so it can only be used in event handlers', $n['p']);
+            }
+            return ['window.__lyn.navigate(' . $this->plainArgs($n['args'], $scope, 'navigate()') . ')', 'any'];
+        }
+
+        $builtin = $qualified ? null : Builtins::get($lower);
+        if ($builtin !== null) {
+            return $this->builtinCall($n, $lower, $builtin, $scope);
+        }
+
+        if ($lower === 'state' || $lower === 'usestate' || $lower === 'context') {
+            $fn = $lower === 'context' ? 'context' : 'state';
+            throw new CompileError("{$fn}() can only be used as \$name = {$fn}(...) at the top level of a component", $n['p']);
+        }
+
+        $hint = match ($this->mode()) {
+            'handler' => 'Event handlers can call functions declared in .lyn files (they run on the server), the PHP functions Lyn supports in the browser, and browser APIs.',
+            'helper' => 'Compute this value on the server instead, or call the function from an event handler, where it runs on the server.',
+            default => 'Markup that updates in the browser can call functions declared in .lyn files and the PHP functions Lyn supports in the browser. Compute this value on the server instead, or call it from an event handler, where it runs on the server.',
+        };
+        if (!$qualified && function_exists($lower)) {
+            throw new CompileError("PHP's {$name}() is not available in the browser. {$hint}", $n['p']);
+        }
+        $projectHint = $this->env->unknownHint($written, Symbol::FUNCTION);
+        if ($projectHint !== '') {
+            throw new CompileError("Function {$written}() is not defined.{$projectHint}", $n['p']);
+        }
+        throw new CompileError("Function {$written}() is not defined. {$hint}", $n['p']);
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @param array{0: int, 1: int, 2: string, 3: list<int>, 4: bool} $spec
+     * @return array{0: string, 1: string}
+     */
+    private function builtinCall(array $n, string $lower, array $spec, Scope $scope): array
+    {
+        [$min, $max, $returns, $callables, $mutates] = $spec;
+        $args = $n['args'];
+        $hasSpread = false;
+        foreach ($args as $arg) {
+            if ($arg['name'] !== null) {
+                throw new CompileError("Named arguments are not supported for {$n['name']}() in browser code", $arg['x']['p']);
+            }
+            $hasSpread = $hasSpread || $arg['spread'];
+        }
+        $count = count($args);
+        if (!$hasSpread && ($count < $min || ($max >= 0 && $count > $max))) {
+            $expected = $max === $min ? (string) $min : ($max < 0 ? "at least {$min}" : "{$min} to {$max}");
+            throw new CompileError("{$n['name']}() takes {$expected} argument" . ($expected === '1' ? '' : 's') . ", {$count} given", $n['p']);
+        }
+
+        $out = [];
+        foreach ($args as $i => $arg) {
+            if ($i === 0 && $mutates) {
+                $out[] = $this->target($arg['x'], $scope, "pass by reference to {$n['name']}()");
+                continue;
+            }
+            if (in_array($i, $callables, true) && $arg['x']['k'] === 'str') {
+                $out[] = $this->callableString($arg['x']);
+                continue;
+            }
+            [$js] = $this->expr($arg['x'], $scope);
+            $out[] = ($arg['spread'] ? '...' : '') . $js;
+        }
+
+        return ['__pe.php.' . Builtins::jsName($lower) . '(' . implode(', ', $out) . ')', $returns];
+    }
+
+    /** A callable given as a string, as in array_map('trim', $items). */
+    private function callableString(array $node): string
+    {
+        $name = $node['v'];
+        $lower = strtolower($name);
+        if (Builtins::get($lower) !== null) {
+            return '((...a) => __pe.php.' . Builtins::jsName($lower) . '(...a))';
+        }
+        // String callables are always fully qualified in PHP
+        $symbol = $this->env->resolve('\\' . ltrim($name, '\\'));
+        if ($symbol !== null && !$symbol->isComponent() && $this->mode() !== 'handler') {
+            $this->env->requireHelper($symbol, $node['p']);
+            $this->usedHelpers[$symbol->key()] = true;
+            return '((...a) => ' . ClientEnv::fnRef($symbol->fqn) . '(...a))';
+        }
+        throw new CompileError("'{$name}' cannot be used as a callback in browser code; pass fn(\$x) => ... instead", $node['p']);
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function serverCall(array $n, Symbol $fn, Scope $scope, bool $awaited): array
+    {
+        $this->env->markServerCall($fn, $n['p']);
+        $canonical = $fn->fqn;
+        $this->frame()->async = true;
+        $positional = [];
+        $named = [];
+        foreach ($n['args'] as $arg) {
+            [$js] = $this->expr($arg['x'], $scope);
+            if ($arg['name'] !== null) {
+                $named[] = self::json($arg['name']) . ': ' . $js;
+            } elseif ($named !== []) {
+                throw new CompileError('Positional arguments cannot follow named arguments', $arg['x']['p']);
+            } else {
+                $positional[] = ($arg['spread'] ? '...' : '') . $js;
+            }
+        }
+        if ($named !== [] && $positional !== []) {
+            throw new CompileError("Mixing positional and named arguments is not supported when calling {$canonical}() from the browser", $n['p']);
+        }
+        $argsJs = $named !== [] ? '{' . implode(', ', $named) . '}' : '[' . implode(', ', $positional) . ']';
+        $call = 'window.__lyn.callServer(' . self::json($canonical) . ', ' . $argsJs . ')';
+        return [$awaited ? $call : "(await {$call})", 'any'];
+    }
+
+    /**
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function methodCall(array $n, Scope $scope, bool $opt): array
+    {
+        $root = $n['obj'];
+        while (in_array($root['k'], ['prop', 'idx', 'mcall'], true)) {
+            $root = $root['obj'];
+        }
+        $kind = null;
+        if ($root['k'] === 'var' || $root['k'] === 'ident') {
+            $hit = $scope->lookup($root['name']);
+            $kind = $hit['kind'] ?? null;
+            if ($kind === null && $root['k'] === 'ident' && in_array($root['name'], Builtins::JS_GLOBALS, true)) {
+                $kind = 'js';
+            }
+        }
+
+        [$obj] = $this->expr($n['obj'], $scope, $opt);
+        $dot = $opt || $n['nullsafe'] ? '?.' : '.';
+
+        if ($kind === 'error' && $n['obj']['k'] === 'var') {
+            $method = strtolower($n['name']);
+            if ($method === 'getmessage') {
+                return ["{$obj}.message", 'str'];
+            }
+            if ($method === 'getcode') {
+                return ["({$obj}.status ?? 0)", 'num'];
+            }
+            throw new CompileError("Only getMessage() and getCode() can be called on a caught error in the browser", $n['p']);
+        }
+        if ($kind !== 'js') {
+            throw new CompileError(
+                "Method calls on PHP values (->{$n['name']}()) are not available in the browser; only the event and browser APIs have methods there",
+                $n['p'],
+            );
+        }
+        if ($this->mode() !== 'handler') {
+            throw new CompileError("Method calls can only be used in event handlers", $n['p']);
+        }
+        return [$obj . $dot . $n['name'] . '(' . $this->plainArgs($n['args'], $scope, "{$n['name']}()") . ')', 'any'];
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // JSX rendered in the browser
+
+    private function jsxElement(JsxElementNode $node, Scope $scope): string
+    {
+        if ($node->isComponent) {
+            throw new CompileError(
+                "<{$node->tag}> is inside markup that re-renders in the browser, where components can't be rendered yet."
+                . " Use plain HTML elements here, or move the repeated markup into <{$node->tag}> itself",
+                $node->offset,
+            );
+        }
+
+        $children = [];
+        foreach ($node->children as $child) {
+            if ($child instanceof JsxTextNode) {
+                $children[] = self::json($child->text);
+            } elseif ($child instanceof JsxExprNode) {
+                $children[] = $this->renderExpr($child, $scope);
+            } elseif ($child instanceof JsxElementNode) {
+                $children[] = $this->jsxElement($child, $scope);
+            }
+        }
+
+        if ($node->isFragment) {
+            return '__pe.frag(' . implode(', ', $children) . ')';
+        }
+
+        $attrs = [];
+        foreach ($node->attributes as $attr) {
+            $key = self::json($attr->name);
+            if ($attr->kind === JsxAttributeNode::KIND_BOOL) {
+                $attrs[] = "{$key}: true";
+            } elseif ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                $attrs[] = "{$key}: " . self::json($attr->value);
+            } elseif ($attr->isEventHandler()) {
+                $attrs[] = "{$key}: " . $this->handler($attr->expr, $scope, $attr->name);
+            } else {
+                $attrs[] = "{$key}: " . $this->renderExpr($attr->expr, $scope);
+            }
+        }
+        $attrsJs = $attrs === [] ? 'null' : '{ ' . implode(', ', $attrs) . ' }';
+
+        return '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+    }
+}

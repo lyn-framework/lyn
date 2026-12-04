@@ -1,0 +1,11 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require_once dirname(__DIR__) . '/src/Autoloader.php';
+
+\Lyn\Autoloader::register();
+
+$app = new \Lyn\Cli\Application();
+exit($app->run($argv));
