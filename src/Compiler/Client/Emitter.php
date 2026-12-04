@@ -183,7 +183,7 @@ final class Emitter
             $scope = new Scope();
             $frame->letScope = $scope;
             $params = $this->params($ast['params'], $scope);
-            $lines = $this->statements($ast['stmts'], $scope, 1);
+            $lines = array_merge($this->paramCopies($ast['params'], $ast['stmts'], '  '), $this->statements($ast['stmts'], $scope, 1));
             $body = $this->withLets($frame, $lines, 1);
             $js = 'function (' . $params . ") {\n" . implode("\n", $body) . "\n}";
             return [$js, $this->usedHelpers()];
@@ -318,7 +318,9 @@ final class Emitter
                 } else {
                     $head = "for (let {$val} of __pe.php.values({$subject})) {";
                 }
-                return array_merge([$pad . $head], $this->statements($s['body'], $inner, $indent + 1), [$pad . '}']);
+                // The loop variable is a copy in PHP: changing it in place leaves the array alone
+                $copy = isset(self::mutatedVars($s['body'])[$s['val']]) ? [$pad . "  {$val} = __pe.php.copy({$val});"] : [];
+                return array_merge([$pad . $head], $copy, $this->statements($s['body'], $inner, $indent + 1), [$pad . '}']);
             case 'for':
                 $init = implode(', ', array_map(fn (array $e): string => $this->expr($e, $scope, stmt: true)[0], $s['init']));
                 $conds = array_map(fn (array $e): string => $this->expr($e, $scope)[0], array_slice($s['cond'], 0, -1));
@@ -393,7 +395,7 @@ final class Emitter
                     if ($target['k'] === 'idx' && $target['index'] !== null) {
                         $obj = $this->target($target['obj'], $scope, 'unset an element of');
                         [$key] = $this->expr($target['index'], $scope);
-                        $lines[] = $pad . "__pe.php.unset({$obj}, {$key});";
+                        $lines[] = $pad . "{$obj} = __pe.php.unset({$obj}, {$key});";
                     } elseif ($target['k'] === 'prop') {
                         $obj = $this->target($target['obj'], $scope, 'unset a property of');
                         $lines[] = $pad . "delete {$obj}." . $target['name'] . ';';
@@ -746,6 +748,17 @@ final class Emitter
             return "{$obj}[{$key}]";
         }
         if ($n['k'] === 'prop') {
+            // A property of a browser value: document.getElementById('x').innerHTML = ..., el.value = ...
+            if ($this->mode() === 'handler' && in_array($n['obj']['k'], ['mcall', 'call', 'ident'], true)) {
+                $root = $n['obj'];
+                while (in_array($root['k'], ['prop', 'idx', 'mcall'], true)) {
+                    $root = $root['obj'];
+                }
+                if ($root['k'] === 'ident' && (in_array($root['name'], Builtins::JS_GLOBALS, true) || ($scope->lookup($root['name'])['kind'] ?? null) === 'js')) {
+                    [$obj] = $this->expr($n['obj'], $scope);
+                    return $obj . '.' . $n['name'];
+                }
+            }
             $obj = $this->target($n['obj'], $scope, $verb);
             return $obj . '.' . $n['name'];
         }
@@ -811,8 +824,8 @@ final class Emitter
                 throw new CompileError("'{$op}' cannot be used with [] (append)", $n['p']);
             }
             $base = $this->target($targetNode['obj'], $scope, 'append to');
-            [$value] = $this->expr($n['value'], $scope);
-            $js = "{$base} = __pe.php.append({$base}, {$value})";
+            [$value, $vType] = $this->expr($n['value'], $scope);
+            $js = "{$base} = __pe.php.append({$base}, " . $this->copied($value, $vType, $n['value'], $scope) . ')';
             return [$stmt ? $js : '(' . $js . ')', 'arr'];
         }
 
@@ -820,7 +833,7 @@ final class Emitter
         $target = $this->target($targetNode, $scope, 'assign to');
 
         $js = match ($op) {
-            '=' => "{$target} = {$value}",
+            '=' => "{$target} = " . $this->copied($value, $vType, $n['value'], $scope),
             '.=' => "{$target} = (__pe.php.strval({$target}) + " . $this->toStr($value, $vType) . ')',
             '+=' => "{$target} = __pe.php.add({$target}, {$value})",
             '??=' => "{$target} ??= {$value}",
@@ -847,9 +860,26 @@ final class Emitter
             $parts = [];
             // The sides, not $n: a parenthesized ($a . $b) is not flattened into its parent, so flattening $n
             // itself would hand the same node back here forever
+            $prev = null;
             foreach (array_merge($this->flattenConcat($n['l']), $this->flattenConcat($n['r'])) as $part) {
-                [$js, $type] = $this->expr($part, $scope);
+                try {
+                    [$js, $type] = $this->expr($part, $scope);
+                } catch (CompileError $e) {
+                    // $el.value reads as $el . value in PHP: say how to read a property
+                    $root = $part;
+                    while (in_array($root['k'], ['prop', 'idx', 'mcall'], true)) {
+                        $root = $root['obj'];
+                    }
+                    if (($prev['k'] ?? null) === 'var' && $root['k'] === 'ident' && str_starts_with($e->reason, 'Unknown name')) {
+                        throw new CompileError(
+                            "In PHP, \${$prev['name']}.{$root['name']} joins strings; to use a property or method of a browser value write \${$prev['name']}->{$root['name']}",
+                            $root['p'],
+                        );
+                    }
+                    throw $e;
+                }
                 $parts[] = $this->toStr($js, $type);
+                $prev = $part;
             }
             return ['(' . implode(' + ', $parts) . ')', 'str'];
         }
@@ -970,21 +1000,124 @@ final class Emitter
                 $this->readVar($use['name'], $use['p'], $scope);
             }
             $params = $this->params($n['params'], $inner);
+            $copies = $this->paramCopies($n['params'], $n['expr'] ?? $n['stmts'], '');
             if ($n['expr'] !== null) {
                 [$body] = $this->expr($n['expr'], $inner);
-                if ($frame->lets !== []) {
-                    $js = "({$params}) => { let " . implode(', ', array_values($frame->lets)) . "; return {$body}; }";
+                if ($frame->lets !== [] || $copies !== []) {
+                    $lets = $frame->lets !== [] ? 'let ' . implode(', ', array_values($frame->lets)) . '; ' : '';
+                    $js = "({$params}) => { {$lets}" . implode(' ', $copies) . ($copies !== [] ? ' ' : '') . "return {$body}; }";
                 } else {
                     $js = "({$params}) => ({$body})";
                 }
             } else {
-                $lines = $this->statements($n['stmts'], $inner, 1);
+                $lines = array_merge($this->paramCopies($n['params'], $n['stmts'], '  '), $this->statements($n['stmts'], $inner, 1));
                 $js = "({$params}) => {\n" . implode("\n", $this->withLets($frame, $lines, 1)) . "\n}";
             }
             return ($frame->async ? 'async ' : '') . $js;
         } finally {
             array_pop($this->frames);
         }
+    }
+
+    /**
+     * Statements that copy the parameters the body changes in place: PHP passes arrays by value.
+     *
+     * @param list<array{name: string, php: bool, default: array<string, mixed>|null, variadic: bool, p: int}> $params
+     * @return list<string>
+     */
+    private function paramCopies(array $params, mixed $body, string $pad): array
+    {
+        $mutated = self::mutatedVars($body);
+        $out = [];
+        foreach ($params as $param) {
+            if ($param['php'] && !$param['variadic'] && isset($mutated[$param['name']])) {
+                $js = Scope::phpVar($param['name']);
+                $out[] = "{$pad}{$js} = __pe.php.copy({$js});";
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * The value of an assignment, copied when it may be an array another variable also holds ($b = $a, then
+     * $b['x'] = 1 must leave $a alone). Scalars and new array literals need no copy.
+     *
+     * @param array<string, mixed> $node
+     */
+    private function copied(string $js, string $type, array $node, Scope $scope): string
+    {
+        if (in_array($type, ['num', 'str', 'bool'], true) || in_array($node['k'], ['arr', 'num', 'str', 'bool', 'null', 'tpl', 'lambda'], true)) {
+            return $js;
+        }
+        // Values from JavaScript (the event: e.target.value) are never PHP arrays
+        $root = $node;
+        while (in_array($root['k'], ['prop', 'idx', 'mcall'], true) && is_array($root['obj'] ?? null)) {
+            $root = $root['obj'];
+        }
+        if ($root['k'] === 'ident' || ($root['k'] === 'var' && ($scope->lookup($root['name'])['kind'] ?? null) === 'js')) {
+            return $js;
+        }
+        // What a server function returns is new JSON
+        if (preg_match('/^\(*(?:await )?window\.__lyn\.callServer\(/', $js)) {
+            return $js;
+        }
+        // A prop declared int, float, string or bool
+        $c = $this->component;
+        if ($node['k'] === 'var' && $scope->lookup($node['name']) === null && $c !== null && in_array($node['name'], $c->paramNames, true)
+            && preg_match('/(?:^|[(,])\s*\??(int|float|string|bool)\s+\$' . preg_quote($node['name'], '/') . '\b/i', $c->signatureParams)) {
+            return $js;
+        }
+        return "__pe.php.copy({$js})";
+    }
+
+    /**
+     * The variables whose arrays a piece of code changes in place: $a['x'] = ..., $a['x'][] = ..., $a['n']++,
+     * unset($a['x']), sort($a) and the other builtins that change their first argument.
+     *
+     * @return array<string, true>
+     */
+    private static function mutatedVars(mixed $node, array &$out = []): array
+    {
+        if (!is_array($node)) {
+            return $out;
+        }
+        $root = static function (array $t, bool $direct) use (&$out): void {
+            if (!$direct && !in_array($t['k'] ?? '', ['idx', 'prop'], true)) {
+                return;
+            }
+            while (in_array($t['k'] ?? '', ['idx', 'prop'], true) && is_array($t['obj'] ?? null)) {
+                $t = $t['obj'];
+            }
+            if (($t['k'] ?? '') === 'var') {
+                $out[$t['name']] = true;
+            }
+        };
+        switch ($node['k'] ?? null) {
+            case 'assign':
+                $t = $node['target'];
+                $t['k'] === 'idx' && $t['index'] === null ? $root($t['obj'], false) : $root($t, false);
+                break;
+            case 'incdec':
+                $root($node['x'], false);
+                break;
+            case 'unset':
+                foreach ($node['xs'] as $x) {
+                    $root($x, false);
+                }
+                break;
+            case 'call':
+                $spec = is_string($node['name'] ?? null) ? Builtins::get(strtolower(ltrim($node['name'], '\\'))) : null;
+                if ($spec !== null && $spec[4] && isset($node['args'][0]['x'])) {
+                    $root($node['args'][0]['x'], true);
+                }
+                break;
+        }
+        foreach ($node as $child) {
+            if (is_array($child)) {
+                self::mutatedVars($child, $out);
+            }
+        }
+        return $out;
     }
 
     /** @param list<array{name: string, php: bool, default: array<string, mixed>|null, variadic: bool, p: int}> $params */
@@ -1010,6 +1143,38 @@ final class Emitter
     /**
      * @param list<array{name: string|null, x: array<string, mixed>, spread: bool}> $args
      */
+    /**
+     * navigate($url, reload: true, replace: true): the URL, then the options as a JS object.
+     *
+     * @param array<string, mixed> $n
+     */
+    private function navigateArgs(array $n, Scope $scope): string
+    {
+        $url = null;
+        $options = [];
+        foreach ($n['args'] as $arg) {
+            if ($arg['spread']) {
+                throw new CompileError('navigate() takes a URL, then reload: and replace:', $arg['x']['p']);
+            }
+            if ($arg['name'] === null) {
+                if ($url !== null || $options !== []) {
+                    throw new CompileError('navigate() takes one URL; name the options: navigate($url, reload: true)', $arg['x']['p']);
+                }
+                [$url] = $this->expr($arg['x'], $scope);
+                continue;
+            }
+            if (!in_array($arg['name'], ['reload', 'replace'], true)) {
+                throw new CompileError("navigate() has no option '{$arg['name']}'; it takes reload: and replace:", $arg['x']['p']);
+            }
+            [$js] = $this->expr($arg['x'], $scope);
+            $options[] = $arg['name'] . ': ' . $js;
+        }
+        if ($url === null) {
+            throw new CompileError('navigate() needs the URL to go to', $n['p']);
+        }
+        return $options === [] ? $url : $url . ', {' . implode(', ', $options) . '}';
+    }
+
     private function plainArgs(array $args, Scope $scope, string $what): string
     {
         $out = [];
@@ -1060,7 +1225,7 @@ final class Emitter
             if ($this->mode() !== 'handler') {
                 throw new CompileError('navigate() changes the page, so it can only be used in event handlers', $n['p']);
             }
-            return ['window.__lyn.navigate(' . $this->plainArgs($n['args'], $scope, 'navigate()') . ')', 'any'];
+            return ['window.__lyn.navigate(' . $this->navigateArgs($n, $scope) . ')', 'any'];
         }
 
         $builtin = $qualified ? null : Builtins::get($lower);
@@ -1206,9 +1371,13 @@ final class Emitter
             }
             throw new CompileError("Only getMessage() and getCode() can be called on a caught error in the browser", $n['p']);
         }
+        // A handler's own variable may hold a browser value: $el = document.getElementById('x'); $el->focus();
+        if ($kind === 'php' && $root['k'] === 'var' && $this->mode() === 'handler') {
+            $kind = 'js';
+        }
         if ($kind !== 'js') {
             throw new CompileError(
-                "Method calls on PHP values (->{$n['name']}()) are not available in the browser; only the event and browser APIs have methods there",
+                "Method calls on PHP values (->{$n['name']}()) are not available in the browser; only browser values have methods there (the event, document..., or a handler variable holding one)",
                 $n['p'],
             );
         }

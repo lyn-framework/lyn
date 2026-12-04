@@ -204,6 +204,14 @@ final class FileCompiler
                 continue;
             }
             $symbol = $resolver->resolve($tok[1]);
+            if ($symbol !== null && $symbol->isComponent() && $tok[0] === T_STRING && $tok[1] !== $symbol->shortName()
+                && function_exists($tok[1]) && (new \ReflectionFunction($tok[1]))->isInternal()) {
+                throw new CompileError(
+                    "{$tok[1]}() here calls the component {$symbol->shortName()}, not PHP's {$tok[1]}(): PHP function names ignore case, "
+                    . "and {$symbol->shortName()} is declared in this namespace. Write \\{$tok[1]}(), or rename the component",
+                    self::callOffset($unit->source, $tok[1]),
+                );
+            }
             if ($symbol !== null && $symbol->path !== $unit->path) {
                 $deps[$symbol->fqn] = true;
             }
@@ -211,5 +219,12 @@ final class FileCompiler
         $deps = array_keys($deps);
         sort($deps);
         return $deps;
+    }
+
+    /** Offset of the first plain call $name(...) in $source (0 if there is none). */
+    private static function callOffset(string $source, string $name): int
+    {
+        $re = '/(?<![\\w\\\\>:$])(?<!function )' . preg_quote($name, '/') . '\\s*\\(/';
+        return preg_match($re, $source, $m, PREG_OFFSET_CAPTURE) === 1 ? $m[0][1] : 0;
     }
 }

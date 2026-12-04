@@ -7,7 +7,11 @@ namespace Lyn\Http;
 /** An HTTP response, kept as data so frameworks can convert it to their own. */
 final readonly class Response
 {
-    /** @param array<string, string> $headers */
+    /**
+     * The order is (status, headers, body). Response::text() and Response::make() take the body first.
+     *
+     * @param array<string, string> $headers
+     */
     public function __construct(
         public int $status,
         public array $headers,
@@ -28,6 +32,26 @@ final readonly class Response
             'Cache-Control' => 'no-store',
             'X-Content-Type-Options' => 'nosniff',
         ], json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION));
+    }
+
+    /**
+     * A plain-text response.
+     *
+     * @param array<string, string> $headers
+     */
+    public static function text(string $body, int $status = 200, array $headers = []): self
+    {
+        return self::make($body, 'text/plain; charset=utf-8', $status, $headers);
+    }
+
+    /**
+     * Any body with its content type: Response::make($xml, 'application/rss+xml; charset=utf-8').
+     *
+     * @param array<string, string> $headers
+     */
+    public static function make(string $body, string $contentType = 'text/html; charset=utf-8', int $status = 200, array $headers = []): self
+    {
+        return new self($status, $headers + ['Content-Type' => $contentType, 'X-Content-Type-Options' => 'nosniff'], $body);
     }
 
     /** Sends it with PHP's header() and echo. */

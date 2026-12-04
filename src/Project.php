@@ -74,6 +74,8 @@ final class Project implements SymbolSource
      *        first source directory, if there is one; false: no pages folder (#[Route] still works)
      * @param string $navigation 'spa': after the first page, links load the next page in the background and
      *        swap it in, keeping shared layouts alive; 'ssr': every link loads a whole page
+     * @param string|null $bootstrap a PHP file every entry point runs before handling requests (lyn serve,
+     *        public/index.php through App, Laravel): Context::define(), ServerRegistry::configure(), sessions
      */
     public function __construct(
         string|array $sources,
@@ -82,7 +84,11 @@ final class Project implements SymbolSource
         private readonly ?bool $watch = null,
         private readonly string|false|null $pages = null,
         private readonly string $navigation = 'spa',
+        private readonly ?string $bootstrap = null,
     ) {
+        if ($bootstrap !== null && !is_file($bootstrap)) {
+            throw new RuntimeException("The bootstrap file {$bootstrap} does not exist");
+        }
         if (!in_array($navigation, ['spa', 'ssr'], true)) {
             throw new RuntimeException("navigation must be 'spa' or 'ssr', not '{$navigation}'");
         }
@@ -101,7 +107,8 @@ final class Project implements SymbolSource
     }
 
     /**
-     * Reads a lyn.json file: {"sources": ["src"] or {"resources/lyn": "App\\Ui"}, "cache": ".lyn-cache"}.
+     * Reads a lyn.json file: {"sources": ["src"] or {"resources/lyn": "App\\Ui"}, "cache": ".lyn-cache",
+     * "bootstrap": "app/boot.php"}.
      */
     public static function fromConfigFile(string $configPath, ?bool $watch = null): self
     {
@@ -126,13 +133,31 @@ final class Project implements SymbolSource
         } elseif ($pages !== null && $pages !== false) {
             throw new RuntimeException("{$configPath}: \"pages\" is a folder path, or false for none");
         }
-        return new self($sources, $cache, $root, $watch, $pages, (string) ($config['navigation'] ?? 'spa'));
+        $bootstrap = $config['bootstrap'] ?? null;
+        if ($bootstrap !== null && !is_string($bootstrap)) {
+            throw new RuntimeException("{$configPath}: \"bootstrap\" is the path of a PHP file");
+        }
+        return new self($sources, $cache, $root, $watch, $pages, (string) ($config['navigation'] ?? 'spa'),
+            $bootstrap === null ? null : self::absolute($root, $bootstrap));
     }
 
     /** The same project (folders, pages, navigation) compiled into another cache folder. */
     public function withCache(string $cacheDir, ?bool $watch = null): self
     {
-        return new self($this->sources, $cacheDir, $this->basePath, $watch, $this->pages, $this->navigation);
+        return new self($this->sources, $cacheDir, $this->basePath, $watch, $this->pages, $this->navigation, $this->bootstrap);
+    }
+
+    /** Runs the "bootstrap" file of lyn.json, once per process. App and the Laravel provider call it. */
+    public function runBootstrap(): void
+    {
+        static $ran = [];
+        if ($this->bootstrap === null || isset($ran[$this->bootstrap])) {
+            return;
+        }
+        $ran[$this->bootstrap] = true;
+        (static function (string $file): void {
+            require $file;
+        })($this->bootstrap);
     }
 
     /** Makes this project the one compiled files load their dependencies from, and refreshes it. */
@@ -600,6 +625,21 @@ final class Project implements SymbolSource
             $this->routesTable = $table;
         }
         return $this->routes;
+    }
+
+    /** The .lyn file a compiled file in the cache came from (as display() shows it), for error messages. */
+    public function sourceOfCompiled(string $compiledFile): ?string
+    {
+        if (!str_starts_with($compiledFile, $this->cacheDir . '/compiled/')) {
+            return null;
+        }
+        $name = basename($compiledFile);
+        foreach (($this->manifest ?? $this->readManifest())['files'] ?? [] as $path => $entry) {
+            if (($entry['compiled'] ?? null) === $name) {
+                return $this->display($path);
+            }
+        }
+        return null;
     }
 
     public function display(string $path): string

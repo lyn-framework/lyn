@@ -256,7 +256,7 @@ final class ServerRegistry
             }
             self::log($e, $name);
             return self::error(500, self::$debug
-                ? get_class($e) . ': ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')'
+                ? get_class($e) . ': ' . $e->getMessage() . ' (' . self::location($e) . ')'
                 : "Server function {$name}() failed");
         }
 
@@ -295,6 +295,19 @@ final class ServerRegistry
     {
         $mapped = self::$exceptionMapper !== null ? (self::$exceptionMapper)($e) : null;
         return $mapped instanceof RpcError ? $mapped : null;
+    }
+
+    /**
+     * Where an exception was thrown, for debug messages: the .lyn file and line (compiled files keep the
+     * source's line numbers), not the file in the compile cache.
+     *
+     * @internal
+     */
+    public static function location(Throwable $e): string
+    {
+        $source = Loader::source();
+        $file = $source instanceof \Lyn\Project ? $source->sourceOfCompiled($e->getFile()) : null;
+        return ($file ?? basename($e->getFile())) . ':' . $e->getLine();
     }
 
     /**

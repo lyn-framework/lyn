@@ -20,6 +20,63 @@ function islandGreet(string $name): string
     return "Hello {$name}";
 }
 
+function IslandEditor(): mixed
+{
+    $list = state([['name' => 'a'], ['name' => 'b']]);
+    $edit = state(['name' => '']);
+    $tab = state('form');
+    $pick = state('y');
+    return <div>
+        <button class="load" onClick={() => $edit = $list[0]}>load</button>
+        <button class="tab" onClick={() => $tab = $tab === 'form' ? 'other' : 'form'}>tab</button>
+        <p class="names">{implode(',', array_column($list, 'name'))}</p>
+        {$tab === 'form' ? <form>
+            <input class="name" value={$edit['name']} onInput={(e) => $edit['name'] = e.target.value} />
+            <select class="pick" value={$pick} onChange={(e) => $pick = e.target.value}><option value="x">X</option><option value="y">Y</option></select>
+            <textarea class="note" value={$edit['name']}></textarea>
+        </form> : <p class="other">other</p>}
+        <ul>{array_map(fn($r) => <li>{$r['name']}</li>, $list)}</ul>
+    </div>;
+}
+
+function IslandPreview(string $initial = '<p>start</p>'): mixed
+{
+    $body = state($initial);
+    $items = state(['<b>a</b>']);
+    $raw = state(false);
+    return <div>
+        <div class="pv" html={$body}></div>
+        <ul>{array_map(fn($h) => <li html={$h} />, $items)}</ul>
+        {$raw ? <pre class="raw">{$body}</pre> : <div class="live" html={$body}></div>}
+        <button class="set" onClick={() => $body = '<em>new</em> & <b>bold</b>'}>set</button>
+        <button class="add" onClick={() => $items[] = '<i>b</i>'}>add</button>
+        <button class="raw" onClick={() => $raw = !$raw}>raw</button>
+    </div>;
+}
+
+function IslandMount(): mixed
+{
+    $mounts = state(0);
+    $cleanups = state(0);
+    $open = state(true);
+    return <div>
+        <p class="static" onMount={(el) => { el.setAttribute('data-m', 'yes'); $mounts++; return fn() => $cleanups++; }}>s</p>
+        {$open ? <span class="blk" onMount={(el) => { el.setAttribute('data-m', 'b'); $mounts++; return fn() => $cleanups++; }}>b</span> : null}
+        <button class="toggle" onClick={() => $open = !$open}>t</button>
+        <p class="counts">{$mounts}/{$cleanups}</p>
+    </div>;
+}
+
+function IslandBranchInputs(): mixed
+{
+    $tab = state('a');
+    return <div>
+        <button onClick={() => $tab = $tab === 'a' ? 'b' : 'a'}>switch</button>
+        {$tab === 'a' ? <form><input type="number" value={8} /></form>
+            : <form><input type="number" step="500" value={28000} /></form>}
+    </div>;
+}
+
 function IslandNestedForm(): mixed
 {
     $form = state(['user' => ['name' => 'Ann', 'tags' => []]]);
@@ -183,6 +240,76 @@ PHP;
             assert.ok($('label').textContent.includes('Notify: on'), 'the child keeps its own state and handlers');
             assert.strictEqual(errors.length, 0);
         JS],
+        'IslandEditor' => [[], <<<'JS'
+            const input = $('input');
+            const li = $('li');
+            $('button[class="load"]').click();
+            await settle();
+            assert.strictEqual(input.value, 'a');
+            assert.strictEqual($('input'), input, 'the input in a re-rendered block is kept, not replaced');
+            input.value = 'zz';
+            input.dispatchEvent({ type: 'input', target: input });
+            await settle();
+            assert.strictEqual($('input'), input, 'typing keeps the same input element, so it keeps focus');
+            assert.strictEqual($('p[class="names"]').textContent, 'a,b', '$edit = $list[0] copied the row: editing it leaves the list alone');
+            assert.strictEqual($('li'), li, 'list rows are patched in place');
+            assert.strictEqual($('textarea').value, 'zz');
+            $('button[class="tab"]').click();
+            await settle();
+            assert.strictEqual($('p[class="other"]').textContent, 'other');
+            assert.strictEqual($('input'), null);
+            $('button[class="tab"]').click();
+            await settle();
+            assert.strictEqual($('input').value, 'zz', 'switching back renders the form again');
+            assert.strictEqual(errors.length, 0);
+        JS],
+        'IslandPreview' => [[], <<<'JS'
+            assert.strictEqual($('div[class="pv"]').querySelector('p').textContent, 'start', 'the server puts the HTML in, unescaped');
+            $('button[class="set"]').click();
+            await settle();
+            assert.strictEqual($('div[class="pv"]').querySelector('em').textContent, 'new', 'state changes replace the HTML');
+            assert.strictEqual($('div[class="live"]').querySelector('b').textContent, 'bold', 'html= in a block');
+            $('button[class="add"]').click();
+            await settle();
+            assert.strictEqual($$('li').length, 2);
+            assert.strictEqual($$('li')[1].querySelector('i').textContent, 'b', 'html= in a list row');
+            $('button[class="raw"]').click();
+            await settle();
+            assert.strictEqual($('pre[class="raw"]').textContent, '<em>new</em> & <b>bold</b>', 'text stays escaped');
+            assert.strictEqual(errors.length, 0);
+        JS],
+        'IslandMount' => [[], <<<'JS'
+            await settle();
+            assert.strictEqual($('p[class="static"]').getAttribute('data-m'), 'yes', 'onMount runs on hydration');
+            assert.strictEqual($('span').getAttribute('data-m'), 'b', 'onMount runs for block elements from the server HTML');
+            assert.strictEqual($('p[class="counts"]').textContent, '2/0');
+            $('button').click();
+            await settle();
+            assert.strictEqual($('span'), null);
+            assert.strictEqual($('p[class="counts"]').textContent, '2/1', 'the cleanup runs when the element is removed');
+            $('button').click();
+            await settle();
+            assert.strictEqual($('span').getAttribute('data-m'), 'b', 'a new element mounts again');
+            assert.strictEqual($('p[class="counts"]').textContent, '3/1', 're-rendering does not mount kept elements twice');
+            window.__lyn.unmount(document.body);
+            await settle();
+            assert.strictEqual($('p[class="counts"]').textContent, '3/3', 'leaving the page runs every cleanup');
+            assert.strictEqual(errors.length, 0);
+        JS],
+        'IslandBranchInputs' => [[], <<<'JS'
+            await settle();
+            $('button').click();
+            await settle();
+            const input = $('input');
+            assert.strictEqual(input.value, '28000');
+            assert.strictEqual(input.getAttribute('value'), '28000', 'a reused input does not keep the other branch\'s value attribute');
+            assert.strictEqual(input.getAttribute('step'), '500');
+            $('button').click();
+            await settle();
+            assert.strictEqual($('input').getAttribute('value'), '8');
+            assert.strictEqual($('input').getAttribute('step'), null);
+            assert.strictEqual(errors.length, 0);
+        JS],
         'IslandPicker' => [['options' => ['a', '<b>', 'c'], 'initial' => 'c'], <<<'JS'
             assert.strictEqual($('p[class="picked"]').textContent, 'c');
             assert.strictEqual($$('li').length, 3, 'the browser re-renders the server markup on mount');
@@ -213,6 +340,13 @@ PHP;
         // Minified, with what it uses from the runtime first (modules, PHP functions), as pages get it
         file_put_contents("{$dir}/components.js", \Lyn\Runtime\BrowserRuntime::withComponents(\Lyn\Compiler\JsMinifier::minify($compiled->jsCode)));
         require "{$dir}/components.php";
+
+        $editor = (string) ComponentRegistry::render('IslandEditor', []);
+        Assert::contains('<option value="y" selected>Y</option>', $editor, 'the server marks the option a select value names');
+        Assert::notContains('<select class="pick" value=', $editor);
+        Assert::contains('<textarea class="note"></textarea>', $editor, 'a textarea value is its content');
+        Assert::contains('<div class="pv" data-pe-e="0"><p>start</p></div>', (string) ComponentRegistry::render('IslandPreview', []), 'html= is the content, unescaped');
+        Assert::throws(fn () => Lyn::compileSource("<?php\nfunction Bad(): mixed {\n    return <div html={'<b>x</b>'}>child</div>;\n}\n"), "can't also have children");
 
         try {
             foreach (self::SCENARIOS as $component => [$props, $scenario]) {

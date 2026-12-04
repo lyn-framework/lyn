@@ -215,6 +215,14 @@ final class ComponentAnalyzer
             if ($nameIdx !== null && $tokens[$nameIdx] === '&') {
                 $nameIdx = $this->nextSignificantIndex($tokens, $nameIdx + 1);
             }
+            if ($nameIdx !== null && is_array($tokens[$nameIdx]) && $tokens[$nameIdx][0] !== T_STRING
+                && preg_match('/^[A-Za-z_]\w*$/', $tokens[$nameIdx][1]) === 1) {
+                $word = $tokens[$nameIdx][1];
+                $hint = ctype_upper($word[0])
+                    ? "; name the component something like {$word}Page and give it the URL with #[Route('/" . strtolower($word) . "')]"
+                    : '; choose another name';
+                throw new CompileError("'{$word}' is a reserved word in PHP, so it can't name a function{$hint}", ($this->toSource)($offsets[$nameIdx]));
+            }
             if ($nameIdx === null || !is_array($tokens[$nameIdx]) || $tokens[$nameIdx][0] !== T_STRING) {
                 continue; // closure
             }
@@ -598,9 +606,70 @@ final class ComponentAnalyzer
         $stmtStart = 0;
         $lastClosedIfBlock = [];
         $foreachSubject = null;
+        /**
+         * Variables local to an arrow function or closure in the body: its parameters, and for a closure
+         * everything not brought in with use (...). They are not the component's variables.
+         * @var list<array{end: int, names: array<string, true>, except: array<string, true>|null}> $scopes
+         */
+        $scopes = [];
 
         for ($i = 0; $i < $n; $i++) {
             $t = $toks[$i]['t'];
+
+            while ($scopes !== [] && $scopes[count($scopes) - 1]['end'] < $i) {
+                array_pop($scopes);
+            }
+            if ($t === T_FN || ($t === T_FUNCTION && in_array($toks[$i + 1]['t'] ?? null, ['(', '&'], true))) {
+                $open = $i + 1;
+                while ($open < $n && $toks[$open]['t'] !== '(') {
+                    $open++;
+                }
+                $close = $this->matchIn($toks, $open, '(', ')');
+                $names = [];
+                for ($k = $open + 1; $k < $close; $k++) {
+                    if ($toks[$k]['t'] === T_VARIABLE) {
+                        $names[substr($toks[$k]['v'], 1)] = true;
+                    }
+                }
+                if ($t === T_FN) {
+                    $arrow = $close + 1;
+                    while ($arrow < $n && $toks[$arrow]['t'] !== T_DOUBLE_ARROW) {
+                        $arrow++;
+                    }
+                    $scopes[] = ['end' => $this->statementEnd($toks, $arrow + 1), 'names' => $names, 'except' => null];
+                } else {
+                    $use = [];
+                    $k = $close + 1;
+                    if (($toks[$k]['t'] ?? null) === T_USE) {
+                        $useClose = $this->matchIn($toks, $k + 1, '(', ')');
+                        for ($u = $k + 2; $u < $useClose; $u++) {
+                            if ($toks[$u]['t'] === T_VARIABLE) {
+                                $use[substr($toks[$u]['v'], 1)] = true;
+                            }
+                        }
+                        $k = $useClose + 1;
+                    }
+                    while ($k < $n && $toks[$k]['t'] !== '{') {
+                        $k++;
+                    }
+                    $scopes[] = ['end' => $this->matchIn($toks, $k, '{', '}'), 'names' => $names, 'except' => $use];
+                }
+                $i = $close;
+                continue;
+            }
+            if ($t === T_VARIABLE && $scopes !== []) {
+                $name = substr($toks[$i]['v'], 1);
+                $own = false;
+                foreach ($scopes as $sc) {
+                    if (isset($sc['names'][$name]) || ($sc['except'] !== null && !isset($sc['except'][$name]))) {
+                        $own = true;
+                        break;
+                    }
+                }
+                if ($own) {
+                    continue;
+                }
+            }
 
             if ($t === '{' || $t === T_CURLY_OPEN || $t === T_DOLLAR_OPEN_CURLY_BRACES) {
                 $depth = count($blockStack);

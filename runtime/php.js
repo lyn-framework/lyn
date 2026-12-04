@@ -101,6 +101,19 @@
       return encodeURIComponent(php.strval(s)).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
     },
     urlencode(s) { return php.rawurlencode(s).replace(/%20/g, '+').replace(/~/g, '%7E'); },
+    http_build_query(data) {
+      const out = [];
+      const add = (name, v) => {
+        if (v === null || v === undefined) return;
+        if (isArrayLike(v)) {
+          for (const [k, item] of entriesOf(v)) add(name + '%5B' + php.urlencode(k) + '%5D', item);
+          return;
+        }
+        out.push(name + '=' + php.urlencode(v === true ? '1' : v === false ? '0' : php.strval(v)));
+      };
+      for (const [k, v] of entriesOf(data)) add(php.urlencode(k), v);
+      return out.join('&');
+    },
     ucfirst(s) { const str = php.strval(s); return str.charAt(0).replace(/[a-z]/, (c) => c.toUpperCase()) + str.slice(1); },
     lcfirst(s) { const str = php.strval(s); return str.charAt(0).replace(/[A-Z]/, (c) => c.toLowerCase()) + str.slice(1); },
     ucwords(s, delimiters) {
@@ -177,6 +190,13 @@
       const i = str.indexOf(php.strval(n), off);
       return i === -1 ? false : i;
     },
+    mb_strpos(h, n, offset) {
+      const chars = [...php.strval(h)];
+      let off = offset === undefined ? 0 : php.intval(offset);
+      if (off < 0) off += chars.length;
+      const i = php.strpos(chars.slice(off).join(''), n);
+      return i === false ? false : off + [...chars.slice(off).join('').slice(0, i)].length;
+    },
     stripos(h, n, offset) { return php.strpos(php.strtolower(h), php.strtolower(n), offset); },
     strrev(s) { return php.strval(s).split('').reverse().join(''); },
     strcmp(a, b) { const x = php.strval(a); const y = php.strval(b); return x < y ? -1 : x > y ? 1 : 0; },
@@ -247,7 +267,18 @@
       if (mode === 1) return valuesOf(v).reduce((acc, item) => acc + (isArrayLike(item) ? php.count(item, 1) : 0), n);
       return n;
     },
-    array_map(cb, arr) {
+    array_map(cb, arr, ...more) {
+      if (more.length > 0) {
+        // Several arrays: a list, as long as the longest, of cb(a[i], b[i], ...) (missing items are null)
+        const lists = [arr, ...more].map(valuesOf);
+        const n = Math.max(...lists.map((l) => l.length));
+        const out = [];
+        for (let i = 0; i < n; i++) {
+          const args = lists.map((l) => (i < l.length ? l[i] : null));
+          out.push(cb === null ? args : cb(...args));
+        }
+        return out;
+      }
       if (cb === null) return valuesOf(arr);
       if (Array.isArray(arr) && arr.length === Object.keys(arr).length) return arr.map((v) => cb(v));
       return fromEntries(entriesOf(arr).map(([k, v]) => [k, cb(v)]), true);

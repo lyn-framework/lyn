@@ -12,6 +12,11 @@ final class CompilerTest
     {
         $this->testCapitalizedVsLowercaseFunctions();
         $this->testComparisonsNotConfusedWithJsx();
+        $this->testApostropheInNestedJsxText();
+        $this->testArrowParametersAreNotComponentVariables();
+        $this->testNamesThatClashWithPhp();
+        $this->testNavigateOptions();
+        $this->testBrowserValuesInHandlers();
         $this->testReactiveStateAndEventsCompilation();
         $this->testStaticComponentProducesZeroJs();
         $this->testReactiveBlockAndArrayHelpers();
@@ -53,6 +58,128 @@ PHP;
         Assert::contains('$isLess = $a < $b;', $compiled->phpCode);
         Assert::contains('($a < 10 && $b > 2)', $compiled->phpCode);
         Assert::contains("\\Lyn\\Runtime\\Html::element('div'", $compiled->phpCode);
+    }
+
+    private function testApostropheInNestedJsxText(): void
+    {
+        $src = <<<'PHP'
+<?php
+function Hint(string $panel, int $a, int $b): mixed {
+    return <div>
+        {$panel === 'edit' ? (
+            <form><div class="hint">Edits in the first 5 minutes don't create a revision.</div></form>
+        ) : null}
+        {$a < $b ? <span>it's less</span> : <span>"more"</span>}
+    </div>;
+}
+PHP;
+        $compiled = Lyn::compileSource($src);
+        Assert::contains("don\\'t create a revision.", $compiled->phpCode, 'An apostrophe in nested JSX text is text');
+        Assert::contains("it\\'s less", $compiled->phpCode);
+        Assert::contains('$a < $b', $compiled->phpCode, 'A comparison inside {...} stays a comparison');
+
+        $bad = "<?php\nfunction Bad(string \$x): mixed {\n    return <p>{\$x === 'a ? 1 : 2}</p>;\n}\n";
+        try {
+            Lyn::compileSource($bad);
+            Assert::true(false, 'An unclosed string inside {...} is an error');
+        } catch (\Throwable $e) {
+            Assert::contains('Unclosed string', $e->getMessage());
+        }
+    }
+
+    private function testArrowParametersAreNotComponentVariables(): void
+    {
+        $src = <<<'PHP'
+<?php
+function Finder(array $items): mixed {
+    $q = state('');
+    $matches = array_filter($items, fn($t) => str_starts_with($t, $q));
+    $sorted = array_map(function ($u) use ($q) { $v = $u . $q; return $v; }, $items);
+    return <div>
+        <input onInput={(e) => { $t = e.target.value; $u = $t; $v = $u; $q = $v; }} />
+        <p>{count($matches)} {count($sorted)}</p>
+    </div>;
+}
+PHP;
+        $compiled = Lyn::compileSource($src);
+        Assert::contains('let $t', $compiled->jsCode, 'A handler local may reuse an arrow function parameter name');
+    }
+
+    private function testNamesThatClashWithPhp(): void
+    {
+        Assert::throws(
+            fn () => Lyn::compileSource("<?php\nfunction New(): mixed {\n    return <p>new</p>;\n}\n"),
+            "'New' is a reserved word in PHP",
+        );
+        Assert::throws(
+            fn () => Lyn::compileSource("<?php\nfunction list(): array {\n    return [];\n}\n"),
+            "'list' is a reserved word in PHP",
+        );
+
+        $clock = <<<'PHP'
+<?php
+namespace App;
+
+function Time(int $ts): mixed {
+    return <time>{date('H:i', $ts)}</time>;
+}
+
+function Clock(): mixed {
+    $now = time();
+    return <p><Time ts={$now} /></p>;
+}
+PHP;
+        Assert::throws(fn () => Lyn::compileSource($clock), "time() here calls the component Time, not PHP's time()");
+        Assert::throws(fn () => Lyn::compileSource($clock), 'Line 9, column 12', 'The error points at the call');
+
+        // \time() is PHP's, and a method named like a keyword is fine
+        $ok = str_replace('$now = time();', '$now = \\time();', $clock);
+        Lyn::compileSource($ok);
+        Lyn::compileSource("<?php\nclass Repo { public function list(): array { return []; } }\nfunction Rows(): mixed {\n    return <p>{count((new Repo())->list())}</p>;\n}\n");
+    }
+
+    private function testNavigateOptions(): void
+    {
+        $src = <<<'PHP'
+<?php
+function SignIn(): mixed {
+    $email = state('');
+    return <div>
+        <button onClick={() => navigate('/home?u=' . urlencode($email), reload: true)}>in</button>
+        <button onClick={() => navigate('/out', replace: true)}>out</button>
+    </div>;
+}
+PHP;
+        $js = Lyn::compileSource($src)->jsCode;
+        Assert::contains(', {reload: true})', $js);
+        Assert::contains('window.__lyn.navigate("/out", {replace: true})', $js);
+        Assert::throws(
+            fn () => Lyn::compileSource(str_replace('reload: true', 'reloads: true', $src)),
+            "navigate() has no option 'reloads'",
+        );
+    }
+
+    private function testBrowserValuesInHandlers(): void
+    {
+        $src = <<<'PHP'
+<?php
+function Editor(): mixed {
+    $n = state(0);
+    return <div>
+        <textarea id="ta" onKeyUp={() => { $el = document.getElementById('ta'); $el->classList->add('open'); $n = $el->selectionStart; }}></textarea>
+        <button onClick={() => { document.getElementById('ta').value = ''; document.body.className = 'dark'; }}>clear</button>
+        <p>{$n}</p>
+    </div>;
+}
+PHP;
+        $js = Lyn::compileSource($src)->jsCode;
+        Assert::contains("\$el.classList.add(\"open\")", $js, 'Methods on a handler variable holding a browser value');
+        Assert::contains("document.getElementById(\"ta\").value = \"\"", $js, 'Assigning to a browser API chain');
+        Assert::contains("document.body.className = \"dark\"", $js);
+        Assert::throws(
+            fn () => Lyn::compileSource(str_replace('$el->selectionStart', '$el.selectionStart', $src)),
+            'In PHP, $el.selectionStart joins strings; to use a property or method of a browser value write $el->selectionStart',
+        );
     }
 
     private function testReactiveStateAndEventsCompilation(): void

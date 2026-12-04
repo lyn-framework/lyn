@@ -46,12 +46,14 @@ Page::path();                                   // '/blog/hello'
   focus (to the new page's `<h1>`), screen reader announcements, `aria-current="page"` on links to the current
   page, and prefetching on hover are handled.
 - **`"ssr"`:** every link is a full page load. Pages without islands ship no JavaScript at all, and pages with
-  them skip the 2.9 KB that navigation takes (see [What a page downloads](php-in-the-browser.md#what-a-page-downloads)).
+  them skip the 3.0 KB that navigation takes (see [What a page downloads](php-in-the-browser.md#what-a-page-downloads)).
 
 It falls back to a full page load by itself whenever a swap isn't safe: a response that isn't a Lyn page, a
 new deploy (the runtime version changed), a link with `target`, `download`, `rel="external"` or `data-reload`,
 or a modifier-key click. In event handlers, `navigate('/products?q=' . urlencode($q))` goes to another page the
-same way. JavaScript can listen for `lyn:navigate` (cancelable) and `lyn:navigated` on `document`, and
+same way; `navigate($url, replace: true)` replaces the history entry, and `navigate($url, reload: true)` loads the
+whole page, so the layouts render again. Use it after signing in or out, when the header should change too:
+`navigate(signIn($email, $password), reload: true)`. JavaScript can listen for `lyn:navigate` (cancelable) and `lyn:navigated` on `document`, and
 `html[data-lyn-loading]` is set while a page loads, for a progress style.
 
 Standalone, `public/index.php` is the whole app (see [examples/site](../examples/site)):

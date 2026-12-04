@@ -70,6 +70,11 @@ class FakeNode {
     }
     return node;
   }
+  replaceChild(newNode, oldNode) {
+    this.insertBefore(newNode, oldNode);
+    return this.removeChild(oldNode);
+  }
+  get firstChild() { return this.childNodes[0] || null; }
 }
 
 class FakeElement extends FakeNode {
@@ -89,6 +94,7 @@ class FakeElement extends FakeNode {
     if (k === 'disabled') this.disabled = true;
   }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   hasAttribute(k) { return this.attrs.has(k); }
   removeAttribute(k) {
     this.attrs.delete(k);
@@ -102,6 +108,7 @@ class FakeElement extends FakeNode {
   }
   dispatchEvent(evObj) {
     evObj.target = evObj.target || this;
+    evObj.currentTarget = this;
     evObj.preventDefault = evObj.preventDefault || (() => {});
     for (const fn of (this.listeners.get(evObj.type) || [])) {
       fn(evObj);

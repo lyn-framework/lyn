@@ -214,12 +214,16 @@ final class EndpointTest
         Assert::same([409, '{"error":"Mapped"}'], [$app->handle('GET', '/api/boom')->status, $app->handle('GET', '/api/boom')->body], 'the exception mapper applies');
         ServerRegistry::reset();
         ServerRegistry::configure(debug: true, logger: static fn () => null);
-        Assert::contains('RuntimeException: secret detail', $app->handle('GET', '/api/boom')->body, 'debug shows the message');
+        Assert::contains('RuntimeException: secret detail (ui/Api/loans.lyn:', $app->handle('GET', '/api/boom')->body, 'debug shows the message, at its line in the .lyn file');
         ServerRegistry::reset();
 
         $big = $app->handle('POST', '/api/loans', $json + ['content-length' => (string) (ServerRegistry::maxBodyBytes() + 1)], '{}');
         Assert::same(413, $big->status);
         Assert::same(['Content-Type' => 'text/plain'], array_intersect_key(Response::json([], 200, ['Content-Type' => 'text/plain'])->headers, ['Content-Type' => 1]), 'Response::json keeps given headers');
+        $text = Response::text('pong', 202);
+        Assert::same([202, 'text/plain; charset=utf-8', 'pong'], [$text->status, $text->headers['Content-Type'], $text->body]);
+        $rss = Response::make('<rss/>', 'application/rss+xml', 200, ['Cache-Control' => 'max-age=60']);
+        Assert::same(['application/rss+xml', 'max-age=60', '<rss/>'], [$rss->headers['Content-Type'], $rss->headers['Cache-Control'], $rss->body]);
     }
 
     private function testProblems(): void

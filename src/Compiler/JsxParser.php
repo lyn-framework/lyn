@@ -305,6 +305,13 @@ final class JsxParser
         $i++;
 
         $children = $this->parseJsxChildren($code, $i, $tag, $start);
+        if (!$isComponent && $children !== []) {
+            foreach ($attributes as $attr) {
+                if ($attr->name === 'html') {
+                    throw $this->error("<{$tag} html={...}> sets the element's content, so it can't also have children", $attr->offset - $this->base);
+                }
+            }
+        }
 
         return new JsxElementNode($tag, false, $isComponent, $attributes, $children, $this->base + $start);
     }
@@ -494,19 +501,54 @@ final class JsxParser
         $i++; // skip '{'
         $start = $i;
         $depth = 1;
+        $lastToken = '';
 
         while ($i < $len && $depth > 0) {
             $ch = $code[$i];
-            if ($ch === "'") {
-                $i = $this->consumeSingleQuotedString($code, $i);
+            if (ctype_space($ch)) {
+                $i++;
                 continue;
             }
-            if ($ch === '"') {
-                $i = $this->consumeDoubleQuotedString($code, $i);
+            if ($ch === "'" || $ch === '"') {
+                $quoteAt = $i;
+                $i = $ch === "'" ? $this->consumeSingleQuotedString($code, $i) : $this->consumeDoubleQuotedString($code, $i);
+                if ($i >= $len && $code[$len - 1] !== $ch) {
+                    throw $this->error("Unclosed string {$ch}...{$ch} in a JSX expression {...}", $quoteAt);
+                }
+                $lastToken = 'STRING';
                 continue;
             }
             if ($ch === '<' && substr($code, $i, 3) === '<<<') {
                 $i = $this->consumeHeredoc($code, $i);
+                $lastToken = 'STRING';
+                continue;
+            }
+            // A nested element: skip it whole so its text (an apostrophe in "don't") is not read as PHP
+            if ($ch === '<' && isset(self::EXPR_START_TOKENS[$lastToken]) && $this->looksLikeJsxStart($code, $i)) {
+                $this->parseJsxElement($code, $i);
+                $lastToken = 'EXPR';
+                continue;
+            }
+            if (ctype_alpha($ch) || $ch === '_' || $ch === '\\') {
+                $wordStart = $i;
+                while ($i < $len && (ctype_alnum($code[$i]) || $code[$i] === '_' || $code[$i] === '\\')) {
+                    $i++;
+                }
+                $lastToken = strtolower(substr($code, $wordStart, $i - $wordStart));
+                continue;
+            }
+            if ($ch === '$' || ctype_digit($ch)) {
+                $i++;
+                while ($i < $len && (ctype_alnum($code[$i]) || $code[$i] === '_')) {
+                    $i++;
+                }
+                $lastToken = 'VAR';
+                continue;
+            }
+            $two = substr($code, $i, 2);
+            if (in_array($two, ['=>', '??', '&&', '||', '==', '!=', '<=', '>=', '::', '->', '++', '--', '+=', '-=', '.='], true)) {
+                $i += 2;
+                $lastToken = $two;
                 continue;
             }
             if ($ch === '/' && $i + 1 < $len && $code[$i + 1] === '/') {
@@ -542,6 +584,7 @@ final class JsxParser
                     );
                 }
             }
+            $lastToken = $ch;
             $i++;
         }
 

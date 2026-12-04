@@ -16,6 +16,7 @@
   "mb_strtoupper": "mb_strtoupper:p=>php.strval(p).toUpperCase()",
   "rawurlencode": "rawurlencode:e=>encodeURIComponent(php.strval(e)).replace(/[!'()*]/g,e=>\"%\"+e.charCodeAt(0).toString(16).toUpperCase())",
   "urlencode": "urlencode:e=>php.rawurlencode(e).replace(/%20/g,\"+\").replace(/~/g,\"%7E\")",
+  "http_build_query": "http_build_query(e){const r=[],o=(e,n)=>{if(null!=n)if(isArrayLike(n))for(const[r,p]of entriesOf(n))o(e+\"%5B\"+php.urlencode(r)+\"%5D\",p);else r.push(e+\"=\"+php.urlencode(!0===n?\"1\":!1===n?\"0\":php.strval(n)))};for(const[r,n]of entriesOf(e))o(php.urlencode(r),n);return r.join(\"&\")}",
   "ucfirst": "ucfirst(r){const a=php.strval(r);return a.charAt(0).replace(/[a-z]/,r=>r.toUpperCase())+a.slice(1)}",
   "lcfirst": "lcfirst(r){const e=php.strval(r);return e.charAt(0).replace(/[A-Z]/,r=>r.toLowerCase())+e.slice(1)}",
   "ucwords": "ucwords(r,e){const t=void 0===e?\" \\t\\r\\n\\f\\v\":php.strval(e),l=php.strval(r);let p=\"\";for(let r=0;r<l.length;r++)p+=0===r||t.includes(l[r-1])?l[r].replace(/[a-z]/,r=>r.toUpperCase()):l[r];return p}",
@@ -29,6 +30,7 @@
   "substr": "substr(t,l,n){const e=php.strval(t);let r=php.intval(l);if(r<0&&(r=Math.max(0,e.length+r)),r>e.length)return\"\";if(null==n)return e.slice(r);const h=php.intval(n),s=h<0?e.length+h:r+h;return s<=r?\"\":e.slice(r,s)}",
   "mb_substr": "mb_substr(t,n,l){const e=[...php.strval(t)];let i=php.intval(n);if(i<0&&(i=Math.max(0,e.length+i)),null==l)return e.slice(i).join(\"\");const r=php.intval(l),s=r<0?e.length+r:i+r;return s<=i?\"\":e.slice(i,s).join(\"\")}",
   "strpos": "strpos(t,p,n){const r=php.strval(t);let s=void 0===n?0:php.intval(n);s<0&&(s+=r.length);const l=r.indexOf(php.strval(p),s);return-1!==l&&l}",
+  "mb_strpos": "mb_strpos(s,t,l){const n=[...php.strval(s)];let o=void 0===l?0:php.intval(l);o<0&&(o+=n.length);const p=php.strpos(n.slice(o).join(\"\"),t);return!1!==p&&o+[...n.slice(o).join(\"\").slice(0,p)].length}",
   "stripos": "stripos:(p,o,r)=>php.strpos(php.strtolower(p),php.strtolower(o),r)",
   "strrev": "strrev:r=>php.strval(r).split(\"\").reverse().join(\"\")",
   "strcmp": "strcmp(r,p){const t=php.strval(r),s=php.strval(p);return t<s?-1:t>s?1:0}",
@@ -51,7 +53,7 @@
   "is_null": "is_null:l=>null==l",
   "is_scalar": "is_scalar:a=>[\"string\",\"number\",\"boolean\"].includes(typeof a)",
   "count": "count(e,r){if(!isArrayLike(e))throw new TypeError(\"count(): Argument #1 ($value) must be of type Countable|array, \"+typeName(e)+\" given\");const t=Array.isArray(e)&&e.length===Object.keys(e).length?e.length:Object.keys(e).length;return 1===r?valuesOf(e).reduce((e,r)=>e+(isArrayLike(r)?php.count(r,1):0),t):t}",
-  "array_map": "array_map:(r,a)=>null===r?valuesOf(a):Array.isArray(a)&&a.length===Object.keys(a).length?a.map(a=>r(a)):fromEntries(entriesOf(a).map(([a,e])=>[a,r(e)]),!0)",
+  "array_map": "array_map(a,e,...r){if(r.length>0){const l=[e,...r].map(valuesOf),n=Math.max(...l.map(a=>a.length)),t=[];for(let e=0;e<n;e++){const r=l.map(a=>e<a.length?a[e]:null);t.push(null===a?r:a(...r))}return t}return null===a?valuesOf(e):Array.isArray(e)&&e.length===Object.keys(e).length?e.map(e=>a(e)):fromEntries(entriesOf(e).map(([e,r])=>[e,a(r)]),!0)}",
   "array_filter": "array_filter(r,o){const e=null==o?php.bool:r=>php.bool(o(r)),l=entriesOf(r).filter(([,r])=>e(r));return fromEntries(l,!0)}",
   "array_reduce": "array_reduce:(e,r,a)=>valuesOf(e).reduce((e,a)=>r(e,a),void 0===a?null:a)",
   "array_values": "array_values:a=>valuesOf(a)",
@@ -117,6 +119,9 @@
   "urlencode": [
    "rawurlencode"
   ],
+  "http_build_query": [
+   "urlencode"
+  ],
   "ucfirst": [],
   "lcfirst": [],
   "ucwords": [],
@@ -130,6 +135,9 @@
   "substr": [],
   "mb_substr": [],
   "strpos": [],
+  "mb_strpos": [
+   "strpos"
+  ],
   "stripos": [
    "strpos",
    "strtolower"

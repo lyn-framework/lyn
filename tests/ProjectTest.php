@@ -26,6 +26,8 @@ final class ProjectTest
             $this->testIncrementalRecompilation();
             $this->testDuplicateNames();
             $this->testNamespaceFollowsFolder();
+            $this->testComponentShadowingABuiltinAcrossFiles();
+            $this->testBootstrapFile();
             $this->testPropsAreCheckedAtCompileTime();
             $this->testBrokenFileDoesNotBreakOthers();
             $this->testHelperErrorInAnotherFile();
@@ -228,6 +230,38 @@ final class ProjectTest
         Assert::same(1, count($messages));
         Assert::contains('x/B.lyn:4:10: Function thing() (Pt\D\thing) is already declared in x/A.lyn:3', $messages[0], 'PHP function names are case-insensitive');
         Assert::contains('<i>a</i>', (string) $project->render('Pt\D\Thing'), 'the first declaration still works');
+    }
+
+    private function testComponentShadowingABuiltinAcrossFiles(): void
+    {
+        $project = $this->project([
+            'x/Time.lyn' => "<?php\nnamespace Pt\\T;\nfunction Time(int \$ts): mixed { return <time>{\$ts}</time>; }\n",
+            'x/Clock.lyn' => "<?php\nnamespace Pt\\T;\n\nfunction Clock(): mixed {\n    \$now = time();\n    return <p><Time ts={\$now} /></p>;\n}\n",
+        ]);
+        $messages = self::messages($project->check());
+        Assert::same(1, count($messages));
+        Assert::contains("x/Clock.lyn:5:12: time() here calls the component Time, not PHP's time()", $messages[0]);
+    }
+
+    private function testBootstrapFile(): void
+    {
+        $dir = $this->tempDir();
+        self::write($dir, [
+            'ui/Hello.lyn' => "<?php\nnamespace Pt\\B;\nfunction Hello(): mixed { return <p>{\\Lyn\\Context::get('who')}</p>; }\n",
+            'app/boot.php' => "<?php\n\\Lyn\\Context::set('who', 'booted');\n\$GLOBALS['lyn_test_boots'] = (\$GLOBALS['lyn_test_boots'] ?? 0) + 1;\n",
+            'lyn.json' => json_encode(['sources' => ['ui' => 'Pt\\B'], 'cache' => 'cache', 'pages' => false, 'bootstrap' => 'app/boot.php']),
+        ]);
+        $project = Project::fromConfigFile("{$dir}/lyn.json");
+        Assert::same(null, $GLOBALS['lyn_test_boots'] ?? null, 'Opening a project (lyn check) does not run the bootstrap');
+        new \Lyn\Http\App($project);
+        new \Lyn\Http\App($project);
+        Assert::same(1, $GLOBALS['lyn_test_boots'] ?? null, 'App runs the bootstrap once');
+        Assert::contains('<p>booted</p>', (string) $project->render('Pt\\B\\Hello'));
+        unset($GLOBALS['lyn_test_boots']);
+        \Lyn\Context::reset();
+
+        file_put_contents("{$dir}/lyn.json", json_encode(['sources' => ['ui' => 'Pt\\B'], 'bootstrap' => 'missing.php']));
+        Assert::throws(fn () => Project::fromConfigFile("{$dir}/lyn.json"), 'The bootstrap file');
     }
 
     private function testNamespaceFollowsFolder(): void

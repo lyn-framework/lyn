@@ -34,7 +34,9 @@ final class LynServiceProvider extends ServiceProvider
             // standalone CLI read it too, so everyone sees the same folders and namespaces.
             $json = $app->basePath('lyn.json');
             if (is_file($json)) {
-                return Project::fromConfigFile($json)->withCache($config['cache'], $watch);
+                $project = Project::fromConfigFile($json)->withCache($config['cache'], $watch);
+                $project->runBootstrap();
+                return $project;
             }
             $sources = array_filter((array) $config['sources'], static fn ($v, $k): bool => is_dir(is_int($k) ? (string) $v : (string) $k), ARRAY_FILTER_USE_BOTH);
             $pages = $config['pages']['folder'] ?? null;

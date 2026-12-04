@@ -31,6 +31,10 @@ final class ParityTest
         '"x" . ("y" . "z") . 3',
         'urlencode("a b&c=d/é~!*\'()")',
         'rawurlencode("a b&c=d/é~!*\'()")',
+        'http_build_query(["q" => "a b&c", "page" => 2, "on" => true, "off" => false, "skip" => null, "tags" => ["x", "y z"], "f" => ["k" => "v"]])',
+        'mb_strpos("héllo wörld", "w")',
+        'mb_strpos("héllo héllo", "é", 3)',
+        'mb_strpos("héllo", "z")',
         'ucwords("hello big-world")',
         'trim("  x  ")',
         'trim("xxhixx", "x")',
@@ -181,6 +185,8 @@ final class ParityTest
         'match(true) { 5 > 10 => "a", 5 > 1 => "b", default => "c" }',
         '(fn($a, $b = 10) => $a + $b)(5)',
         '(function ($x) { $y = $x * 2; return $y + 1; })(4)',
+        'array_map(fn($x, $y) => $x . $y, ["a", "b", "c"], [1, 2])',
+        'array_map(null, [1, 2], ["x" => "a", "y" => "b"])',
     ];
 
     /** Statement bodies compiled for the browser; each must return a value. */
@@ -202,6 +208,14 @@ final class ParityTest
         '$total = 0; foreach ([1, 2, 3] as $n) { $total += $n * 2; } return $total;',
         '$f = fn($x) => fn($y) => $x . $y; return $f("a")("b");',
         '$list = ["b" => 2, "a" => 1]; $keys = []; foreach ($list as $k => $_) { $keys[] = $k; } return $keys;',
+        // Arrays are values: a copy changes on its own
+        '$a = [["n" => "x"]]; $b = $a[0]; $b["n"] = "y"; return [$a, $b];',
+        '$a = ["k" => [1]]; $b = $a; $b["k"][] = 2; $b["k"][0]++; return [$a, $b];',
+        '$rows = [["n" => 1], ["n" => 2]]; foreach ($rows as $r) { $r["n"] = 0; } return $rows;',
+        '$rows = [["n" => 1]]; $row = ["n" => 5]; $rows[] = $row; $row["n"] = 6; return [$rows, $row];',
+        '$f = function ($xs) { $xs["z"] = 1; sort($xs); return $xs; }; $a = [3, 1]; $b = $f($a); return [$a, $b];',
+        '$a = [2, 1]; $b = $a; sort($b); unset($b[0]); return [$a, $b];',
+        '$m = ["x" => ["y" => 1]]; $g = fn($v) => $v; $c = $g($m); $c["x"]["y"] = 2; return [$m, $c];',
     ];
 
     public function run(): void

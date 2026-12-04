@@ -53,11 +53,55 @@
   }
 
   // ---------------------------------------------------------------------------------------------
+  // onMount: runs once when an element appears; a function it returns runs when the element goes away
+
+  const mounted = new Set();
+
+  function mount(el, fn) {
+    if (el.__lynMounted) return;
+    el.__lynMounted = true;
+    const keep = (cleanup) => {
+      if (typeof cleanup !== 'function') return;
+      el.__lynCleanup = cleanup;
+      mounted.add(el);
+    };
+    const result = fn(el);
+    if (result && typeof result.then === 'function') result.then(keep, () => {}); else keep(result);
+  }
+
+  /** Runs the cleanups of root and the elements inside it (removed by a re-render or a page swap). */
+  function unmount(root) {
+    for (const el of Array.from(mounted)) {
+      let n = el;
+      while (n && n !== root) n = n.parentNode;
+      if (!n) continue;
+      mounted.delete(el);
+      const cleanup = el.__lynCleanup;
+      el.__lynCleanup = null;
+      try {
+        cleanup();
+      } catch (err) {
+        report(err, null, 'onMount cleanup');
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Attributes
 
   function applyAttr(el, name, val) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
+
+    // html={...}: trusted HTML as the element's content
+    if (attrName === 'html') {
+      const next = val === null || val === undefined || val === false ? '' : php.strval(val);
+      if (el.__lynHtml !== next) {
+        el.innerHTML = next;
+        el.__lynHtml = next;
+      }
+      return;
+    }
 
     if (attrName === 'value' && 'value' in el) {
       const next = val === null || val === undefined || val === false ? '' : php.strval(val);
@@ -366,6 +410,16 @@
       return 0;
     },
     elvis(a, fallback) { return php.bool(a) ? a : fallback(); },
+    // PHP arrays are values: assigning one copies it, so changing the copy leaves the original alone
+    copy(v) {
+      if (Array.isArray(v)) return v.map(php.copy);
+      if (isPlainObject(v)) {
+        const out = {};
+        for (const k of Object.keys(v)) out[k] = php.copy(v[k]);
+        return out;
+      }
+      return v;
+    },
     append(arr, value) {
       if (arr === null || arr === undefined) return [value];
       if (Array.isArray(arr)) return arr.concat([value]);
@@ -376,8 +430,20 @@
       }
       throw new TypeError('Cannot use [] on a value of type ' + typeName(arr));
     },
+    // The array without obj[key]. A list stays a list when its last item goes; otherwise it becomes a map
+    // with its other keys, as in PHP ([2, 1] without key 0 is [1 => 1], not [null, 1])
     unset(obj, key) {
-      if (obj !== null && typeof obj === 'object') delete obj[key];
+      if (obj === null || typeof obj !== 'object') return obj;
+      if (Array.isArray(obj)) {
+        const k = String(key);
+        if (!INDEX.test(k) || Number(k) >= obj.length) return obj;
+        if (Number(k) === obj.length - 1) return obj.slice(0, -1);
+        const map = {};
+        obj.forEach((v, i) => { if (i !== Number(k)) map[i] = v; });
+        return map;
+      }
+      delete obj[key];
+      return obj;
     },
     entries: entriesOf,
     values: valuesOf,
@@ -517,9 +583,13 @@
       }
     });
 
+    const mounts = [];
     for (const ev of def.events || []) {
       const target = elementsById.get(String(ev.el));
-      if (target) {
+      if (!target) continue;
+      if (ev.event === 'mount') {
+        mounts.push([target, (el) => runHandler(ev.fn, [state, props, el], compName, 'onMount')]);
+      } else {
         target.addEventListener(ev.event, (e) => runHandler(ev.fn, [state, props, e], compName, ev.event + ' handler'));
       }
     }
@@ -616,6 +686,7 @@
 
     // Blocks are rendered by the browser on mount so their elements get event handlers
     updateBlocks();
+    for (const [el, fn] of mounts) mount(el, fn);
   }
 
   function hydrateAll() {
@@ -665,13 +736,15 @@
       }
     },
     hydrateAll,
+    /** Runs the onMount cleanups of root and the elements inside it, before root leaves the page. */
+    unmount,
     /**
      * Adds a module: factory gets the runtime's internals and returns what other modules may use. A module
      * already added is kept, so pages, hot reloads and navigations can bring it again.
      */
     extend(name, factory) {
       if (modules[name]) return;
-      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, hydrateAll, rpcUrl, whenReady }) || {};
+      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
     },
     // Shows another page of the app: a normal page load, done in place by the nav module on 'spa' pages
     navigate(href, options) {

@@ -33,6 +33,7 @@ final class App
         private readonly string $runtimePath = '/_lyn/lyn.js',
         string $lang = 'en',
     ) {
+        $project->runBootstrap();
         $this->islands = new Islands($project, $rpcPath, $runtimePath);
         $this->pages = new Pages($this->islands, $lang);
         $this->endpoints = new Endpoints($this->islands);

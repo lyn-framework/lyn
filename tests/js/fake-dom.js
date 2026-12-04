@@ -15,6 +15,9 @@ class FakeNode {
     const idx = siblings.indexOf(this);
     return idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
   }
+  get firstChild() {
+    return this.childNodes[0] || null;
+  }
   get parentElement() {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
   }
@@ -32,6 +35,10 @@ class FakeNode {
     if (idx < 0) this.childNodes.push(node);
     else this.childNodes.splice(idx, 0, node);
     return node;
+  }
+  replaceChild(node, old) {
+    this.insertBefore(node, old);
+    return this.removeChild(old);
   }
   removeChild(node) {
     const idx = this.childNodes.indexOf(node);
@@ -72,10 +79,16 @@ class FakeElement extends FakeNode {
     if (k === 'checked') this.checked = true;
   }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   hasAttribute(k) { return this.attrs.has(k); }
   removeAttribute(k) {
     this.attrs.delete(k);
     if (k === 'disabled') this.disabled = false;
+  }
+  set innerHTML(v) {
+    this.childNodes.forEach((c) => { c.parentNode = null; });
+    this.childNodes = [];
+    parseHtml(String(v), this);
   }
   set className(v) { this.attrs.set('class', v); }
   get className() { return this.attrs.get('class') || ''; }

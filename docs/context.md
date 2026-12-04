@@ -5,7 +5,7 @@ Passing them down as props through every layer is tedious, so the app sets them 
 them:
 
 ```php
-// public/index.php, or a Laravel service provider: before pages render
+// app/boot.php, named by "bootstrap" in lyn.json, or a Laravel service provider: before pages render
 use Lyn\Context;
 
 Context::set('locale', 'en');
@@ -16,6 +16,20 @@ $user = Context::get('user');
 ```
 
 `Context::get()` is plain server-side PHP: nothing goes to the browser.
+
+Put this setup in a bootstrap file and name it in `lyn.json`, so every entry point runs it: `lyn serve`,
+`public/index.php` (through `\Lyn\Http\App`) and Laravel. `lyn serve` doesn't run `public/index.php`, so
+setup written there is skipped in development.
+
+```json
+{
+    "sources": { "ui": "App\\Ui" },
+    "bootstrap": "app/boot.php"
+}
+```
+
+The file runs once per request (once per process for long-running servers), before any page or server function,
+so it is also the place for `ServerRegistry::configure()`, session settings and error handlers.
 
 **Shared state.** In a component, `$cart = context('cart', [])` is like `state()`, except that every island on the
 page naming `'cart'` shares one value. When the product page's "Add to cart" handler changes `$cart`, the cart

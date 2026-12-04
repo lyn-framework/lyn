@@ -166,7 +166,7 @@ final class Endpoints
             }
             ServerRegistry::report($e, $endpoint->function);
             return self::error(500, ServerRegistry::isDebug()
-                ? get_class($e) . ': ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')'
+                ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
                 : 'Internal Server Error');
         }
 

@@ -70,9 +70,21 @@ A route on a function with a lowercase name is an endpoint; on a component (capi
 | --- | --- |
 | returns an array, a string, a number or a boolean | `200`, the value as JSON |
 | returns `null` (or is `void`) | `204 No Content` |
-| returns a `Lyn\Http\Response` | that response: `Response::json($data, 201, ['Location' => ...])`, or any body and headers |
+| returns a `Lyn\Http\Response` | that response, built with one of the helpers below |
 | throws `RpcError($message, $status, data: ...)` | that status, with `{"error": $message}` and `"data"` if given |
 | throws anything else | `500`, logged; the message is shown only in debug mode |
+
+To choose the status, the headers or the content type, return a `Response`:
+
+```php
+Response::json($loan, 201, ['Location' => "/api/v1/loans/{$loan['id']}"]);
+Response::text("pong\n");                                       // text/plain, status 200
+Response::make($xml, 'application/rss+xml; charset=utf-8');     // any body and content type
+Response::make($csv, 'text/csv; charset=utf-8', 200, ['Content-Disposition' => 'attachment; filename="loans.csv"']);
+```
+
+The helpers take the body first. The constructor takes the status first, `new Response(int $status, array
+$headers, string $body)`, and sets no content type.
 
 JSON responses have `Cache-Control: no-store`. A method the URL doesn't answer is a `405` with an `Allow`
 header, and `OPTIONS` lists the methods. Exceptions go through the same exception mapper and logger as server

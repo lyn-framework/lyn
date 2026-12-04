@@ -338,6 +338,9 @@ require_once %s;
 
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $source = %s;
+if ($source instanceof \Lyn\Project) {
+    $source->runBootstrap();
+}
 
 if ($uri === '/lyn.js') {
     $part = isset($_GET['part']) && is_string($_GET['part']) ? $_GET['part'] : null;

@@ -63,3 +63,53 @@ What happens to each piece:
 | `$initial` inside a handler | Its server value is sent with the page, because the handler reads it |
 
 Functions used only in server-rendered markup are never sent to the browser and can't be called over HTTP.
+
+## Trusted HTML: `html={...}`
+
+`{$text}` is always escaped. To show HTML you made or cleaned on the server (rendered Markdown, a sanitized
+rich-text field), give it to an element's `html` attribute:
+
+```php
+<article class="post" html={renderMarkdown($post['body'])}></article>
+```
+
+The string becomes the element's content as it is, so it must never contain unchecked user input. The element
+can't also have children. `html=` works in markup the browser re-renders too: a live preview from state, or a
+list of messages each with its own HTML:
+
+```php
+$preview = state('');
+<textarea onInput={(e) => $preview = previewMarkdown(e.target.value)}></textarea>
+<div class="preview" html={$preview}></div>
+
+<ul>{array_map(fn($m) => <li html={$m['html']} />, $messages)}</ul>
+```
+
+It replaces the element's content only when the string changes. `grep 'html={'` finds every place a page
+outputs raw HTML.
+
+## When an element appears: `onMount`
+
+`onMount` runs in the browser once, when its element appears: after the page loads, or when markup the browser
+re-renders adds it. It receives the element. Use it to focus a field, restore a draft or start polling:
+
+```php
+<input onMount={(el) => el.focus()} />
+
+<textarea onMount={(el) => { el.value = localStorage.getItem('draft') ?? ''; }}></textarea>
+```
+
+A function it returns runs when the element goes away: removed by a re-render, or replaced when the next page
+is swapped in (`"navigation": "spa"`). Return one to stop what you started, so intervals and listeners don't
+outlive the page:
+
+```php
+$replies = state([]);
+<section onMount={() => {
+    $timer = setInterval(fn() => $replies = newReplies($threadId), 5000);
+    return fn() => clearInterval($timer);
+}}>...</section>
+```
+
+Like other handlers it can change state and call server functions. Attributes it sets on its element are kept when
+the markup around it re-renders.

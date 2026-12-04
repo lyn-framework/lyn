@@ -7,16 +7,17 @@ PHP. `tests/ParityTest.php` runs about 170 expressions through both PHP and Node
 
 These PHP functions are available in the browser:
 
-> abs, array_chunk, array_column, array_combine, array_diff, array_fill, array_filter, array_flip, array_intersect,
-> array_is_list, array_key_exists, array_key_first, array_key_last, array_keys, array_map, array_merge, array_pop,
-> array_product, array_push, array_reduce, array_reverse, array_search, array_shift, array_slice, array_sum,
-> array_unique, array_unshift, array_values, boolval, ceil, count, explode, floatval, floor, fmod, htmlspecialchars,
-> implode, in_array, intdiv, intval, is_array, is_bool, is_float, is_int, is_null, is_numeric, is_scalar,
-> is_string, json_decode, json_encode, lcfirst, ltrim, max, mb_strlen, mb_strtolower, mb_strtoupper, mb_substr,
-> min, mt_rand, nl2br, number_format, pi, pow, rand, random_int, range, round, rsort, rtrim, sort, sprintf, sqrt,
-> str_contains, str_ends_with, str_pad, str_repeat, str_replace, str_split, str_starts_with, strcasecmp, strcmp,
-> stripos, strlen, strpos, strrev, strtolower, strtoupper, strval, substr, substr_count, time, trim, ucfirst,
-> ucwords, usort
+> abs, array_chunk, array_column, array_combine, array_diff, array_fill, array_filter, array_flip,
+> array_intersect, array_is_list, array_key_exists, array_key_first, array_key_last, array_keys, array_map,
+> array_merge, array_pop, array_product, array_push, array_reduce, array_reverse, array_search, array_shift,
+> array_slice, array_sum, array_unique, array_unshift, array_values, boolval, ceil, count, explode, floatval,
+> floor, fmod, htmlspecialchars, http_build_query, implode, in_array, intdiv, intval, is_array, is_bool,
+> is_float, is_int, is_integer, is_null, is_numeric, is_scalar, is_string, join, json_decode, json_encode,
+> key_exists, lcfirst, ltrim, max, mb_strlen, mb_strpos, mb_strtolower, mb_strtoupper, mb_substr, min, mt_rand,
+> nl2br, number_format, pi, pow, rand, random_int, range, rawurlencode, round, rsort, rtrim, sizeof, sort,
+> sprintf, sqrt, str_contains, str_ends_with, str_pad, str_repeat, str_replace, str_split, str_starts_with,
+> strcasecmp, strcmp, stripos, strlen, strpos, strrev, strtolower, strtoupper, strval, substr, substr_count,
+> time, trim, ucfirst, ucwords, urlencode, usort
 
 A page only downloads the ones its components call, and the ones those call in turn: the compiler knows them,
 so they're sent with the page's component code rather than in `lyn.js`. A page that formats a price with
@@ -28,7 +29,22 @@ database call, `date()`, a class) is a compile error that points at the line, un
 handler, where it simply runs on the server.
 
 Handlers can also use browser APIs directly: `e.target.value`, `e.preventDefault()`, `alert()`, `setTimeout()`,
-`fetch()`, `localStorage` and similar.
+`fetch()`, `localStorage` and similar. The rule for dots and arrows:
+
+- **Browser names use JavaScript's dots**: the event (`e.target.value`), and globals such as `document`,
+  `window` and `localStorage` (`document.getElementById('x').classList.add('open')`). You can assign to them:
+  `document.body.className = 'dark'`.
+- **Your variables use PHP's `->`**: in PHP, `$el.value` joins two strings, so write `$el->value`. A handler
+  variable that holds a browser value has its properties and methods that way:
+
+```php
+<button onClick={() => {
+    $ta = document.getElementById('body');
+    $ta->focus();
+    $ta->setSelectionRange(0, 0);
+    $start = $ta->selectionStart;
+}}>Edit</button>
+```
 
 ## What a page downloads
 
@@ -38,16 +54,16 @@ gzipped:
 
 | What | Size | When the page gets it |
 | --- | --- | --- |
-| Core: islands, state, text and attribute updates, PHP's operators | 4.4 KB | Islands on the page; the same file everywhere, cached once |
-| Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, lists) | 0.8 KB | A component has such markup |
+| Core: islands, state, text and attribute updates, PHP's operators | 4.8 KB | Islands on the page; the same file everywhere, cached once |
+| Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, lists) | 1.5 KB | A component has such markup |
 | Context: `context('cart', ...)` shared across islands | 0.5 KB | A component uses `context()` |
 | Server calls: handlers calling server functions | 0.8 KB | A handler calls one |
 | PHP functions (`number_format()`, `array_map()`, ...) | about 0.2 to 0.8 KB each | A component calls them in the browser |
-| Navigation in place | 2.9 KB | `"navigation": "spa"` |
+| Navigation in place | 3.0 KB | `"navigation": "spa"` |
 | Hot reloading | 2.4 KB | Development only |
 
-So a counter is about 4.5 KB of JavaScript in all. A server-rendered shop page with a cart shared across
-islands and SPA navigation is about 8.3 KB: the example site's pages load 4.4 KB of core, 2.9 KB of
+So a counter is about 4.9 KB of JavaScript in all. A server-rendered shop page with a cart shared across
+islands and SPA navigation is about 8.8 KB: the example site's pages load 4.8 KB of core, 3.0 KB of
 navigation and about 1 KB of components with what they use. Navigation and hot reloading are files of their
 own (`lyn.js?part=nav`, `lyn.js?part=hmr`), cached like the core. The rest comes inline, in front of the
 page's component code, which the compiler also stores minified. A page that arrives by navigation brings what its components need, and code the browser

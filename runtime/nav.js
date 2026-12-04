@@ -181,6 +181,8 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     setMeta('lyn-layouts', after.join(','));
     mergeHead(next);
 
+    // onMount cleanups (intervals, listeners) of what leaves the page
+    for (const node of Array.from(oldSlot.childNodes)) lyn.unmount(node);
     while (oldSlot.childNodes.length) oldSlot.removeChild(oldSlot.childNodes[0]);
     for (const node of Array.from(newSlot.childNodes)) oldSlot.appendChild(node);
 
@@ -240,13 +242,14 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   }
 
   /**
-   * Shows another page of the app. Options: replace (replace the history entry instead of adding one).
-   * Falls back to a normal page load whenever the page can't be swapped in.
+   * Shows another page of the app. Options: replace (replace the history entry instead of adding one), reload
+   * (a full page load, so layouts render again: after signing in or out). Falls back to a normal page load
+   * whenever the page can't be swapped in.
    */
   async function navigate(href, options) {
     const opts = options || {};
     const url = new URL(href, global.location.href);
-    if (!spaEnabled() || url.origin !== global.location.origin) {
+    if (opts.reload || !spaEnabled() || url.origin !== global.location.origin) {
       if (opts.replace) global.location.replace(url.href); else fullLoad(url.href);
       return;
     }

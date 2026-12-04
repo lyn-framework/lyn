@@ -10,6 +10,10 @@ says where they are:
 }
 ```
 
+Other keys: `"pages"` (the pages folder, or `false`), `"navigation"` (`"spa"` or `"ssr"`, see
+[Pages](pages.md)) and `"bootstrap"`, a PHP file every entry point runs before handling a request
+(see [Context](context.md)).
+
 Files use PHP's own namespaces and `use function`, and the namespace follows the folder, the way PSR-4 works
 for classes (`ui/Cart/Cart.lyn` declares `namespace App\Ui\Cart;`):
 

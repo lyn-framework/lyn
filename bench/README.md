@@ -63,7 +63,7 @@ runs every case once). Every response was a 2xx. Each run is in
   around 11 ms of server time before any network latency.
 - **Server calls:** Lyn's server function in Laravel handled 3,210 requests/sec against Livewire's 2,605
   (about 23% more), with a median latency of 9.4 ms vs 11.8 ms; the ranges overlap. The payload is 25× smaller.
-- **JavaScript:** 4.4 KB minified and gzipped for Lyn's core runtime, plus the few KB of lists, server calls or
+- **JavaScript:** 4.8 KB minified and gzipped for Lyn's core runtime, plus the few KB of lists, server calls or
   navigation on pages that use them, vs 86 KB for Livewire with Alpine.
 
 ## Caveats
