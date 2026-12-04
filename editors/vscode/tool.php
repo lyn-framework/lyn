@@ -3,7 +3,7 @@
 /**
  * The editor's bridge to the Lyn compiler. Reads the document's current text on stdin and prints JSON.
  *
- *   php tool.php <autoloader> check  <file path>          diagnostics, compiled output
+ *   php tool.php <autoloader> check  <file path> [no-undefined]   diagnostics, compiled output
  *   php tool.php <autoloader> lookup <file path> <name>   where a component or function is declared
  *
  * A file inside a project (lyn.json, or a Laravel app with resources/lyn) is compiled against the
@@ -22,6 +22,7 @@ if (!is_string($autoloader) || !is_string($mode) || !is_string($path)) {
 
 require_once $autoloader;
 \Lyn\Autoloader::register();
+require_once __DIR__ . '/undefined-variables.php';
 
 $src = (string) stream_get_contents(STDIN);
 
@@ -55,6 +56,62 @@ function lyn_tool_lint(string $php): array
     return [trim($out), preg_match('/on line (\d+)/', $out, $m) ? (int) $m[1] : null];
 }
 
+/**
+ * Variables a function reads but nothing sets, found in the compiled PHP (which keeps the source's line
+ * numbers) and placed on the same variable in the source.
+ *
+ * @return list<array{message: string, offset: int, length: int}>
+ */
+function lyn_tool_undefined(string $php, string $src, string $path, ?\Lyn\Project $project): array
+{
+    $lookup = static function (string $name) use ($project, $path, $src): ?array {
+        $found = $project?->lookup($path, $src, $name);
+        if ($found === null) {
+            return null;
+        }
+        $refs = [];
+        foreach ($found['params'] as $i => $p) {
+            if (!empty($p['byRef'])) {
+                $refs[] = $i;
+                if (!empty($p['variadic'])) {
+                    $refs[] = -1;
+                }
+            }
+        }
+        return $refs;
+    };
+    $lines = explode("\n", $src);
+    $lineStart = [0];
+    foreach ($lines as $i => $line) {
+        $lineStart[$i + 1] = $lineStart[$i] + strlen($line) + 1;
+    }
+
+    $out = [];
+    foreach ((new LynUndefinedVariables($lookup))->find($php) as $hit) {
+        $pattern = '/' . preg_quote($hit['name'], '/') . '(?![A-Za-z0-9_\x80-\xff])/';
+        $offset = null;
+        // The same line first, then the nearest line that has it
+        for ($d = 0; $d < count($lines) && $offset === null; $d++) {
+            foreach (array_unique([$hit['line'] - 1 - $d, $hit['line'] - 1 + $d]) as $idx) {
+                if (isset($lines[$idx]) && preg_match($pattern, $lines[$idx], $m, PREG_OFFSET_CAPTURE)) {
+                    $offset = $lineStart[$idx] + $m[0][1];
+                    break;
+                }
+            }
+        }
+        if ($offset === null) {
+            continue; // made by the compiler, not written in the source
+        }
+        $out[] = [
+            'message' => "Undefined variable {$hit['name']}" . ($hit['suggestion'] !== null ? ". Did you mean {$hit['suggestion']}?" : ''),
+            'offset' => $offset,
+            'length' => strlen($hit['name']),
+            'suggestion' => $hit['suggestion'],
+        ];
+    }
+    return $out;
+}
+
 try {
     $project = lyn_tool_project($path);
 
@@ -71,6 +128,7 @@ try {
         'project' => $project !== null,
         'lintError' => $lintError,
         'lintLine' => $lintLine,
+        'warnings' => $lintError === null && ($argv[4] ?? '') !== 'no-undefined' ? lyn_tool_undefined($compiled->phpCode, $src, $path, $project) : [],
         'components' => $compiled->componentNames,
         'serverFunctions' => $compiled->serverFunctions,
         'phpCode' => $compiled->phpCode,

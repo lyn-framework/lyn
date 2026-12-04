@@ -1,8 +1,8 @@
 {
   "name": "lyn-vscode",
   "displayName": "Lyn",
-  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets and CLI commands.",
-  "version": "0.2.0",
+  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets, and a dev server with pushed hot reloading.",
+  "version": "0.3.0",
   "publisher": "lyn",
   "license": "MIT",
   "engines": {
@@ -65,6 +65,16 @@
         "command": "lyn.serve",
         "title": "Lyn: Start Dev Server",
         "icon": "$(play)"
+      },
+      {
+        "command": "lyn.hmrInstall",
+        "title": "Lyn: Install lyn-hmr (Pushed Hot Reloading)",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "lyn.hmrStatus",
+        "title": "Lyn: Show Hot Reloading Status",
+        "icon": "$(pulse)"
       }
     ],
     "menus": {
@@ -78,6 +88,16 @@
           "command": "lyn.serve",
           "when": "editorLangId == lyn",
           "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "lyn.compilePreview",
+          "when": "editorLangId == lyn"
+        },
+        {
+          "command": "lyn.build",
+          "when": "editorLangId == lyn"
         }
       ]
     },
@@ -94,10 +114,45 @@
           "default": true,
           "description": "Enable live JSX + PHP compilation diagnostics for .lyn files."
         },
+        "lyn.diagnostics.undefinedVariables": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Warn about variables a function reads but never sets (a parameter, assignment, `foreach`, `use`, ...), such as a misspelled `{$reply}`, with a quick fix when a similar name is set."
+        },
+        "lyn.serve.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Address the dev server listens on (0.0.0.0 to reach it from other machines or a container)."
+        },
         "lyn.serve.port": {
           "type": "number",
           "default": 8080,
-          "description": "Default port for Lyn dev server."
+          "description": "Port the browser connects to. With lyn-hmr the binary takes this port and runs PHP on a private one behind it."
+        },
+        "lyn.hmr.mode": {
+          "type": "string",
+          "enum": [
+            "push",
+            "poll",
+            "off"
+          ],
+          "default": "push",
+          "enumDescriptions": [
+            "Push changes to open pages the moment you save, with the lyn-hmr binary; pages poll when it isn't installed.",
+            "Pages poll the server for changes twice a second (lyn serve --poll; php artisan serve in Laravel).",
+            "No hot reloading (lyn serve --no-hot; LYN_HMR=false in Laravel)."
+          ],
+          "markdownDescription": "How `Lyn: Start Dev Server` updates open pages when a file is saved."
+        },
+        "lyn.hmr.binary": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to a `lyn-hmr` binary to use, passed to Lyn as `LYN_HMR_BIN`. Empty: the one `Lyn: Install lyn-hmr` puts in the framework's `bin/hmr/`, else `lyn-hmr` on the `PATH`."
+        },
+        "lyn.laravel.upstream": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Laravel apps only: a server already running the app (Herd, Valet, nginx, Sail), as `host:port` or a URL. `Lyn: Start Dev Server` then runs `php artisan lyn:serve --upstream=…` in front of it instead of starting `php artisan serve`. Used with `lyn.hmr.mode` push."
         }
       }
     }

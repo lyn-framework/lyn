@@ -65,6 +65,9 @@ function runTool(mode, doc, lynRoot, name) {
       doc.uri.scheme === 'file' ? doc.uri.fsPath : '',
     ];
     if (name !== undefined) args.push(name);
+    if (mode === 'check' && !vscode.workspace.getConfiguration('lyn').get('diagnostics.undefinedVariables', true)) {
+      args.push('no-undefined');
+    }
 
     const child = cp.spawn(phpBin, args, { cwd: lynRoot });
     let stdout = '';
@@ -159,12 +162,22 @@ async function validateDocument(doc) {
     serverFunctionsByDoc.set(doc.uri.toString(), new Set(res.serverFunctions.map((n) => shortName(n).toLowerCase())));
   }
 
+  const items = [];
+  for (const w of res.warnings || []) {
+    const start = doc.positionAt(charOffset(text, w.offset));
+    const end = doc.positionAt(charOffset(text, w.offset + w.length));
+    const d = new vscode.Diagnostic(new vscode.Range(start, end), w.message, vscode.DiagnosticSeverity.Warning);
+    d.source = 'lyn';
+    d.code = 'undefined-variable';
+    if (w.suggestion) d.lynSuggestion = w.suggestion;
+    items.push(d);
+  }
+
   if (res.ok) {
-    diagnostics.set(doc.uri, []);
+    diagnostics.set(doc.uri, items);
     return;
   }
 
-  const items = [];
   if (res.error) {
     let range = new vscode.Range(0, 0, 0, 1);
     if (typeof res.offset === 'number') {
@@ -215,6 +228,120 @@ function parseComponentsInText(text, allFunctions = false) {
     map.set(allFunctions ? m[1].toLowerCase() : m[1], { name: m[1], params: m[2].trim(), line });
   }
   return map;
+}
+
+/**
+ * The app a file belongs to, found the way the compiler finds projects: a lyn.json above it, or else a
+ * Laravel app (an `artisan` file above it, with resources/lyn).
+ * @param {string} start a file or directory
+ * @returns {{kind: 'config' | 'laravel', base: string} | null}
+ */
+function findAppFrom(start) {
+  let dir = fs.existsSync(start) && fs.statSync(start).isDirectory() ? start : path.dirname(start);
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'lyn.json'))) return { kind: 'config', base: d };
+    if (path.dirname(d) === d) break;
+  }
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'artisan')) && fs.existsSync(path.join(d, 'resources', 'lyn'))) {
+      return { kind: 'laravel', base: d };
+    }
+    if (path.dirname(d) === d) break;
+  }
+  return null;
+}
+
+/**
+ * The app of the given document, or of the first workspace folder that holds one.
+ * @param {vscode.Uri | undefined} docUri
+ */
+function findApp(docUri) {
+  if (docUri && docUri.scheme === 'file') {
+    const app = findAppFrom(docUri.fsPath);
+    if (app) return app;
+  }
+  for (const folder of vscode.workspace.workspaceFolders || []) {
+    const app = findAppFrom(folder.uri.fsPath);
+    if (app) return app;
+  }
+  return null;
+}
+
+/** Environment for Lyn processes: lyn.hmr.binary becomes LYN_HMR_BIN, which Lyn looks at first. */
+function lynEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  const binary = (vscode.workspace.getConfiguration('lyn').get('hmr.binary', '') || '').trim();
+  if (binary !== '') env.LYN_HMR_BIN = binary;
+  return env;
+}
+
+/**
+ * Runs the Lyn CLI (bin/lyn in the framework) and collects its output.
+ * @param {string} lynRoot
+ * @param {string[]} args
+ * @param {{cwd?: string, timeout?: number}} [opts]
+ * @returns {Promise<{code: number, stdout: string, stderr: string, error?: Error}>}
+ */
+function runLyn(lynRoot, args, opts = {}) {
+  return new Promise((resolve) => {
+    cp.execFile(getPhpBin(), [path.join(lynRoot, 'bin', 'lyn'), ...args], {
+      cwd: opts.cwd || lynRoot,
+      env: lynEnv(),
+      timeout: opts.timeout || 30000,
+      maxBuffer: 4 * 1024 * 1024,
+    }, (err, stdout, stderr) => {
+      const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
+      resolve({ code, stdout: String(stdout), stderr: String(stderr), error: err && typeof err.code !== 'number' ? err : undefined });
+    });
+  });
+}
+
+/** The CLI's message, without its "[lyn] Error:" prefix. */
+function cliMessage(res) {
+  if (res.error) return `Failed to execute PHP (${getPhpBin()}): ${res.error.message}`;
+  const text = (res.stderr.trim() || res.stdout.trim() || `exited with code ${res.code}`);
+  return text.replace(/^\[lyn\]\s*(?:Error:\s*)?/m, '');
+}
+
+/**
+ * Whether pages will get changes pushed: `lyn hmr` finds a lyn-hmr binary that runs on this machine.
+ * @param {string} lynRoot
+ * @returns {Promise<{ok: boolean, path?: string, version?: string, message: string}>}
+ */
+async function hmrStatus(lynRoot) {
+  const res = await runLyn(lynRoot, ['hmr']);
+  const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+  if (res.code === 0 && lines.length >= 2) {
+    return { ok: true, path: lines[0], version: lines[1], message: `${lines[1]} (${lines[0]})` };
+  }
+  return { ok: false, message: res.code === 0 ? cliMessage(res) : (lines[0] || cliMessage(res)) };
+}
+
+/** The address to open for a server listening on host. */
+function browseUrl(host, port) {
+  const h = host === '0.0.0.0' || host === '::' || host === '' ? 'localhost' : host;
+  return `http://${h.includes(':') ? `[${h}]` : h}:${port}`;
+}
+
+/** @type {{cwd: string, args: string[], env: Record<string, string>, url: string, mode: string, push: boolean} | null} */
+let lastServe = null;
+
+const SERVER_TERMINAL = 'Lyn Server';
+
+/** Starts (or restarts) the dev server in its own terminal, running PHP directly so paths need no quoting. */
+function startServer(launch) {
+  const existing = vscode.window.terminals.find((t) => t.name === SERVER_TERMINAL);
+  if (existing) existing.dispose();
+  const term = vscode.window.createTerminal({
+    name: SERVER_TERMINAL,
+    cwd: launch.cwd,
+    shellPath: getPhpBin(),
+    shellArgs: launch.args,
+    env: launch.env,
+    iconPath: new vscode.ThemeIcon('play'),
+  });
+  term.show(true);
+  lastServe = launch;
 }
 
 /**
@@ -296,43 +423,141 @@ function activate(context) {
         return;
       }
 
-      const cli = path.join(root, 'bin', 'lyn');
+      // Into the app's own folder (the lyn.json or Laravel app), never into the framework's (vendor/lyn/lyn).
       const file = editor.document.uri.fsPath;
-      const outDir = path.join(root, 'dist');
-      const phpBin = getPhpBin();
+      const app = findApp(editor.document.uri);
+      const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+      const base = app ? app.base : folder ? folder.uri.fsPath : path.dirname(file);
+      const outDir = path.join(base, 'dist');
 
-      cp.execFile(phpBin, [cli, 'build', file, `--out=${outDir}`], { cwd: root }, (err, stdout, stderr) => {
-        if (err) {
-          vscode.window.showErrorMessage(`Lyn build failed: ${stderr || err.message}`);
-          return;
-        }
-        vscode.window.showInformationMessage(`Lyn built HTML + JS into ${outDir}`);
-      });
+      const res = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: 'Lyn: building' },
+        () => runLyn(root, ['build', file, `--out=${outDir}`], { cwd: base, timeout: 120000 })
+      );
+      if (res.code !== 0) {
+        vscode.window.showErrorMessage(`Lyn build failed: ${cliMessage(res)}`);
+        return;
+      }
+      const choice = await vscode.window.showInformationMessage(`Lyn built HTML + JS into ${vscode.workspace.asRelativePath(outDir)}`, 'Reveal');
+      if (choice === 'Reveal') {
+        vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path.join(outDir, 'index.html')));
+      }
     })
   );
 
-  // Command: Start Dev Server
+  // Command: Start Dev Server. A Laravel app runs `artisan lyn:serve`, anything else `lyn serve`; with the
+  // lyn-hmr binary installed both push changes to open pages the moment a file is saved.
   context.subscriptions.push(
     vscode.commands.registerCommand('lyn.serve', async () => {
       const editor = vscode.window.activeTextEditor;
-      const root = findLynRoot(editor?.document?.uri);
+      const doc = editor?.document;
+      const lynDoc = doc && doc.languageId === 'lyn' && doc.uri.scheme === 'file' ? doc : undefined;
+      const root = findLynRoot(doc?.uri);
       if (!root) {
         vscode.window.showErrorMessage('Could not find Lyn CLI (bin/lyn).');
         return;
       }
 
-      const port = vscode.workspace.getConfiguration('lyn').get('serve.port', 8080);
-      const entry = editor && editor.document.languageId === 'lyn'
-        ? editor.document.uri.fsPath
-        : path.join(root, 'examples', 'app.lyn');
+      const cfg = vscode.workspace.getConfiguration('lyn');
+      const host = String(cfg.get('serve.host', '127.0.0.1') || '127.0.0.1');
+      const port = Number(cfg.get('serve.port', 8080)) || 8080;
+      const mode = cfg.get('hmr.mode', 'push');
+      const upstream = String(cfg.get('laravel.upstream', '') || '').trim();
+      const app = findApp(lynDoc?.uri || doc?.uri);
 
-      const existing = vscode.window.terminals.find((t) => t.name === 'Lyn Server');
-      if (existing) {
-        existing.dispose();
+      /** @type {string[]} */
+      let args;
+      let cwd;
+      const env = {};
+      const binary = String(cfg.get('hmr.binary', '') || '').trim();
+      if (binary !== '') env.LYN_HMR_BIN = binary;
+
+      if (app && app.kind === 'laravel') {
+        cwd = app.base;
+        if (mode === 'push') {
+          args = ['artisan', 'lyn:serve', `--host=${host}`, `--port=${port}`];
+          if (upstream !== '') args.push(`--upstream=${upstream}`);
+        } else {
+          args = ['artisan', 'serve', `--host=${host}`, `--port=${port}`];
+          if (mode === 'off') env.LYN_HMR = 'false';
+        }
+      } else {
+        let target = lynDoc ? lynDoc.uri.fsPath : app ? app.base : path.join(root, 'examples', 'app.lyn');
+        if (!fs.existsSync(target)) {
+          vscode.window.showInformationMessage('Open a .lyn file, or a folder with a lyn.json, to start the dev server.');
+          return;
+        }
+        cwd = app ? app.base : lynDoc ? path.dirname(target) : root;
+        args = [path.join(root, 'bin', 'lyn'), 'serve', target, `--host=${host}`, `--port=${port}`];
+        if (mode === 'poll') args.push('--poll');
+        if (mode === 'off') args.push('--no-hot');
       }
-      const term = vscode.window.createTerminal({ name: 'Lyn Server', cwd: root });
-      term.show(true);
-      term.sendText(`${getPhpBin()} bin/lyn serve "${entry}" --port=${port}`);
+
+      const status = mode === 'push' ? await hmrStatus(root) : null;
+      const url = browseUrl(host, port);
+      startServer({ cwd, args, env, url, mode, push: !!(status && status.ok) });
+
+      const label = app && app.kind === 'laravel' && upstream !== '' && mode === 'push' ? ` in front of ${upstream}` : '';
+      if (status && !status.ok) {
+        const choice = await vscode.window.showWarningMessage(
+          `Lyn dev server on ${url}${label}. Pages poll for changes: install lyn-hmr to push them the moment you save.`,
+          'Open in Browser', 'Install lyn-hmr'
+        );
+        if (choice === 'Open in Browser') vscode.env.openExternal(vscode.Uri.parse(url));
+        if (choice === 'Install lyn-hmr') vscode.commands.executeCommand('lyn.hmrInstall');
+        return;
+      }
+      const reload = mode === 'push' ? 'changes pushed' : mode === 'poll' ? 'pages poll for changes' : 'hot reloading off';
+      const choice = await vscode.window.showInformationMessage(`Lyn dev server on ${url}${label} (${reload}).`, 'Open in Browser');
+      if (choice === 'Open in Browser') vscode.env.openExternal(vscode.Uri.parse(url));
+    })
+  );
+
+  // Command: Install the lyn-hmr binary (this machine's build, from the GitHub release, checked against its SHA-256)
+  context.subscriptions.push(
+    vscode.commands.registerCommand('lyn.hmrInstall', async () => {
+      const root = findLynRoot(vscode.window.activeTextEditor?.document?.uri);
+      if (!root) {
+        vscode.window.showErrorMessage('Could not find Lyn CLI (bin/lyn).');
+        return;
+      }
+      const res = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Lyn: downloading lyn-hmr…' },
+        () => runLyn(root, ['hmr', 'install'], { timeout: 300000 })
+      );
+      if (res.code !== 0) {
+        vscode.window.showErrorMessage(`Installing lyn-hmr failed: ${cliMessage(res)}`);
+        return;
+      }
+      const installed = res.stdout.split(/\r?\n/).find((l) => l.startsWith('Installed ')) || 'Installed lyn-hmr.';
+      const status = await hmrStatus(root);
+      const note = status.ok ? '' : ` It isn't the one Lyn uses, though: ${status.message}`;
+      const running = lastServe && lastServe.mode === 'push' && !lastServe.push && vscode.window.terminals.some((t) => t.name === SERVER_TERMINAL);
+      const choice = await vscode.window.showInformationMessage(
+        `${installed}${note}`,
+        ...(running && status.ok ? ['Restart Server'] : [])
+      );
+      if (choice === 'Restart Server' && lastServe) {
+        startServer({ ...lastServe, push: true });
+      }
+    })
+  );
+
+  // Command: Which hot reloading open pages get
+  context.subscriptions.push(
+    vscode.commands.registerCommand('lyn.hmrStatus', async () => {
+      const root = findLynRoot(vscode.window.activeTextEditor?.document?.uri);
+      if (!root) {
+        vscode.window.showErrorMessage('Could not find Lyn CLI (bin/lyn).');
+        return;
+      }
+      const status = await hmrStatus(root);
+      if (status.ok) {
+        vscode.window.showInformationMessage(`Hot reloading: push. ${status.message}`);
+        return;
+      }
+      const choice = await vscode.window.showWarningMessage(`Hot reloading: polling. ${status.message}`, 'Install lyn-hmr');
+      if (choice === 'Install lyn-hmr') vscode.commands.executeCommand('lyn.hmrInstall');
     })
   );
 
@@ -410,6 +635,25 @@ function activate(context) {
         return md.value === '' ? null : new vscode.Hover(md, hit ? hit.at.range : range);
       }
     })
+  );
+
+  // Quick fix: an undefined variable that looks like a typo of one the function sets
+  context.subscriptions.push(
+    vscode.languages.registerCodeActionsProvider('lyn', {
+      provideCodeActions(doc, range, ctx) {
+        const actions = [];
+        for (const d of ctx.diagnostics) {
+          if (d.code !== 'undefined-variable' || !d.lynSuggestion) continue;
+          const action = new vscode.CodeAction(`Change to ${d.lynSuggestion}`, vscode.CodeActionKind.QuickFix);
+          action.edit = new vscode.WorkspaceEdit();
+          action.edit.replace(doc.uri, d.range, d.lynSuggestion);
+          action.diagnostics = [d];
+          action.isPreferred = true;
+          actions.push(action);
+        }
+        return actions;
+      }
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] })
   );
 
   // Completion provider for JSX components & event handlers
