@@ -273,7 +273,7 @@ final class RoutingTest
             $text = preg_replace('/<!--.*?-->/s', '', $page->body);
             Assert::contains('2 in cart', $text, 'Context::set() gives context() its value');
             Assert::contains('>add</button>', $text);
-            Assert::contains('context: {"cart":"cart"}', $page->body, 'islands know which state is shared');
+            Assert::contains('context:{"cart":"cart"}', $page->body, 'islands know which state is shared');
 
             \Lyn\Context::reset();
             $calls = 0;

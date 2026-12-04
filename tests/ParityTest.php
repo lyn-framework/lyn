@@ -242,7 +242,7 @@ final class ParityTest
 
         $script = 'global.window = global; global.document = { readyState: "complete", querySelectorAll: () => [] };'
             . 'require(' . json_encode(\Lyn\Runtime\BrowserRuntime::path()) . ');' . "\n"
-            . \Lyn\Runtime\BrowserRuntime::withComponents($compiled->jsCode) . "\n" // only what the code uses, as a page gets
+            . \Lyn\Runtime\BrowserRuntime::withComponents(\Lyn\Compiler\JsMinifier::minify($compiled->jsCode)) . "\n" // minified, with only what it uses, as a page gets
             . 'const out = [];'
             . 'for (let i = 0; i < ' . count($cases) . '; i++) { try { out.push({ ok: true, v: JSON.stringify(__pe.fn["t" + i]()) ?? "null" }); } catch (e) { out.push({ ok: false, v: String(e && e.message) }); } }'
             . 'console.log(JSON.stringify(out));';

@@ -148,9 +148,11 @@ final class FileCompiler
         $returnTypePart = $comp->returnType !== '' ? ' ' . $comp->returnType : '';
         $fnPhp = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} {{$prologue}{$body}}";
 
-        $jsLiteral = $jsCode === ''
+        // What the browser gets: minified once here, stored with the compiled PHP
+        $browserJs = JsMinifier::minify($jsCode);
+        $jsLiteral = $browserJs === ''
             ? 'null'
-            : (!str_contains($jsCode, '__LYN_JS__') ? "<<<'__LYN_JS__'\n{$jsCode}\n__LYN_JS__" : var_export($jsCode, true));
+            : (!str_contains($browserJs, '__LYN_JS__') ? "<<<'__LYN_JS__'\n{$browserJs}\n__LYN_JS__" : var_export($browserJs, true));
 
         $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$jsLiteral});";
 

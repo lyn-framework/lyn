@@ -107,7 +107,7 @@ final class ProjectTest
         Assert::contains('data-pe-comp="Pt\R\Ui\Pages\Home"', $html);
 
         $js = ComponentRegistry::collectScripts();
-        Assert::contains('__pe.fn["Pt\\\\R\\\\Ui\\\\shout"] = function ($s)', $js, 'a function from another file is compiled to JS');
+        Assert::contains('__pe.fn["Pt\\\\R\\\\Ui\\\\shout"]=function($s)', $js, 'a function from another file is compiled to JS');
         Assert::contains('register("Pt\\\\R\\\\Ui\\\\Pages\\\\Home"', $js);
 
         $components = $project->components();

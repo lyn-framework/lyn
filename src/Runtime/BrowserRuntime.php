@@ -26,8 +26,8 @@ final class BrowserRuntime
 
     /** @var array<string, string> module => a pattern compiled component code matches when it needs it */
     private const USES = [
-        'blocks' => '/__pe\.(?:h|frag)\(|^  blocks: \{$/m',
-        'context' => '/^  context: \{/m',
+        'blocks' => '/__pe\.(?:h|frag)\(|\bblocks: ?\{/',
+        'context' => '/\bcontext: ?\{/',
         'server' => '/__lyn\.callServer\(/',
     ];
 

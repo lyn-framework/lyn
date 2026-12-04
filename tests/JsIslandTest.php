@@ -210,8 +210,8 @@ PHP;
         $dir = sys_get_temp_dir() . '/lyn_islands_' . bin2hex(random_bytes(4));
         mkdir($dir);
         file_put_contents("{$dir}/components.php", $compiled->phpCode);
-        // What the code uses from the runtime first (modules, PHP functions), as pages get it
-        file_put_contents("{$dir}/components.js", \Lyn\Runtime\BrowserRuntime::withComponents($compiled->jsCode));
+        // Minified, with what it uses from the runtime first (modules, PHP functions), as pages get it
+        file_put_contents("{$dir}/components.js", \Lyn\Runtime\BrowserRuntime::withComponents(\Lyn\Compiler\JsMinifier::minify($compiled->jsCode)));
         require "{$dir}/components.php";
 
         try {

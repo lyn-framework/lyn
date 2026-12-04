@@ -23,6 +23,31 @@ final class BrowserFunctionsTest
         $this->theCodeRuns();
         $this->modulesComeWithTheComponentsThatUseThem();
         $this->theBuildIsCurrent();
+        $this->componentCodeIsMinified();
+    }
+
+    private function componentCodeIsMinified(): void
+    {
+        $min = \Lyn\Compiler\JsMinifier::minify(...);
+        Assert::same('let x=a- -b;s.n=c+ ++d;', $min("let x = a - -b;\n  s.n = c + ++d;"), 'signs that would merge keep a space');
+        Assert::same('return s.a in p;', $min("return s.a  in  p;"), 'and words');
+        Assert::same('f("a  b\\"  c",\'x  y\');', $min('f("a  b\\"  c", \'x  y\');'), 'strings are kept as they are');
+        Assert::same('x=1 .toString();', $min('x = 1 .toString();'));
+
+        $js = Lyn::compileSource('<?php function M(): mixed { $n = state(0); return <button onClick={() => $n++}>{$n}</button>; }')->jsCode;
+        Assert::true(!str_contains($js, 'attrs:') && !str_contains($js, 'blocks:'), 'empty register() entries are left out');
+        ComponentRegistry::resetRenderSession();
+        $file = sys_get_temp_dir() . '/lyn_min_' . bin2hex(random_bytes(4)) . '.lyn';
+        file_put_contents($file, "<?php\nfunction BfMin(): mixed { \$n = state(0); return <button onClick={() => \$n++}>Clicked {\$n} times</button>; }\n");
+        try {
+            Lyn::loadFile($file);
+        } finally {
+            @unlink($file);
+        }
+        ComponentRegistry::render('BfMin');
+        $scripts = ComponentRegistry::collectScripts();
+        Assert::true(!str_contains($scripts, "\n") && !str_contains($scripts, '  '), 'pages get it minified: ' . $scripts);
+        ComponentRegistry::resetRenderSession();
     }
 
     /** Whether minified code defines the PHP function $name (as a method, or name:(...)=>, in the object returned). */

@@ -50,5 +50,5 @@ So a counter is about 4.5 KB of JavaScript in all. A server-rendered shop page w
 islands and SPA navigation is about 8.3 KB: the example site's pages load 4.4 KB of core, 2.9 KB of
 navigation and about 1 KB of components with what they use. Navigation and hot reloading are files of their
 own (`lyn.js?part=nav`, `lyn.js?part=hmr`), cached like the core. The rest comes inline, in front of the
-page's component code. A page that arrives by navigation brings what its components need, and code the browser
+page's component code, which the compiler also stores minified. A page that arrives by navigation brings what its components need, and code the browser
 already has is kept rather than run again.

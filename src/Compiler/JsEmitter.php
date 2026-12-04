@@ -66,12 +66,18 @@ final class JsEmitter
             $prelude .= \Lyn\Compiler\Client\ClientEnv::fnRef($fqn) . " = {$js};\n";
         }
 
+        // Only what the component has: the runtime reads a missing entry as empty
+        $parts = [];
+        foreach (['events' => $eventsStr, 'texts' => $textsStr, 'attrs' => $attrsStr, 'blocks' => $blocksStr] as $key => $str) {
+            if ($str !== '[]' && $str !== '{}') {
+                $parts[] = "  {$key}: {$str}";
+            }
+        }
+        $entries = implode(",\n", $parts) . ($parts === [] ? ltrim($handlersPart, ",\n") : $handlersPart);
+
         return $prelude . <<<JS
 window.__lyn && window.__lyn.register({$compName}, {
-  events: {$eventsStr},
-  texts: {$textsStr},
-  attrs: {$attrsStr},
-  blocks: {$blocksStr}{$handlersPart}
+{$entries}
 });
 JS;
     }
