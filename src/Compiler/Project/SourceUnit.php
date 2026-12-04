@@ -80,6 +80,7 @@ final class SourceUnit
                 $decl['params'],
                 $decl['body'],
                 $decl['route']['path'] ?? null,
+                $decl['route']['method'] ?? null,
             );
         }
         return $out;

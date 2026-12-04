@@ -48,6 +48,16 @@ return [
     */
     'hmr' => env('LYN_HMR'),
 
+    /*
+    | JSON endpoints: plain functions with #[Route('/api/x')] or #[Route('/api/x', method: 'POST')]. `api`
+    | has no session and no CSRF check (POST, PUT and PATCH endpoints only take JSON, which a form on
+    | another site can't send). Use ['web'] to give them the session and auth() of the signed-in user; then
+    | send the X-CSRF-TOKEN header with POST, PUT, PATCH and DELETE requests, as Lyn's server functions do.
+    */
+    'api' => [
+        'middleware' => ['api'],
+    ],
+
     'rpc' => [
         // Event handlers call server functions here.
         'path' => '/_lyn/rpc',

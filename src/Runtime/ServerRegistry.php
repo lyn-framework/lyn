@@ -156,7 +156,7 @@ final class ServerRegistry
         }
         $fn = self::$functions[$lower];
         $declared = self::$names[$lower];
-        $bound = self::bindArguments($declared, new ReflectionFunction($fn), $args);
+        $bound = self::bindArguments("{$declared}()", new ReflectionFunction($fn), $args);
         return $fn(...$bound);
     }
 
@@ -273,6 +273,45 @@ final class ServerRegistry
     }
 
     /**
+     * Binds request values to a function's parameters by name, checking their types the way server function
+     * arguments are checked. For Lyn's JSON endpoints.
+     *
+     * @internal
+     * @param array<string, mixed> $args parameter name => value
+     * @return list<mixed>
+     * @throws RpcError 400 for missing, unknown or mistyped arguments
+     */
+    public static function bindNamed(string $label, ReflectionFunction $ref, array $args): array
+    {
+        return self::bindArguments($label, $ref, $args);
+    }
+
+    /**
+     * The RpcError the exception mapper turns an exception into, if any. For Lyn's JSON endpoints.
+     *
+     * @internal
+     */
+    public static function mapException(Throwable $e): ?RpcError
+    {
+        $mapped = self::$exceptionMapper !== null ? (self::$exceptionMapper)($e) : null;
+        return $mapped instanceof RpcError ? $mapped : null;
+    }
+
+    /**
+     * Sends an unexpected error to the configured logger (or PHP's error log). For Lyn's JSON endpoints.
+     *
+     * @internal
+     */
+    public static function report(Throwable $e, string $function): void
+    {
+        if (self::$logger !== null) {
+            (self::$logger)($e, $function);
+            return;
+        }
+        error_log("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+    }
+
+    /**
      * Encodes a handle()/dispatch() result as the HTTP response body.
      *
      * @param array{body: array<string, mixed>} $response
@@ -336,6 +375,7 @@ final class ServerRegistry
      * @param array<int|string, mixed> $args
      * @return list<mixed>
      */
+    /** @param string $name who is being called, for messages: 'App\\save()' or 'POST /api/loans' */
     private static function bindArguments(string $name, ReflectionFunction $ref, array $args): array
     {
         $params = $ref->getParameters();
@@ -354,12 +394,12 @@ final class ServerRegistry
                 } elseif ($param->isDefaultValueAvailable()) {
                     $bound[] = $param->getDefaultValue();
                 } else {
-                    throw new RpcError("{$name}(): missing argument \${$pName}");
+                    throw new RpcError("{$name}: missing argument \${$pName}");
                 }
             }
             foreach (array_keys($args) as $key) {
                 if (!isset($known[$key]) || is_int($key)) {
-                    throw new RpcError("{$name}(): unknown argument '" . substr((string) $key, 0, 50) . "'");
+                    throw new RpcError("{$name}: unknown argument '" . substr((string) $key, 0, 50) . "'");
                 }
             }
             return $bound;
@@ -377,7 +417,7 @@ final class ServerRegistry
             } elseif ($param->isDefaultValueAvailable()) {
                 $bound[] = $param->getDefaultValue();
             } else {
-                throw new RpcError("{$name}(): missing argument \${$param->getName()}");
+                throw new RpcError("{$name}: missing argument \${$param->getName()}");
             }
         }
         if ($variadic !== null) {
@@ -385,7 +425,7 @@ final class ServerRegistry
                 $bound[] = self::checkType($name, $variadic, $args[$i]);
             }
         } elseif ($count > count($params)) {
-            throw new RpcError("{$name}() takes " . count($params) . ' argument' . (count($params) === 1 ? '' : 's') . ", {$count} given");
+            throw new RpcError("{$name} takes " . count($params) . ' argument' . (count($params) === 1 ? '' : 's') . ", {$count} given");
         }
         return $bound;
     }
@@ -451,7 +491,7 @@ final class ServerRegistry
 
         $position = $param->getPosition() + 1;
         throw new RpcError(
-            "{$fn}(): argument #{$position} (\${$param->getName()}) must be of type " . implode('|', array_unique($names))
+            "{$fn}: argument #{$position} (\${$param->getName()}) must be of type " . implode('|', array_unique($names))
             . ', ' . get_debug_type($value) . ' given'
         );
     }

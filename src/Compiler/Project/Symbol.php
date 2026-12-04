@@ -18,7 +18,8 @@ final readonly class Symbol
      * @param int $offset source offset of the declaration
      * @param list<array{name: string, type: string, optional: bool, nullable: bool, variadic: bool, byRef: bool}> $params
      * @param string $fingerprint changes whenever something other files compile against changes
-     * @param string|null $route the path a #[Route] attribute gives this component
+     * @param string|null $route the path a #[Route] attribute gives this component or function
+     * @param string|null $method the HTTP method of a function's #[Route] (a JSON endpoint): GET unless it says
      */
     public function __construct(
         public string $fqn,
@@ -28,15 +29,16 @@ final readonly class Symbol
         public array $params,
         public string $fingerprint,
         public ?string $route = null,
+        public ?string $method = null,
     ) {
     }
 
-    public static function make(string $fqn, string $kind, string $path, int $offset, array $params, string $body, ?string $route = null): self
+    public static function make(string $fqn, string $kind, string $path, int $offset, array $params, string $body, ?string $route = null, ?string $method = null): self
     {
         // Components are rendered through the registry, so only their props matter to other files;
         // functions may be compiled into other files' JavaScript, so their bodies matter too.
         $fingerprint = sha1(json_encode([$fqn, $kind, $params, $kind === self::FUNCTION ? $body : ''], JSON_THROW_ON_ERROR));
-        return new self($fqn, $kind, $path, $offset, $params, $fingerprint, $route);
+        return new self($fqn, $kind, $path, $offset, $params, $fingerprint, $route, $route !== null && $kind === self::FUNCTION ? ($method ?? 'GET') : null);
     }
 
     public function isComponent(): bool
@@ -66,12 +68,13 @@ final readonly class Symbol
             'params' => $this->params,
             'fingerprint' => $this->fingerprint,
             'route' => $this->route,
+            'method' => $this->method,
         ];
     }
 
     /** @param array<string, mixed> $data */
     public static function fromArray(array $data): self
     {
-        return new self($data['fqn'], $data['kind'], $data['path'], $data['offset'], $data['params'], $data['fingerprint'], $data['route'] ?? null);
+        return new self($data['fqn'], $data['kind'], $data['path'], $data['offset'], $data['params'], $data['fingerprint'], $data['route'] ?? null, $data['method'] ?? null);
     }
 }

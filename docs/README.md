@@ -9,6 +9,7 @@
 ## Building apps
 
 - [Pages and navigation](pages.md): file-based URLs, `#[Route]`, layouts, SSR then SPA.
+- [JSON endpoints](endpoints.md): `#[Route]` on a function, for mobile apps, partners and scripts.
 - [Context](context.md): values every component can reach, and state every island shares.
 - [Projects: many files, many people](projects.md): `lyn.json`, namespaces, cross-file checks.
 - [Lyn for large teams](teams.md): folder ownership, reviewing server functions, CI.

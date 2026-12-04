@@ -16,6 +16,8 @@ use Lyn\Compiler\Project\SymbolTable;
  * /about, Blog/Post.lyn is /blog/post, and the page component's required parameters follow as segments
  * (Post(string $slug) is /blog/post/{slug}). Layout.lyn wraps every page in its folder and below, and
  * NotFound.lyn renders unknown URLs. #[Route('/any/{path}')] on a component gives it a URL of its own.
+ *
+ * #[Route('/api/x', method: 'POST')] on a plain function makes it a JSON endpoint (see Endpoints).
  */
 final class RouteTable
 {
@@ -24,6 +26,9 @@ final class RouteTable
 
     /** @var array<string, PageRoute> lowercase component name => route */
     private array $byComponent = [];
+
+    /** @var list<EndpointRoute> in matching order: literal segments before parameters */
+    private array $endpoints = [];
 
     /** @var list<CompileError> */
     private array $problems = [];
@@ -136,9 +141,65 @@ final class RouteTable
             $self->byComponent[strtolower($symbol->fqn)] = $route;
         }
 
-        $order = static fn (PageRoute $r): string => implode('', array_map(static fn (?string $l): string => $l === null ? '1' : '0', $r->literals));
+        $order = static fn (PageRoute|EndpointRoute $r): string => implode('', array_map(static fn (?string $l): string => $l === null ? '1' : '0', $r->literals));
         usort($self->routes, static fn (PageRoute $a, PageRoute $b): int => [$order($a), $a->path] <=> [$order($b), $b->path]);
+
+        // JSON endpoints: #[Route] on plain functions
+        $functions = array_values(array_filter($table->all(), static fn (Symbol $s): bool => !$s->isComponent() && $s->route !== null));
+        usort($functions, static fn (Symbol $a, Symbol $b): int => [$a->path, $a->offset] <=> [$b->path, $b->offset]);
+        $byMethodShape = [];
+        foreach ($functions as $symbol) {
+            $endpoint = new EndpointRoute($symbol->method ?? 'GET', $symbol->route, $symbol->fqn, $symbol->params, $symbol->path, $symbol->offset);
+            if (!$self->checkEndpointParams($endpoint, $displayPath)) {
+                continue;
+            }
+            $key = $endpoint->method . ' ' . $endpoint->shape();
+            if (isset($byMethodShape[$key])) {
+                $other = $byMethodShape[$key];
+                $self->problem("{$symbol->shortName()}() and {$other->function}() ({$displayPath($other->file)}) both answer {$endpoint->method} {$endpoint->path}", $symbol->path, $symbol->offset, $displayPath);
+                continue;
+            }
+            if ($endpoint->method === 'GET' && isset($byShape[$endpoint->shape()])) {
+                $page = $byShape[$endpoint->shape()];
+                $self->problem("{$symbol->shortName()}() answers GET {$endpoint->path}, which is the URL of the page <{$page->component}> ({$displayPath($page->file)})", $symbol->path, $symbol->offset, $displayPath);
+                continue;
+            }
+            $byMethodShape[$key] = $endpoint;
+            $self->endpoints[] = $endpoint;
+        }
+        usort($self->endpoints, static fn (EndpointRoute $a, EndpointRoute $b): int => [$order($a), $a->path, $a->method] <=> [$order($b), $b->path, $b->method]);
         return $self;
+    }
+
+    /** @return list<EndpointRoute> */
+    public function endpoints(): array
+    {
+        return $this->endpoints;
+    }
+
+    /**
+     * The endpoints whose pattern matches a URL path, by method (the first match for each), with the
+     * arguments the path gives.
+     *
+     * @return array<string, array{0: EndpointRoute, 1: array<string, mixed>}> method => endpoint and path arguments
+     */
+    public function matchEndpoints(string $path): array
+    {
+        if ($this->endpoints === []) {
+            return [];
+        }
+        $segments = array_map('rawurldecode', PageRoute::segments($path));
+        $found = [];
+        foreach ($this->endpoints as $endpoint) {
+            if (isset($found[$endpoint->method])) {
+                continue;
+            }
+            $args = $endpoint->match($segments);
+            if ($args !== null) {
+                $found[$endpoint->method] = [$endpoint, $args];
+            }
+        }
+        return $found;
     }
 
     /** @return list<PageRoute> */
@@ -234,6 +295,32 @@ final class RouteTable
                 $what = $param['variadic'] ? 'is variadic' : ($param['byRef'] ? 'is by reference' : 'has type ' . $param['type']);
                 $where = $inPath ? 'the path' : 'the query string';
                 $this->problem("<{$route->component}> is the page for {$route->path}, so \${$param['name']} comes from {$where}, but it {$what}. Use string, int, float or bool" . ($inPath ? '' : ', or array'), $route->file, $route->offset, $displayPath);
+                $ok = false;
+            }
+        }
+        return $ok;
+    }
+
+    /**
+     * The path fills parameters with strings, numbers and booleans; the query string also with arrays; a JSON
+     * body with anything JSON has.
+     */
+    private function checkEndpointParams(EndpointRoute $endpoint, Closure $displayPath): bool
+    {
+        $ok = true;
+        $label = "{$endpoint->method} {$endpoint->path}";
+        foreach ($endpoint->params as $param) {
+            $inPath = in_array($param['name'], $endpoint->placeholders, true);
+            $types = array_map(static fn (string $t): string => strtolower(ltrim(trim($t), '?\\')), explode('|', $param['type'] === '' ? 'mixed' : $param['type']));
+            [$where, $allowed, $use] = match (true) {
+                $inPath => ['the path', ['string', 'int', 'float', 'bool', 'mixed', 'null', 'true', 'false'], 'string, int, float or bool'],
+                $endpoint->takesBody() => ['the JSON body', ['string', 'int', 'float', 'bool', 'mixed', 'array', 'null', 'true', 'false'], 'string, int, float, bool, array or mixed'],
+                default => ['the query string', ['string', 'int', 'float', 'bool', 'mixed', 'array', 'null', 'true', 'false'], 'string, int, float, bool or array'],
+            };
+            $bad = array_diff($types, $allowed);
+            if ($param['variadic'] || $param['byRef'] || $bad !== []) {
+                $what = $param['variadic'] ? 'is variadic' : ($param['byRef'] ? 'is by reference' : 'has type ' . $param['type']);
+                $this->problem("{$endpoint->function}() answers {$label}, so \${$param['name']} comes from {$where}, but it {$what}. Use {$use}", $endpoint->file, $endpoint->offset, $displayPath);
                 $ok = false;
             }
         }

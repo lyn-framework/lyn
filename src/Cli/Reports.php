@@ -43,7 +43,8 @@ final class Reports
 
         if ($problems === []) {
             $detail = $project !== null
-                ? sprintf(' (%s, %s)', self::plural(count($project->components()), 'component'), self::plural(count($project->serverFunctions()), 'server function'))
+                ? sprintf(' (%s, %s%s)', self::plural(count($project->components()), 'component'), self::plural(count($project->serverFunctions()), 'server function'),
+                    ($n = count($project->routes()->endpoints())) > 0 ? ', ' . self::plural($n, 'endpoint') : '')
                 : '';
             return [$out, "No problems in {$fileCount} file" . ($fileCount === 1 ? '' : 's') . "{$detail}.\n", 0];
         }
@@ -70,8 +71,22 @@ final class Reports
             ];
         }
 
+        $endpoints = [];
+        foreach ($project->routes()->endpoints() as $endpoint) {
+            $endpoints[] = [
+                'method' => $endpoint->method,
+                'path' => $endpoint->path,
+                'function' => $endpoint->function,
+                ($endpoint->takesBody() ? 'body' : 'query') => array_values(array_map(
+                    static fn (array $p): string => $p['name'],
+                    array_filter($endpoint->params, static fn (array $p): bool => !in_array($p['name'], $endpoint->placeholders, true)),
+                )),
+                'file' => $project->display($endpoint->file),
+            ];
+        }
+
         if ($json) {
-            return json_encode(['pages' => $pages, 'navigation' => $project->navigation(), 'components' => $components, 'serverFunctions' => $functions], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+            return json_encode(['pages' => $pages, 'endpoints' => $endpoints, 'navigation' => $project->navigation(), 'components' => $components, 'serverFunctions' => $functions], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
         }
 
         $out = '';
@@ -89,6 +104,16 @@ final class Reports
             }
             if (($notFound = $project->routes()->notFound()) !== null) {
                 $out .= sprintf("  %-{$width}s  %s\n", '404', $notFound);
+            }
+            $out .= "\n";
+        }
+        if ($endpoints !== []) {
+            $out .= 'Endpoints (' . count($endpoints) . ")\n";
+            $width = max([4, ...array_map(static fn (array $e): int => strlen($e['path']), $endpoints)]);
+            foreach ($endpoints as $endpoint) {
+                $from = isset($endpoint['body']) ? ($endpoint['body'] === [] ? '' : '  {' . implode(', ', $endpoint['body']) . '}')
+                    : ($endpoint['query'] === [] ? '' : '  ?' . implode('&', $endpoint['query']));
+                $out .= sprintf("  %-6s %-{$width}s  %s()%s\n", $endpoint['method'], $endpoint['path'], $endpoint['function'], $from);
             }
             $out .= "\n";
         }

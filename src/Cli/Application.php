@@ -225,13 +225,16 @@ final class Application
         $routerPath = sys_get_temp_dir() . '/lyn_dev_router_' . getmypid() . '.php';
         $docRoot = null;
 
-        if ($project !== null && $project->routes()->all() !== []) {
-            // A project with pages: serve the whole app, the way public/index.php with \Lyn\Http\App does
+        if ($project !== null && ($project->routes()->all() !== [] || $project->routes()->endpoints() !== [])) {
+            // A project with pages or endpoints: serve the whole app, the way public/index.php with \Lyn\Http\App does
             $public = $project->basePath() . '/public';
             $docRoot = is_dir($public) ? $public : null;
             $routerCode = $this->pagesRouter($frameworkRoot, $projectCode, $docRoot, $hot);
             $pages = count($project->routes()->all());
-            $label = "{$pages} page" . ($pages === 1 ? '' : 's') . ", navigation: {$project->navigation()}"
+            $endpoints = count($project->routes()->endpoints());
+            $label = "{$pages} page" . ($pages === 1 ? '' : 's')
+                . ($endpoints > 0 ? ", {$endpoints} endpoint" . ($endpoints === 1 ? '' : 's') : '')
+                . ", navigation: {$project->navigation()}"
                 . ($docRoot !== null ? ', static files from ' . $project->display($docRoot) : '');
             $rootComponent = null;
         } else {

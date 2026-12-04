@@ -7,11 +7,12 @@ Commands take a project (a directory, or a `lyn.json`; the current directory's b
 # --format=github turns them into annotations on the pull request; --format=json for other tools.
 ./bin/lyn check examples/team-app
 
-# Pages and their URLs, components with their props, and every server function with the handlers that call it
+# Pages and their URLs, JSON endpoints, components with their props, and every server function with the
+# handlers that call it
 ./bin/lyn list examples/site
 
 # Development server: hot reloading (saved files update open pages, which keep their state), server function
-# errors in the browser console. A project with pages is served whole, with public/ for static files;
+# errors in the browser console. A project with pages or endpoints is served whole, with public/ for static files;
 # otherwise --root=App is rendered at /.
 ./bin/lyn serve examples/site --port=8080
 

@@ -33,6 +33,18 @@ final class IntegrationTest
                 return <span>{$cents / 100}</span>;
             }
             PHP);
+        file_put_contents("{$dir}/ui/Shop/api.lyn", <<<'PHP'
+            <?php
+            namespace It\Ui\Shop;
+
+            use Lyn\Route;
+
+            #[Route('/api/stock/{id}', method: 'POST')]
+            function restock(int $id, int $count): array
+            {
+                return ['id' => $id, 'count' => $count];
+            }
+            PHP);
         $dir = (string) realpath($dir);
 
         try {
@@ -126,13 +138,25 @@ final class IntegrationTest
                 class Response extends \Symfony\Component\HttpFoundation\Response {}
                 class Request {
                     public \Symfony\Component\HttpFoundation\HeaderBag $headers;
-                    public function __construct(private string $method, array $headers, private string $body, private string $host, private array $query = []) {
+                    public \Symfony\Component\HttpFoundation\HeaderBag $query;
+                    public function __construct(private string $method, array $headers, private string $body, private string $host, private array $q = [], private string $path = '/') {
                         $this->headers = new \Symfony\Component\HttpFoundation\HeaderBag(array_map(fn ($v) => [$v], $headers));
+                        $this->query = new \Symfony\Component\HttpFoundation\HeaderBag($q);
                     }
+                    public function path(): string { return $this->path; }
                     public function getMethod(): string { return $this->method; }
                     public function getContent(): string { return $this->body; }
                     public function getHttpHost(): string { return $this->host; }
-                    public function query($k) { return $this->query[$k] ?? null; }
+                    public function query($k) { return $this->q[$k] ?? null; }
+                }
+            }
+            namespace Illuminate\Support { abstract class ServiceProvider {} }
+            namespace Illuminate\Support\Facades {
+                class Route {
+                    public static array $added = [];
+                    public static function __callStatic($verb, $args) { self::$added[] = [$verb, ...array_map(fn ($a) => is_array($a) ? implode(',', $a) : $a, $args)]; return new static(); }
+                    public function middleware($m) { self::$added[count(self::$added) - 1][] = implode(',', (array) $m); return $this; }
+                    public function name($n) { return $this; }
                 }
             }
             namespace Illuminate\Validation { class ValidationException extends \Exception { public $status = 422; public function errors() { return ['email' => ['The email has already been taken.']]; } } }
@@ -183,6 +207,16 @@ final class IntegrationTest
                     return new Illuminate\Http\Response('{"json":true}', 200, ['Content-Type' => 'application/json']);
                 });
                 $out['jsonUntouched'] = $res->content === '{"json":true}';
+
+                $config['lyn.hmr'] = false;
+                function app($id = null) { global $project; return $id === null ? new class { public function runningInConsole() { return false; } } : ($id === \Lyn\Project::class ? $project : null); }
+                require __ROOT__ . '/src/Laravel/routes.php';
+                $out['routes'] = array_values(array_filter(Illuminate\Support\Facades\Route::$added, fn ($r) => $r[0] === 'match'));
+                $endpoint = new \Lyn\Laravel\Http\EndpointController();
+                $res = $endpoint(new Illuminate\Http\Request('POST', ['content-type' => 'application/json'], '{"count": 4}', 'shop.test', [], 'api/stock/7'), $islands);
+                $out['endpoint'] = [$res->status, $res->content, $res->headers->get('content-type')];
+                $res = $endpoint(new Illuminate\Http\Request('POST', ['content-type' => 'text/plain'], 'count=4', 'shop.test', [], 'api/stock/7'), $islands);
+                $out['endpoint415'] = $res->status;
                 echo json_encode($out);
             }
             PHP;
@@ -209,5 +243,8 @@ final class IntegrationTest
         Assert::same([200, 'public, max-age=31536000, immutable', true], $r['runtime']);
         Assert::true($r['inject'], 'the middleware injects scripts into HTML pages that rendered islands');
         Assert::true($r['jsonUntouched'], 'non-HTML responses are left alone');
+        Assert::same([['match', 'POST', '/api/stock/{id}', 'Lyn\Laravel\Http\EndpointController', 'api']], $r['routes'], 'a Laravel route per endpoint, behind the api middleware');
+        Assert::same([200, '{"id":7,"count":4}', 'application/json; charset=utf-8'], $r['endpoint']);
+        Assert::same(415, $r['endpoint415']);
     }
 }

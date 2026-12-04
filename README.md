@@ -53,7 +53,9 @@ That's the whole feature:
 - **Clicks that don't wait.** State changes run in the browser instantly; only real server work makes a
   request.
 - **Pages, routed by file.** `Pages/Blog/Post.lyn` is `/blog/post/{slug}`. The first visit is server-rendered,
-  then links swap pages in place like a single-page app, and the layout's islands keep their state.
+  then links swap pages in place like a single-page app, and the layout's islands keep their state. When a
+  mobile app or a partner needs your data, `#[Route('/api/orders/{id}')]` on a plain function makes it a JSON
+  endpoint.
 - **Mistakes caught before the browser.** `lyn check` reports every problem with `file:line:column` and a fix:
   "`<Card>` has no prop 'titel'. Did you mean 'title'?" It runs in CI and in VS Code as you type.
 - **Built for teams.** Multi-file projects with PHP namespaces. Props are a contract checked across files,
@@ -87,6 +89,7 @@ Everything is in [docs](docs/README.md):
 - [Getting started](docs/getting-started.md)
 - [Components, state and server functions](docs/components.md)
 - [Pages and navigation](docs/pages.md)
+- [JSON endpoints](docs/endpoints.md)
 - [Lyn in Laravel](docs/laravel.md)
 - [Hot reloading](docs/hot-reloading.md)
 - [Limits](docs/limits.md): what Lyn doesn't do yet.

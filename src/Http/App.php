@@ -8,12 +8,13 @@ use Lyn\Dev\Hmr;
 use Lyn\Integration\Islands;
 use Lyn\Runtime\BrowserRuntime;
 use Lyn\Project;
+use Lyn\Routing\Endpoints;
 use Lyn\Routing\Pages;
 use Lyn\Runtime\RpcRequest;
 use Lyn\Runtime\ServerRegistry;
 
 /**
- * A whole Lyn app without a framework: pages, server functions and the browser runtime.
+ * A whole Lyn app without a framework: pages, JSON endpoints, server functions and the browser runtime.
  *
  *     // public/index.php
  *     require __DIR__ . '/../vendor/autoload.php';
@@ -23,6 +24,7 @@ final class App
 {
     private readonly Islands $islands;
     private readonly Pages $pages;
+    private readonly Endpoints $endpoints;
     private ?Hmr $hmr = null;
 
     public function __construct(
@@ -33,6 +35,7 @@ final class App
     ) {
         $this->islands = new Islands($project, $rpcPath, $runtimePath);
         $this->pages = new Pages($this->islands, $lang);
+        $this->endpoints = new Endpoints($this->islands);
     }
 
     public static function fromConfig(string $lynJson): self
@@ -65,11 +68,12 @@ final class App
             $this->rpc(RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes()))->send();
             return;
         }
-        $this->handle($method, $uri)->send();
+        $request = RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes());
+        $this->handle($method, $uri, $request->headers, $request->body)->send();
     }
 
     /**
-     * @param array<string, string> $headers lowercase names, for server function calls
+     * @param array<string, string> $headers lowercase names, for server functions and JSON endpoints
      */
     public function handle(string $method, string $uri, array $headers = [], string $body = ''): Response
     {
@@ -94,7 +98,7 @@ final class App
             ], Islands::runtimeSource($part));
         }
         if ($this->hmr === null) {
-            return $this->pages->handle($method, $uri);
+            return $this->route($method, $uri, $headers, $body);
         }
         // Development: say where the time went (bringing the cache up to date, then rendering), in a
         // Server-Timing header the browser's dev tools and the hot reloader read
@@ -102,13 +106,22 @@ final class App
         $this->project->refresh();
         $compiled = count($this->project->recompiled());
         $refreshed = hrtime(true);
-        $response = $this->pages->handle($method, $uri);
+        $response = $this->route($method, $uri, $headers, $body);
         $done = hrtime(true);
         $ms = static fn (int $ns): string => number_format($ns / 1e6, 1, '.', '');
         return new Response($response->status, $response->headers + [
             'Server-Timing' => sprintf('lyn-compile;dur=%s;desc="%d file%s", lyn-render;dur=%s',
                 $ms($refreshed - $start), $compiled, $compiled === 1 ? '' : 's', $ms($done - $refreshed)),
         ], $response->body);
+    }
+
+    /** A JSON endpoint if one answers, otherwise a page. */
+    private function route(string $method, string $uri, array $headers, string $body): Response
+    {
+        $path = (string) (parse_url($uri, PHP_URL_PATH) ?? '/');
+        parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
+        return $this->endpoints->handle($method, $path === '' ? '/' : $path, $query, $headers, $body)
+            ?? $this->pages->handle($method, $uri, $query);
     }
 
     private function rpc(RpcRequest $request): Response

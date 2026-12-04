@@ -119,6 +119,14 @@ function Show(int $id): mixed
 - The document's `<html lang>` is the app locale, and `<meta name="csrf-token">` is included so server
   functions called from pages pass CSRF checks.
 
+## JSON endpoints
+
+`#[Route('/api/v1/loans/{id}')]` on a plain function makes it a [JSON endpoint](endpoints.md), and
+`#[Route('/api/v1/loans', method: 'POST')]` one for another method. Each is a Laravel route of its own behind
+`api.middleware` (`['api']`: no session, no CSRF; add `auth:sanctum` for tokens, or use `['web']` for the
+signed-in user's session, which then needs `X-CSRF-TOKEN` on writes). `abort()`, validation errors,
+`authorize()` and missing models become 4xx responses with `{"error": ...}`.
+
 ## Context
 
 Set values every component can read without props, in a service provider's `boot()`:
@@ -269,10 +277,11 @@ With a `lyn.json`, its `pages` and `navigation` are used instead of the `pages.f
 | `sources` | `resources/lyn` => `App\Ui` | Folders and the namespace each maps to (`null`: no namespace rule) |
 | `cache` | `storage/framework/lyn` | Compiled PHP and the manifest |
 | `watch` | `env('LYN_WATCH')` | `null`: check sources for changes until `lyn:cache` |
-| `pages.enabled` | `true` | Register pages as routes |
+| `pages.enabled` | `true` | Register pages and JSON endpoints as routes |
 | `pages.folder` | `null` | The pages folder; `null`: `resources/lyn/Pages` if it exists; `false`: none |
 | `pages.navigation` | `'spa'` | `'spa'`: links swap pages in place; `'ssr'`: full page loads |
 | `pages.middleware` | `['web']` | Middleware for every page |
+| `api.middleware` | `['api']` | Middleware for every JSON endpoint |
 | `hmr` | `env('LYN_HMR')` | Hot reloading; `null`: on in a local environment with debug on |
 | `rpc.path` | `/_lyn/rpc` | Where handlers call server functions |
 | `rpc.middleware` | `['web']` | Middleware for server function calls |

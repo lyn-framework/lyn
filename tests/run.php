@@ -17,6 +17,7 @@ require_once __DIR__ . '/JsIslandTest.php';
 require_once __DIR__ . '/ProjectTest.php';
 require_once __DIR__ . '/IntegrationTest.php';
 require_once __DIR__ . '/RoutingTest.php';
+require_once __DIR__ . '/EndpointTest.php';
 require_once __DIR__ . '/HmrTest.php';
 require_once __DIR__ . '/HmrPushTest.php';
 require_once __DIR__ . '/BrowserFunctionsTest.php';
@@ -27,6 +28,7 @@ use Lyn\Tests\CompilerTest;
 use Lyn\Tests\DiagnosticsTest;
 use Lyn\Tests\IntegrationTest;
 use Lyn\Tests\RoutingTest;
+use Lyn\Tests\EndpointTest;
 use Lyn\Tests\HmrTest;
 use Lyn\Tests\HmrPushTest;
 use Lyn\Tests\BrowserFunctionsTest;
@@ -49,6 +51,7 @@ $suites = [
     new ProjectTest(),
     new IntegrationTest(),
     new RoutingTest(),
+    new EndpointTest(),
     new HmrTest(),
     new HmrPushTest(),
     new BrowserFunctionsTest(),

@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use Lyn\Laravel\Http\EndpointController;
 use Lyn\Laravel\Http\HmrController;
 use Lyn\Laravel\Http\PageController;
 use Lyn\Laravel\Http\RpcController;
@@ -19,12 +20,13 @@ if (\Lyn\Laravel\LynServiceProvider::hmrEnabled()) {
     Route::get(\Lyn\Dev\Hmr::PATH, HmrController::class)->name('lyn.hmr');
 }
 
-// Pages: one Laravel route per page in resources/lyn/Pages (and per #[Route] component). A route your
+// Pages: one Laravel route per page in resources/lyn/Pages (and per #[Route] component), and one per JSON
+// endpoint (#[Route] on a plain function). A route your
 // app declares for the same URL wins, since app routes load after this file. After `php artisan route:cache`,
 // new pages appear when you cache again (`php artisan optimize` does both).
 (static function (): void {
     if (config('lyn.pages.enabled', true) === false) {
-        return;
+        return; // turns endpoints off too
     }
     try {
         $routes = app(Project::class)->routes();
@@ -33,6 +35,12 @@ if (\Lyn\Laravel\LynServiceProvider::hmrEnabled()) {
             return; // artisan keeps working; `php artisan lyn:check` shows the problem
         }
         throw $e;
+    }
+    // JSON endpoints: #[Route] on plain functions
+    $apiMiddleware = config('lyn.api.middleware', ['api']);
+    foreach ($routes->endpoints() as $endpoint) {
+        Route::match($endpoint->method === 'GET' ? ['GET', 'HEAD'] : [$endpoint->method], $endpoint->path, EndpointController::class)
+            ->middleware($apiMiddleware);
     }
     $middleware = config('lyn.pages.middleware', ['web']);
     foreach ($routes->all() as $page) {

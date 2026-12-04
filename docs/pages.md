@@ -16,6 +16,7 @@ components into pages. The file is the URL, and the component is named like its 
   only): `/u/seven` doesn't match `User(int $id)`, and a malformed query value falls back to the default.
 - **`#[Route('/path/{param}')]`** (`use Lyn\Route;`) gives any component a URL of your choosing, inside the
   pages folder or not. Every `{param}` must be a parameter, and every required parameter must be in the path.
+  On a lowercase function it makes a [JSON endpoint](endpoints.md) instead.
 - **`Layout.lyn`** (`Layout(mixed $children = null)`) wraps every page in its folder and the folders below.
   Layouts nest: `Pages/Layout.lyn` around `Pages/Blog/Layout.lyn` around the post.
 - **`NotFound.lyn`** in the pages folder renders, with status 404, for URLs no page matches.

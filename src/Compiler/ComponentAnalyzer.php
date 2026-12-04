@@ -221,8 +221,8 @@ final class ComponentAnalyzer
             $fnName = $tokens[$nameIdx][1];
             $route = $pendingRoute;
             $pendingRoute = null;
-            if ($route !== null && !ctype_upper($fnName[0])) {
-                throw new CompileError("#[Route] makes a component a page, but {$fnName}() is a plain function: component names start with a capital letter", $route['offset']);
+            if ($route !== null && ctype_upper($fnName[0]) && $route['method'] !== null && $route['method'] !== 'GET') {
+                throw new CompileError("<{$fnName}> is a page, and pages answer GET. A function (lowercase name) with #[Route('{$route['path']}', method: '{$route['method']}')] answers {$route['method']} with JSON", $route['offset']);
             }
 
             $parenStartIdx = $this->nextSignificantIndex($tokens, $nameIdx + 1);
@@ -315,7 +315,7 @@ final class ComponentAnalyzer
     /**
      * The path of a Route attribute in an attribute group, if the group has one.
      *
-     * @return array{path: string, offset: int}|null
+     * @return array{path: string, offset: int, method: string|null}|null
      */
     private function parseRouteAttribute(string $group, int $offset): ?array
     {
@@ -323,10 +323,18 @@ final class ComponentAnalyzer
             return null;
         }
         $args = substr($group, $m[0][1] + strlen($m[0][0]));
-        if (!preg_match('/^\s*(?:path\s*:\s*)?(?:\'([^\'\\\\]*)\'|"([^"\\\\$]*)")\s*\)/', $args, $a)) {
-            throw new CompileError("Write the route as a plain string: #[Route('/blog/{slug}')]", $offset);
+        $string = '(?:\'([^\'\\\\]*)\'|"([^"\\\\$]*)")';
+        if (!preg_match('/^\s*(?:path\s*:\s*)?' . $string . '\s*(?:,\s*(?:method\s*:\s*)?' . $string . '\s*)?,?\s*\)/', $args, $a)) {
+            throw new CompileError("Write the route as plain strings: #[Route('/blog/{slug}')] or #[Route('/api/posts', method: 'POST')]", $offset);
         }
         $path = ($a[2] ?? '') !== '' ? $a[2] : $a[1];
+        $method = null;
+        if (($a[3] ?? '') !== '' || ($a[4] ?? '') !== '') {
+            $method = strtoupper(($a[4] ?? '') !== '' ? $a[4] : $a[3]);
+            if (!in_array($method, \Lyn\Route::METHODS, true)) {
+                throw new CompileError("A route's method is one of " . implode(', ', \Lyn\Route::METHODS) . ", not '{$method}'", $offset);
+            }
+        }
         if ($path === '' || $path[0] !== '/') {
             throw new CompileError("A route path starts with '/': #[Route('/{$path}')]", $offset);
         }
@@ -338,20 +346,24 @@ final class ComponentAnalyzer
                 throw new CompileError("Route segment '{$segment}' in {$path}: use letters, digits, - _ . ~, or a whole-segment parameter like {slug}", $offset);
             }
         }
-        return ['path' => $path, 'offset' => $offset];
+        return ['path' => $path, 'offset' => $offset, 'method' => $method];
     }
 
     /**
      * Every {param} in a route is a parameter of the page component, and every required parameter is in
      * the route (the URL is the only place a page's props come from; optional ones come from the query).
+     * A function's route (a JSON endpoint) only needs its {param}s to be parameters: the others come from the
+     * query string or the request body.
      *
-     * @param array{path: string, offset: int} $route
+     * @param array{path: string, offset: int, method: string|null} $route
      * @param list<array{name: string, type: string, optional: bool, variadic: bool}> $params
      */
     private function checkRouteParams(array $route, string $fnName, array $params): void
     {
         preg_match_all('/\{([A-Za-z_][A-Za-z0-9_]*)\}/', $route['path'], $m);
         $byName = array_column($params, null, 'name');
+        $isPage = ctype_upper($fnName[0]);
+        $label = $isPage ? "<{$fnName}>" : "{$fnName}()";
         $seen = [];
         foreach ($m[1] as $name) {
             if (isset($seen[$name])) {
@@ -359,8 +371,11 @@ final class ComponentAnalyzer
             }
             $seen[$name] = true;
             if (!isset($byName[$name])) {
-                throw new CompileError("Route {$route['path']} has {{$name}}, but <{$fnName}> has no parameter \${$name}", $route['offset']);
+                throw new CompileError("Route {$route['path']} has {{$name}}, but {$label} has no parameter \${$name}", $route['offset']);
             }
+        }
+        if (!$isPage) {
+            return;
         }
         foreach ($params as $param) {
             if (!$param['optional'] && !$param['variadic'] && !isset($seen[$param['name']])) {

@@ -234,12 +234,11 @@ final class RoutingTest
     private function testCompileErrors(): void
     {
         $cases = [
-            "#[Route('/x')]\nfunction helper(): string { return ''; }" => '#[Route] makes a component a page, but helper() is a plain function',
             "#[Route('/u/{id}')]\nfunction U(): mixed { return <p>x</p>; }" => 'Route /u/{id} has {id}, but <U> has no parameter $id',
             "#[Route('/u')]\nfunction U(int \$id): mixed { return <p>x</p>; }" => '<U> needs $id, so route /u must contain {id}',
             "#[Route('u')]\nfunction U(): mixed { return <p>x</p>; }" => "A route path starts with '/'",
             "#[Route('/a/{x}/{x}')]\nfunction U(string \$x): mixed { return <p>x</p>; }" => 'uses {x} twice',
-            "#[Route(\$path)]\nfunction U(): mixed { return <p>x</p>; }" => 'Write the route as a plain string',
+            "#[Route(\$path)]\nfunction U(): mixed { return <p>x</p>; }" => 'Write the route as plain strings',
         ];
         foreach ($cases as $code => $expected) {
             try {
