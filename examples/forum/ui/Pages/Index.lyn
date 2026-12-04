@@ -1,0 +1,39 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\{FeedTabs, ForumSidebar, Pagination, ThreadList};
+use function Forum\Ui\Data\threadFeed;
+use function Forum\Ui\Lib\currentUser;
+
+/** The home page: every thread the viewer may see, sorted and filtered from the URL. */
+function Index(string $sort = 'hot', string $filter = '', int $page = 1, bool $welcome = false): mixed
+{
+    $viewer = currentUser();
+    $sort = in_array($sort, ['hot', 'active', 'new', 'top', 'views'], true) ? $sort : 'hot';
+    $feed = threadFeed($viewer, ['sort' => $sort, 'filter' => $filter, 'page' => max(1, $page)]);
+    Page::title($filter === 'following' ? 'Following · Agora' : 'Agora: questions and conversations about building for the web');
+    Page::head('<meta name="description" content="A community forum for web developers: questions, answers, projects and discussion.">');
+
+    return (
+        <div class="with-sidebar">
+            <div class="content">
+                {$welcome && $viewer !== null ? (
+                    <div class="flash flash-success welcome">
+                        <strong>Welcome to Agora, {$viewer['display_name']}!</strong> You start at trust level 0. Read <a href="/t/1">how the forum works</a>, then say hello or ask your first question.
+                    </div>
+                ) : null}
+                <div class="page-head">
+                    <h1>{$filter === 'following' ? 'Threads you follow' : ($filter === 'unread' ? 'Unread threads' : 'Latest discussions')}</h1>
+                    <span class="muted">{$feed['total']} threads</span>
+                </div>
+                <FeedTabs base="/" sort={$sort} filter={$filter} signedIn={$viewer !== null} />
+                <ThreadList threads={$feed['threads']} empty={$filter === 'following' ? 'You aren’t following any threads yet. Reply to one or set it to Watching.' : 'Nothing matches this filter.'} />
+                <Pagination page={$page} pages={$feed['pages']} base={'/?sort=' . $sort . ($filter !== '' ? '&filter=' . $filter : '')} />
+            </div>
+            <ForumSidebar viewer={$viewer} />
+        </div>
+    );
+}

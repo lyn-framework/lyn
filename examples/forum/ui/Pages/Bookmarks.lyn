@@ -1,0 +1,37 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\{Avatar, EmptyState, When};
+use function Forum\Ui\Data\userBookmarks;
+use function Forum\Ui\Lib\pageUser;
+
+function Bookmarks(): mixed
+{
+    $user = pageUser();
+    $list = userBookmarks((int) $user['id']);
+    Page::title('Bookmarks · Agora');
+    return (
+        <div class="content-narrow">
+            <div class="page-head"><h1>Bookmarks</h1><span class="muted">{count($list)} saved posts</span></div>
+            {count($list) === 0 ? (
+                <EmptyState title="No bookmarks yet" text="Use the ☆ under any post to save it here." />
+            ) : (
+                <ol class="post-list">
+                    {array_map(fn($b) => (
+                        <li class="post-list-item">
+                            <Avatar name={$b['author']['name']} hue={$b['author']['hue']} size="sm" />
+                            <div>
+                                <a class="post-list-title" href={'/p/' . $b['postId']}>{$b['title']}{$b['number'] > 1 ? ' · #' . $b['number'] : ''}</a>
+                                <p class="muted">{$b['excerpt']}</p>
+                                <div class="thread-meta"><span>{$b['author']['name']}</span> <When ts={$b['postedAt']} prefix="posted " /> <When ts={$b['createdAt']} prefix="saved " /></div>
+                            </div>
+                        </li>
+                    ), $list)}
+                </ol>
+            )}
+        </div>
+    );
+}

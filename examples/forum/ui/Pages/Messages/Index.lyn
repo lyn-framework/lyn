@@ -1,0 +1,78 @@
+<?php
+
+namespace Forum\Ui\Pages\Messages;
+
+use Lyn\Page;
+use Lyn\Route;
+
+use function Forum\Ui\Components\{Avatar, ChatThread, EmptyState, MessageHistory, NewConversationForm, When};
+use function Forum\Ui\Data\{conversationList, conversationView, markConversationRead};
+use function Forum\Ui\Lib\pageUser;
+
+function Index(): mixed
+{
+    $user = pageUser();
+    $list = conversationList((int) $user['id']);
+    Page::title('Messages · Agora');
+    return (
+        <div class="content-narrow">
+            <div class="page-head">
+                <h1>Messages</h1>
+                <a class="btn btn-primary btn-sm" href="/messages/new">+ New message</a>
+            </div>
+            {count($list) === 0 ? (
+                <EmptyState title="No conversations yet" text="Start one from someone’s profile, or with New message." />
+            ) : (
+                <ol class="conv-list">
+                    {array_map(fn($c) => (
+                        <li class={$c['unread'] > 0 ? 'conv-row unread' : 'conv-row'}>
+                            <div class="conv-avatars">{array_map(fn($m) => <Avatar name={$m['name']} hue={$m['hue']} size="sm" />, array_slice($c['members'], 0, 3))}</div>
+                            <a class="conv-main" href={'/messages/' . $c['id']}>
+                                <strong>{$c['subject']}</strong>
+                                <span class="muted">with {implode(', ', array_column($c['members'], 'name'))}</span>
+                                <span class="conv-preview">{$c['lastAuthor']}: {$c['preview']}</span>
+                            </a>
+                            <div class="conv-side">
+                                <When ts={$c['lastMessageAt']} />
+                                {$c['unread'] > 0 ? <span class="count-pill static">{$c['unread']}</span> : null}
+                            </div>
+                        </li>
+                    ), $list)}
+                </ol>
+            )}
+        </div>
+    );
+}
+
+#[Route('/messages/new')]
+function NewMessage(string $to = ''): mixed
+{
+    pageUser();
+    Page::title('New message · Agora');
+    return (
+        <div class="content-narrow">
+            <div class="page-head"><h1>New message</h1></div>
+            <section class="card"><NewConversationForm to={$to} /></section>
+        </div>
+    );
+}
+
+#[Route('/messages/{id}')]
+function Conversation(int $id): mixed
+{
+    $user = pageUser();
+    $c = conversationView($id, (int) $user['id']) ?? Page::notFound();
+    markConversationRead($id, (int) $user['id']);
+    Page::title($c['subject'] . ' · Messages · Agora');
+    return (
+        <div class="content-narrow">
+            <nav class="crumbs"><a href="/messages">Messages</a> ›</nav>
+            <div class="page-head">
+                <h1>{$c['subject']}</h1>
+                <span class="muted">with {implode(', ', array_column($c['members'], 'name'))}</span>
+            </div>
+            <MessageHistory messages={$c['messages']} viewerId={(int) $user['id']} lastReadId={$c['lastReadId']} />
+            <ChatThread conversationId={$id} lastId={count($c['messages']) > 0 ? end($c['messages'])['id'] : 0} viewerId={(int) $user['id']} now={time()} />
+        </div>
+    );
+}

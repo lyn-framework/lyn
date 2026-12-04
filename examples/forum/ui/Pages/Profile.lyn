@@ -1,0 +1,141 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+use Lyn\Route;
+
+use function Forum\Ui\Components\{ActivityGrid, Avatar, CategoryChip, EmptyState, RoleBadge, Sparkline, Stat, ThreadList, TrustBadge, When};
+use function Forum\Ui\Data\{postingGrid, isStaff, publicUser, reputationHistory, reputationSeries, threadFeed, userBadges, userByName, userPosts, userTopTags};
+use function Forum\Ui\Lib\{currentUser, shortNum};
+
+#[Route('/u/{username}')]
+function Profile(string $username, string $tab = 'activity'): mixed
+{
+    $viewer = currentUser();
+    $row = userByName($username) ?? Page::notFound();
+    $u = publicUser($row);
+    $isMe = $viewer !== null && (int) $viewer['id'] === $u['id'];
+    $tab = in_array($tab, ['activity', 'threads', 'top', 'badges', 'reputation'], true) ? $tab : 'activity';
+    $badges = userBadges($u['id']);
+    $series = reputationSeries($u['id'], 60);
+    Page::title($u['name'] . ' (@' . $u['username'] . ') · Agora');
+    $tabs = [['activity', 'Activity'], ['threads', 'Threads'], ['top', 'Top posts'], ['badges', 'Badges (' . count($badges) . ')'], ['reputation', 'Reputation']];
+    $base = '/u/' . strtolower($u['username']);
+
+    return (
+        <div class="content-wide profile">
+            <header class="profile-head" style={'--h: ' . $u['hue']}>
+                <Avatar name={$u['name']} hue={$u['hue']} size="xl" />
+                <div class="profile-id">
+                    <h1>{$u['name']} <RoleBadge role={$u['role']} /></h1>
+                    <div class="muted">@{$u['username']}{$u['location'] !== '' ? ' · ' . $u['location'] : ''} · joined <When ts={$u['createdAt']} /> · seen <When ts={$u['lastSeenAt']} /></div>
+                    {$u['bio'] !== '' ? <p class="profile-bio">{$u['bio']}</p> : null}
+                    <div class="profile-tags"><TrustBadge trust={$u['trust']} />{$u['suspendedUntil'] > time() ? <span class="suspended-tag">suspended</span> : null}</div>
+                </div>
+                <div class="profile-actions">
+                    {$isMe ? <a class="btn" href="/settings">Edit profile</a> : null}
+                    {!$isMe && $viewer !== null ? <a class="btn btn-primary" href={'/messages/new?to=' . $u['username']}>✉ Message</a> : null}
+                    {isStaff($viewer) && !$isMe ? <a class="btn" href={'/mod?tab=users&q=' . $u['username']}>Moderate</a> : null}
+                </div>
+            </header>
+
+            <div class="stat-row">
+                <Stat label="reputation" value={shortNum($u['reputation'])} />
+                <Stat label="posts" value={shortNum($u['postCount'])} />
+                <Stat label="threads" value={shortNum($u['threadCount'])} />
+                <Stat label="solutions" value={shortNum($u['solutionCount'])} />
+                <Stat label="badges" value={strval(count($badges))} />
+            </div>
+
+            <div class="profile-grid">
+                <div>
+                    <nav class="tabs" aria-label="Profile sections">
+                        {array_map(fn($t) => <a class={$tab === $t[0] ? 'tab on' : 'tab'} href={$base . '?tab=' . $t[0]}>{$t[1]}</a>, $tabs)}
+                    </nav>
+                    {match ($tab) {
+                        'threads' => <ThreadList threads={threadFeed($viewer, ['authorId' => $u['id'], 'sort' => 'new', 'pinFirst' => false, 'perPage' => 30])['threads']} empty="No threads yet." />,
+                        'badges' => <BadgeList badges={$badges} />,
+                        'reputation' => <RepHistory events={reputationHistory($u['id'], 40)} />,
+                        default => <PostList posts={userPosts($u['id'], $viewer, $tab === 'top' ? 'top' : 'new', 25)} />,
+                    }}
+                </div>
+                <aside class="sidebar">
+                    <section class="side-card">
+                        <h2>Reputation, last 60 days</h2>
+                        <Sparkline values={$series} width={320} height={90} label="reputation" />
+                    </section>
+                    <section class="side-card">
+                        <h2>When they post <span class="muted">(UTC)</span></h2>
+                        <ActivityGrid grid={postingGrid($u['id'])} />
+                    </section>
+                    <section class="side-card">
+                        <h2>Top tags</h2>
+                        <ul class="top-tags">
+                            {array_map(fn($t) => <li><a class="tag" href={'/tag/' . $t['name']}>#{$t['name']}</a> <span class="muted">{$t['score']} score · {$t['posts']} posts</span></li>, userTopTags($u['id']))}
+                        </ul>
+                    </section>
+                </aside>
+            </div>
+        </div>
+    );
+}
+
+function PostList(array $posts): mixed
+{
+    if (count($posts) === 0) {
+        return <EmptyState title="No posts yet" />;
+    }
+    return (
+        <ol class="post-list">
+            {array_map(fn($p) => (
+                <li class="post-list-item">
+                    <div class={$p['score'] > 0 ? 'mini-score pos' : 'mini-score'}>{$p['score']}</div>
+                    <div>
+                        <a class="post-list-title" href={'/p/' . $p['id']}>{$p['title']}{$p['number'] > 1 ? ' · #' . $p['number'] : ''}</a>
+                        {$p['isSolution'] ? <span class="solved-badge">✓ accepted</span> : null}
+                        <p class="muted">{$p['excerpt']}</p>
+                        <div class="thread-meta"><CategoryChip category={$p['category']} /> <When ts={$p['createdAt']} /></div>
+                    </div>
+                </li>
+            ), $posts)}
+        </ol>
+    );
+}
+
+function BadgeList(array $badges): mixed
+{
+    return (
+        <div class="badge-grid">
+            {array_map(fn($b) => (
+                <div class={'badge-card tier-' . $b['tier']}>
+                    <span class="badge-icon" aria-hidden="true">{$b['icon']}</span>
+                    <div>
+                        <strong>{$b['name']}</strong>
+                        <div class="muted small">{$b['description']}</div>
+                        <div class="muted small">earned <When ts={$b['awardedAt']} /></div>
+                    </div>
+                </div>
+            ), $badges)}
+        </div>
+    );
+}
+
+function RepHistory(array $events): mixed
+{
+    return (
+        <table class="table rep-table">
+            <thead><tr><th class="num">Change</th><th>Why</th><th>Where</th><th>When</th></tr></thead>
+            <tbody>
+                {array_map(fn($e) => (
+                    <tr>
+                        <td class={$e['delta'] > 0 ? 'num pos' : ($e['delta'] < 0 ? 'num neg' : 'num muted')}>{$e['delta'] > 0 ? '+' : ''}{$e['delta']}{$e['delta'] === 0 && str_starts_with($e['reason'], 'upvote') ? ' (daily cap)' : ''}</td>
+                        <td>{$e['reason']}</td>
+                        <td>{$e['postId'] !== null ? <a href={'/p/' . $e['postId']}>{$e['title'] ?? 'post'}</a> : '—'}</td>
+                        <td><When ts={$e['createdAt']} /></td>
+                    </tr>
+                ), $events)}
+            </tbody>
+        </table>
+    );
+}

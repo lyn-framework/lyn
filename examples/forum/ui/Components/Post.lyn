@@ -1,0 +1,399 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Actions\{acceptAnswer, bookmark, castVote, flag, react, removePost, revisionsOf, saveEdit, setHidden, undeletePost};
+use function Forum\Ui\Lib\{shortNum, trusted, trustName};
+
+/*
+ * One post in a thread. The card itself is server-rendered (the body is Markdown turned into HTML on the
+ * server); the bar under it is an island with votes, reactions, quoting, editing and moderation.
+ *
+ * Quote and Reply write to context('draft') and context('replyTo'), which the composer at the bottom of the
+ * page shares: clicking "Quote" fills the reply box without the two components knowing about each other.
+ */
+
+const FLAIR = ['great-answer' => ['🏆', 'Great Answer'], 'solver' => ['✅', 'Solver'], 'regular' => ['⭐', 'Regular']];
+
+function PostCard(array $post, array $thread, ?array $viewer, array $reactionChoices, array $flagReasons, bool $firstUnread = false): mixed
+{
+    $a = $post['author'];
+    $staff = $viewer !== null && in_array($viewer['role'], ['admin', 'moderator'], true);
+    $classes = 'post' . ($post['isSolution'] ? ' is-solution' : '') . ($post['isFirst'] ? ' is-first' : '')
+        . ($post['hiddenReason'] !== null ? ' is-hidden' : '') . ($post['deleted'] ? ' is-deleted' : '');
+
+    return (
+        <>
+            {$firstUnread ? <div class="unread-divider" id="unread"><span>New since your last visit</span></div> : null}
+            <article class={$classes} id={'p' . $post['number']} aria-labelledby={'p' . $post['number'] . '-by'}>
+                <aside class="post-author">
+                    <Avatar name={$a['name']} hue={$a['hue']} size="lg" username={$a['username']} />
+                    <div class="post-author-meta">
+                        <a class="post-author-name" id={'p' . $post['number'] . '-by'} href={'/u/' . strtolower($a['username'])}>{$a['name']}</a>
+                        <div class="post-author-badges">
+                            <RoleBadge role={$a['role']} />
+                            {$a['isOp'] && !$post['isFirst'] ? <span class="op-badge" title="Started this thread">OP</span> : null}
+                            {array_map(fn($f) => <span class="flair" title={FLAIR[$f][1]}>{FLAIR[$f][0]}</span>, array_values(array_filter($a['flair'], fn($f) => isset(FLAIR[$f]))))}
+                        </div>
+                        <div class="post-author-stats">
+                            <span title="Reputation">{shortNum($a['reputation'])} rep</span>
+                            <span title={'Trust level ' . $a['trust']}>{trustName($a['trust'])}</span>
+                        </div>
+                        {$a['suspended'] ? <span class="suspended-tag">suspended</span> : null}
+                    </div>
+                </aside>
+                <div class="post-main">
+                    <header class="post-head">
+                        <span class="post-head-who">
+                            <Avatar name={$a['name']} hue={$a['hue']} size="xs" />
+                            <strong>{$a['name']}</strong>
+                            <span class="muted">@{$a['username']}</span>
+                        </span>
+                        {$post['replyTo'] !== null ? (
+                            <a class="reply-to" href={'#p' . $post['replyTo']['number']} title="In reply to">↩ @{$post['replyTo']['username']} #{$post['replyTo']['number']}</a>
+                        ) : null}
+                        <span class="post-head-right">
+                            <When ts={$post['createdAt']} />
+                            <a class="post-number" href={'/p/' . $post['id']} title="Link to this post">#{$post['number']}</a>
+                        </span>
+                    </header>
+
+                    {$post['isSolution'] ? <div class="solution-banner">✓ Accepted solution</div> : null}
+                    {$post['deleted'] ? <div class="notice notice-danger">This post was deleted{$staff ? '. Only staff can see it.' : '.'}</div> : null}
+                    {$post['hiddenReason'] !== null && !$post['deleted'] ? (
+                        <div class="notice notice-warn">{$post['hiddenReason']}.{$staff || $post['own'] ? ' Others can\'t see this post right now.' : ''}</div>
+                    ) : null}
+
+                    {$post['html'] !== '' ? <div class="post-body md" id={'post-body-' . $post['id']}>{trusted($post['html'])}</div> : <div class="post-body muted">(content hidden)</div>}
+
+                    {$post['replyChildren'] > 0 ? <div class="post-replies-hint muted">{$post['replyChildren']} {$post['replyChildren'] === 1 ? 'reply' : 'replies'} to this post</div> : null}
+
+                    <PostActions
+                        postId={$post['id']}
+                        number={$post['number']}
+                        author={$a['username']}
+                        initialScore={$post['score']}
+                        initialVote={$post['myVote']}
+                        initialReactions={$post['reactions']}
+                        initialBookmarked={$post['bookmarked']}
+                        editCount={$post['editCount']}
+                        body={$post['body']}
+                        quote={mb_substr($post['body'] !== '' ? $post['body'] : strip_tags($post['html']), 0, 1200)}
+                        signedIn={$viewer !== null}
+                        own={$post['own']}
+                        staff={$staff}
+                        canAccept={$viewer !== null && $thread['qa'] && !$post['isFirst'] && !$post['deleted'] && ($thread['isAuthor'] || $staff)}
+                        isSolution={$post['isSolution']}
+                        isFirst={$post['isFirst']}
+                        locked={$thread['locked']}
+                        hidden={$post['hiddenReason'] !== null}
+                        deleted={$post['deleted']}
+                        reactionChoices={$reactionChoices}
+                        flagReasons={$flagReasons}
+                    />
+                </div>
+            </article>
+        </>
+    );
+}
+
+function PostActions(
+    int $postId,
+    int $number,
+    string $author,
+    int $initialScore,
+    int $initialVote,
+    array $initialReactions,
+    bool $initialBookmarked,
+    int $editCount,
+    string $body,
+    string $quote,
+    bool $signedIn,
+    bool $own,
+    bool $staff,
+    bool $canAccept,
+    bool $isSolution,
+    bool $isFirst,
+    bool $locked,
+    bool $hidden,
+    bool $deleted,
+    array $reactionChoices,
+    array $flagReasons,
+): mixed {
+    $score = state($initialScore);
+    $myVote = state($initialVote);
+    $reactions = state($initialReactions);
+    $bookmarked = state($initialBookmarked);
+    $edits = state($editCount);
+    $panel = state('');
+    $msg = state('');
+    $tone = state('info');
+    $busy = state(false);
+    $editBody = state($body);
+    $editReason = state('');
+    $history = state([]);
+    $flagReason = state('spam');
+    $flagDetail = state('');
+    $isHidden = state($hidden);
+    $isDeleted = state($deleted);
+    $draft = context('draft', '');
+    $replyTo = context('replyTo', ['id' => 0, 'number' => 0, 'username' => '']);
+    $canEdit = ($own && !$locked) || $staff;
+
+    return (
+        <div class="post-actions">
+            <div class="post-bar">
+                <div class="vote" role="group" aria-label="Vote">
+                    <button type="button" class={$myVote === 1 ? 'vote-btn up on' : 'vote-btn up'} aria-pressed={$myVote === 1 ? 'true' : 'false'} title="This is useful"
+                        disabled={!$signedIn || $own || $isDeleted}
+                        onClick={() => {
+                            $prevScore = $score;
+                            $prevVote = $myVote;
+                            $next = $myVote === 1 ? 0 : 1;
+                            $score = $score + $next - $myVote;
+                            $myVote = $next;
+                            try {
+                                $r = castVote($postId, $next);
+                                $score = $r['score'];
+                                $myVote = $r['myVote'];
+                            } catch (\Throwable $ex) {
+                                $score = $prevScore;
+                                $myVote = $prevVote;
+                                $tone = 'danger';
+                                $msg = $ex->getMessage();
+                            }
+                        }}>▲</button>
+                    <span class={$score > 0 ? 'score pos' : ($score < 0 ? 'score neg' : 'score')} aria-live="polite">{$score}</span>
+                    <button type="button" class={$myVote === -1 ? 'vote-btn down on' : 'vote-btn down'} aria-pressed={$myVote === -1 ? 'true' : 'false'} title="This is not useful"
+                        disabled={!$signedIn || $own || $isDeleted}
+                        onClick={() => {
+                            $prevScore = $score;
+                            $prevVote = $myVote;
+                            $next = $myVote === -1 ? 0 : -1;
+                            $score = $score + $next - $myVote;
+                            $myVote = $next;
+                            try {
+                                $r = castVote($postId, $next);
+                                $score = $r['score'];
+                                $myVote = $r['myVote'];
+                            } catch (\Throwable $ex) {
+                                $score = $prevScore;
+                                $myVote = $prevVote;
+                                $tone = 'danger';
+                                $msg = $ex->getMessage();
+                            }
+                        }}>▼</button>
+                </div>
+
+                <div class="reactions">
+                    {array_map(fn($r) => (
+                        <button type="button" class={$r['mine'] ? 'reaction mine' : 'reaction'} title={$r['who']} disabled={!$signedIn}
+                            onClick={() => {
+                                try {
+                                    $reactions = react($postId, $r['emoji']);
+                                } catch (\Throwable $ex) {
+                                    $tone = 'danger';
+                                    $msg = $ex->getMessage();
+                                }
+                            }}>{$r['emoji']} <span>{$r['n']}</span></button>
+                    ), $reactions)}
+                    {$signedIn ? <button type="button" class="reaction add" aria-label="Add a reaction" aria-expanded={$panel === 'react' ? 'true' : 'false'} onClick={() => $panel = $panel === 'react' ? '' : 'react'}>☺+</button> : null}
+                </div>
+
+                <div class="post-tools">
+                    {$edits > 0 ? (
+                        <button type="button" class="tool" title="See what changed" onClick={() => {
+                            if ($panel === 'history') {
+                                $panel = '';
+                            } else {
+                                $busy = true;
+                                try {
+                                    $history = revisionsOf($postId);
+                                    $panel = 'history';
+                                } catch (\Throwable $ex) {
+                                    $tone = 'danger';
+                                    $msg = $ex->getMessage();
+                                }
+                                $busy = false;
+                            }
+                        }}>✎ edited{$edits > 1 ? ' ×' . $edits : ''}</button>
+                    ) : null}
+                    {$signedIn && !$locked && !$isDeleted ? (
+                        <button type="button" class="tool" onClick={() => {
+                            $sel = trim(strval(window.getSelection().toString()));
+                            $text = $sel !== '' ? $sel : $quote;
+                            $draft = $draft . ($draft !== '' ? "\n\n" : '') . '[quote=' . $author . '#' . $postId . "]\n" . $text . "\n[/quote]\n\n";
+                            $replyTo = ['id' => $postId, 'number' => $number, 'username' => $author];
+                            document.getElementById('composer-body').focus();
+                        }}>❝ Quote</button>
+                    ) : null}
+                    {$signedIn && !$locked && !$isDeleted ? (
+                        <button type="button" class="tool" onClick={() => {
+                            $replyTo = ['id' => $postId, 'number' => $number, 'username' => $author];
+                            document.getElementById('composer-body').focus();
+                        }}>↩ Reply</button>
+                    ) : null}
+                    <button type="button" class="tool" title="Copy a link to this post" onClick={() => {
+                        $origin = location.origin;
+                        navigator.clipboard.writeText($origin . '/p/' . $postId);
+                        $tone = 'success';
+                        $msg = 'Link copied.';
+                        setTimeout(function () { $msg = ''; }, 1800);
+                    }}>🔗</button>
+                    {$signedIn ? (
+                        <button type="button" class={$bookmarked ? 'tool on' : 'tool'} aria-pressed={$bookmarked ? 'true' : 'false'} title={$bookmarked ? 'Remove bookmark' : 'Bookmark'} onClick={() => {
+                            $bookmarked = !$bookmarked;
+                            $bookmarked = bookmark($postId);
+                        }}>{$bookmarked ? '★' : '☆'}</button>
+                    ) : null}
+                    {$canAccept ? (
+                        <button type="button" class={$isSolution ? 'tool accept on' : 'tool accept'} disabled={$busy} onClick={() => {
+                            $busy = true;
+                            try {
+                                navigate(acceptAnswer($postId));
+                            } catch (\Throwable $ex) {
+                                $tone = 'danger';
+                                $msg = $ex->getMessage();
+                            }
+                            $busy = false;
+                        }}>{$isSolution ? '✓ Solution' : '✓ Accept'}</button>
+                    ) : null}
+                    {$signedIn ? (
+                        <button type="button" class="tool" aria-label="More actions" aria-expanded={$panel === 'more' ? 'true' : 'false'} onClick={() => $panel = $panel === 'more' ? '' : 'more'}>⋯</button>
+                    ) : null}
+                </div>
+            </div>
+
+            {$msg !== '' ? <div class={'flash flash-' . $tone} role="status">{$msg}</div> : null}
+
+            {$panel === 'react' ? (
+                <div class="panel react-panel" role="group" aria-label="Reactions">
+                    {array_map(fn($e) => (
+                        <button type="button" class="react-choice" onClick={() => {
+                            try {
+                                $reactions = react($postId, $e);
+                                $panel = '';
+                            } catch (\Throwable $ex) {
+                                $tone = 'danger';
+                                $msg = $ex->getMessage();
+                            }
+                        }}>{$e}</button>
+                    ), $reactionChoices)}
+                </div>
+            ) : null}
+
+            {$panel === 'more' ? (
+                <div class="panel more-panel">
+                    {$canEdit && !$isDeleted ? <button type="button" class="btn btn-sm" onClick={() => { $editBody = $body; $panel = 'edit'; }}>Edit</button> : null}
+                    {!$own ? <button type="button" class="btn btn-sm" onClick={() => $panel = 'flag'}>⚑ Flag</button> : null}
+                    {($own || $staff) && !$isDeleted ? (
+                        <button type="button" class="btn btn-sm btn-danger" onClick={() => {
+                            if (confirm($isFirst ? 'Delete this whole thread?' : 'Delete this post?')) {
+                                try {
+                                    $r = removePost($postId, '');
+                                    if ($r['redirect'] !== '') {
+                                        navigate($r['redirect']);
+                                    } else {
+                                        $isDeleted = true;
+                                        $panel = '';
+                                        $tone = 'info';
+                                        $msg = 'Post deleted.';
+                                        document.getElementById('p' . $number).classList.add('is-deleted');
+                                    }
+                                } catch (\Throwable $ex) {
+                                    $tone = 'danger';
+                                    $msg = $ex->getMessage();
+                                }
+                            }
+                        }}>Delete</button>
+                    ) : null}
+                    {$staff && $isDeleted ? <button type="button" class="btn btn-sm" onClick={() => { $isDeleted = !undeletePost($postId); $msg = 'Restored. Reload to see it in place.'; $tone = 'success'; }}>Restore</button> : null}
+                    {$staff && !$isDeleted ? (
+                        <button type="button" class="btn btn-sm" onClick={() => {
+                            $isHidden = setHidden($postId, !$isHidden, 'Hidden by a moderator');
+                            $tone = 'info';
+                            $msg = $isHidden ? 'Hidden from members.' : 'Visible again.';
+                        }}>{$isHidden ? 'Unhide' : 'Hide'}</button>
+                    ) : null}
+                </div>
+            ) : null}
+
+            {$panel === 'edit' ? (
+                <form class="panel edit-panel" onSubmit={(e) => {
+                    e.preventDefault();
+                    $busy = true;
+                    try {
+                        $r = saveEdit($postId, $editBody, $editReason);
+                        $el = document.getElementById('post-body-' . $postId);
+                        $el->innerHTML = $r['html'];
+                        $edits = $r['editCount'];
+                        $panel = '';
+                        $editReason = '';
+                        $tone = 'success';
+                        $msg = 'Saved.';
+                    } catch (\Throwable $ex) {
+                        $tone = 'danger';
+                        $msg = $ex->getMessage();
+                    }
+                    $busy = false;
+                }}>
+                    <label class="sr-only" for={'edit-' . $postId}>Edit post</label>
+                    <textarea id={'edit-' . $postId} class="editor-textarea" rows="8" value={$editBody} onInput={(e) => $editBody = e.target.value}></textarea>
+                    <div class="edit-row">
+                        <input type="text" class="input" placeholder="Reason for the edit (optional, shown in the history)" value={$editReason} onInput={(e) => $editReason = e.target.value} />
+                        <button type="button" class="btn btn-ghost btn-sm" onClick={() => $panel = ''}>Cancel</button>
+                        <button type="submit" class="btn btn-primary btn-sm" disabled={$busy || trim($editBody) === ''}>{$busy ? 'Saving…' : 'Save edit'}</button>
+                    </div>
+                    <div class="hint">Edits in the first 5 minutes don’t create a revision.</div>
+                </form>
+            ) : null}
+
+            {$panel === 'flag' ? (
+                <form class="panel flag-panel" onSubmit={(e) => {
+                    e.preventDefault();
+                    $busy = true;
+                    try {
+                        $r = flag($postId, $flagReason, $flagDetail);
+                        $panel = '';
+                        $tone = 'success';
+                        $msg = $r['hidden'] ? 'Thanks. Enough members flagged this post that it is now hidden until a moderator reviews it.' : 'Thanks. A moderator will take a look.';
+                        $flagDetail = '';
+                    } catch (\Throwable $ex) {
+                        $tone = 'danger';
+                        $msg = $ex->getMessage();
+                    }
+                    $busy = false;
+                }}>
+                    <fieldset>
+                        <legend>Why should moderators look at this post?</legend>
+                        {array_map(fn($k) => (
+                            <label class="radio">
+                                <input type="radio" name={'flag-' . $postId} value={$k} checked={$flagReason === $k} onChange={() => $flagReason = $k} />
+                                {$flagReasons[$k]}
+                            </label>
+                        ), array_keys($flagReasons))}
+                    </fieldset>
+                    <textarea class="input" rows="2" placeholder={$flagReason === 'other' ? 'Tell the moderators what is wrong (required)' : 'Anything the moderators should know (optional)'} value={$flagDetail} onInput={(e) => $flagDetail = e.target.value}></textarea>
+                    <div class="edit-row">
+                        <button type="button" class="btn btn-ghost btn-sm" onClick={() => $panel = ''}>Cancel</button>
+                        <button type="submit" class="btn btn-danger btn-sm" disabled={$busy}>Send flag</button>
+                    </div>
+                </form>
+            ) : null}
+
+            {$panel === 'history' ? (
+                <div class="panel history-panel">
+                    <div class="panel-head"><strong>Edit history</strong><button type="button" class="link-btn" onClick={() => $panel = ''}>Close</button></div>
+                    {array_map(fn($rev) => (
+                        <div class="revision">
+                            <div class="revision-meta">
+                                <strong>{$rev['editor']}</strong> edited · {$rev['when']}{$rev['reason'] !== '' ? ' · “' . $rev['reason'] . '”' : ''}
+                            </div>
+                            <pre class="diff">{array_map(fn($op) => <span class={$op['t'] === '+' ? 'diff-add' : ($op['t'] === '-' ? 'diff-del' : '')}>{$op['s']}</span>, $rev['ops'])}</pre>
+                        </div>
+                    ), $history)}
+                </div>
+            ) : null}
+        </div>
+    );
+}

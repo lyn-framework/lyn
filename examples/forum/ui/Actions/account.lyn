@@ -1,0 +1,108 @@
+<?php
+
+namespace Forum\Ui\Actions;
+
+use Lyn\Runtime\RpcError;
+
+use function Forum\Ui\Data\{addMessage, adminUserList, changePassword, conversationView, markConversationRead, markNotificationsRead,
+    messagesAfter, notificationList, reportQueue, resolveFlags, setRole, startConversation, suspendUser, unreadCounts, updateProfile,
+    requireStaff, val};
+use function Forum\Ui\Lib\requireUser;
+
+/*
+ * Server functions for the signed-in member's own things (notifications, settings, messages) and for moderators.
+ */
+
+// --- Notifications ----------------------------------------------------------------------------------------
+
+/** @return array{notifications: int, messages: int} */
+function unreadNow(): array
+{
+    return unreadCounts((int) requireUser()['id']);
+}
+
+function loadNotifications(string $filter = 'all', int $limit = 60): array
+{
+    return notificationList((int) requireUser()['id'], $filter, min(100, max(1, $limit)));
+}
+
+/** Marks some (or, with no ids, all) notifications read; returns the new unread counts. */
+function readNotifications(array $ids = []): array
+{
+    $user = requireUser();
+    markNotificationsRead((int) $user['id'], $ids);
+    return unreadCounts((int) $user['id']);
+}
+
+// --- Settings ---------------------------------------------------------------------------------------------
+
+function saveProfile(string $displayName, string $bio, string $location, int $hue, bool $notifyMentions, bool $notifyReactions): array
+{
+    return updateProfile((int) requireUser()['id'], $displayName, $bio, $location, $hue, $notifyMentions, $notifyReactions);
+}
+
+function savePassword(string $current, string $new, string $confirm): string
+{
+    if ($new !== $confirm) {
+        throw new RpcError('The new passwords don\'t match.', 422);
+    }
+    changePassword((int) requireUser()['id'], $current, $new);
+    return 'Password changed.';
+}
+
+// --- Messages ---------------------------------------------------------------------------------------------
+
+function sendMessage(int $conversationId, string $body): array
+{
+    return addMessage(requireUser(), $conversationId, $body);
+}
+
+/** New messages after $afterId; marks them read since the reader is looking at them. */
+function pollMessages(int $conversationId, int $afterId): array
+{
+    $user = requireUser();
+    if (conversationView($conversationId, (int) $user['id']) === null) {
+        throw new RpcError('Conversation not found.', 404);
+    }
+    $list = messagesAfter($conversationId, $afterId);
+    markConversationRead($conversationId, (int) $user['id']);
+    return $list;
+}
+
+function newConversation(string $to, string $subject, string $body): string
+{
+    $id = startConversation(requireUser(), preg_split('/[\s,]+/', $to), $subject, $body);
+    return '/messages/' . $id;
+}
+
+// --- Moderation -------------------------------------------------------------------------------------------
+
+/** Resolves a post's flags and returns the refreshed open queue. */
+function resolveReport(int $postId, string $action, string $note = ''): array
+{
+    $mod = requireUser();
+    resolveFlags($mod, $postId, $action, trim($note));
+    return reportQueue('open');
+}
+
+function suspendMember(int $userId, int $days, string $reason): array
+{
+    $mod = requireUser();
+    if ($days > 0 && trim($reason) === '') {
+        throw new RpcError('Give a reason: the member will see it.', 422);
+    }
+    suspendUser($mod, $userId, max(0, min(365, $days)), trim($reason));
+    return adminUserList('', 'recent');
+}
+
+function changeRole(int $userId, string $role): array
+{
+    setRole(requireUser(), $userId, $role);
+    return adminUserList('', 'recent');
+}
+
+function findMembers(string $q, string $sort): array
+{
+    requireStaff(requireUser());
+    return adminUserList(trim($q), $sort);
+}

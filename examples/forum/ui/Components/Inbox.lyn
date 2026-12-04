@@ -1,0 +1,271 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Actions\{loadNotifications, newConversation, pollMessages, readNotifications, saveProfile, savePassword, sendMessage};
+use function Forum\Ui\Lib\{ago, initials, trusted};
+
+/*
+ * The signed-in member's own pages: notifications, messages and settings.
+ */
+
+/** All notifications with filters. Marking read here updates the header bell (shared context). */
+function NotificationCenter(array $initial, int $now): mixed
+{
+    $items = state($initial);
+    $filter = state('all');
+    $unread = context('unread', ['notifications' => 0, 'messages' => 0]);
+    $busy = state(false);
+    $clock = state($now);
+    $filters = [['all', 'All'], ['unread', 'Unread'], ['replies', 'Replies'], ['mentions', 'Mentions'], ['other', 'Reactions & badges']];
+
+    return (
+        <div class="notification-center">
+            <div class="nc-bar">
+                <nav class="filters" aria-label="Filter notifications">
+                    {array_map(fn($f) => (
+                        <button type="button" class={$filter === $f[0] ? 'chip on' : 'chip'} onClick={() => {
+                            $filter = $f[0];
+                            $busy = true;
+                            $items = loadNotifications($f[0], 60);
+                            $busy = false;
+                        }}>{$f[1]}</button>
+                    ), $filters)}
+                </nav>
+                <button type="button" class="btn btn-sm" disabled={$unread['notifications'] === 0} onClick={() => {
+                    $unread = readNotifications([]);
+                    $items = array_map(fn($n) => array_merge($n, ['read' => true]), $items);
+                }}>Mark all read ({$unread['notifications']})</button>
+            </div>
+            {count($items) === 0 ? <div class="empty"><div class="empty-title">{$busy ? 'Loading…' : 'Nothing here.'}</div></div> : null}
+            <ol class="nc-list">
+                {array_map(fn($n) => (
+                    <li class={$n['read'] ? 'nc-item' : 'nc-item unread'}>
+                        <span class={'notif-icon notif-' . $n['type']} aria-hidden="true">{notifIcon($n['type'])}</span>
+                        {$n['actor'] !== null ? <span class="avatar avatar-sm" style={'--h: ' . $n['actor']['hue']}>{initials($n['actor']['name'])}</span> : <span class="avatar avatar-sm system">A</span>}
+                        <a class="nc-main" href={$n['href']} onClick={() => {
+                            if (!$n['read']) {
+                                $unread = readNotifications([$n['id']]);
+                            }
+                        }}>
+                            <span class="notif-text">{notifText($n)}</span>
+                            {$n['title'] !== '' ? <span class="notif-title">{$n['title']}</span> : null}
+                        </a>
+                        <span class="notif-time">{ago($n['createdAt'], $clock)}</span>
+                        {!$n['read'] ? (
+                            <button type="button" class="link-btn" aria-label="Mark read" onClick={() => {
+                                $unread = readNotifications([$n['id']]);
+                                $items = array_map(fn($x) => $x['id'] === $n['id'] ? array_merge($x, ['read' => true]) : $x, $items);
+                            }}>✓</button>
+                        ) : null}
+                    </li>
+                ), $items)}
+            </ol>
+        </div>
+    );
+}
+
+/** A conversation's history, rendered on the server with full Markdown. */
+function MessageHistory(array $messages, int $viewerId, int $lastReadId): mixed
+{
+    return (
+        <ol class="messages">
+            {array_map(fn($m) => (
+                <li class={($m['userId'] === $viewerId ? 'msg mine' : 'msg') . ($m['id'] > $lastReadId && $m['userId'] !== $viewerId ? ' new' : '')}>
+                    <span class="avatar avatar-sm" style={'--h: ' . $m['author']['hue']}>{initials($m['author']['name'])}</span>
+                    <div class="msg-bubble">
+                        <div class="msg-head"><strong>{$m['author']['name']}</strong> <When ts={$m['createdAt']} /></div>
+                        <div class="msg-body md">{trusted($m['html'])}</div>
+                    </div>
+                </li>
+            ), $messages)}
+        </ol>
+    );
+}
+
+/**
+ * The send box and the messages that arrive after the page loaded (yours and, while live, others'). Those are
+ * plain text: reactive markup can't show the server's Markdown HTML (feedback1.md, item 2).
+ */
+function ChatThread(int $conversationId, int $lastId, int $viewerId, int $now): mixed
+{
+    $messages = state([]);
+    $text = state('');
+    $busy = state(false);
+    $error = state('');
+    $live = state(false);
+    $timer = state(0);
+    $clock = state($now);
+    $newest = count($messages) > 0 ? $messages[count($messages) - 1]['id'] : $lastId;
+
+    return (
+        <div class="conversation">
+            <ol class="messages" aria-live="polite">
+                {array_map(fn($m) => (
+                    <li class={$m['userId'] === $viewerId ? 'msg mine' : 'msg new'}>
+                        <span class="avatar avatar-sm" style={'--h: ' . $m['author']['hue']}>{initials($m['author']['name'])}</span>
+                        <div class="msg-bubble">
+                            <div class="msg-head"><strong>{$m['author']['name']}</strong> <span class="muted">{ago($m['createdAt'], $clock)}</span></div>
+                            <div class="msg-body">{$m['body']}</div>
+                        </div>
+                    </li>
+                ), $messages)}
+            </ol>
+            <form class="send-box" onSubmit={(e) => {
+                e.preventDefault();
+                $busy = true;
+                $error = '';
+                try {
+                    $m = sendMessage($conversationId, $text);
+                    $messages = array_merge($messages, [$m]);
+                    $text = '';
+                    $clock = time();
+                } catch (\Throwable $ex) {
+                    $error = $ex->getMessage();
+                }
+                $busy = false;
+            }}>
+                <label class="sr-only" for="msg-text">Message</label>
+                <textarea id="msg-text" class="input" rows="3" placeholder="Write a message… (Ctrl+Enter to send)" value={$text}
+                    onInput={(e) => $text = e.target.value}
+                    onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            document.getElementById('msg-send').click();
+                        }
+                    }}></textarea>
+                {$error !== '' ? <div class="flash flash-danger">{$error}</div> : null}
+                <div class="send-row">
+                    <button type="button" class={$live ? 'live-toggle on' : 'live-toggle'} aria-pressed={$live ? 'true' : 'false'} onClick={() => {
+                        $live = !$live;
+                        clearInterval($timer);
+                        if ($live) {
+                            $timer = setInterval(function () {
+                                $fresh = pollMessages($conversationId, $newest);
+                                $mine = array_column($messages, 'id');
+                                $messages = array_merge($messages, array_values(array_filter($fresh, fn($f) => !in_array($f['id'], $mine))));
+                                $clock = time();
+                            }, 4000);
+                        }
+                    }}><span class="live-dot" aria-hidden="true"></span>{$live ? 'Live: checking every 4 s' : 'Go live'}</button>
+                    <button id="msg-send" type="submit" class="btn btn-primary" disabled={$busy || trim($text) === ''}>Send</button>
+                </div>
+            </form>
+        </div>
+    );
+}
+
+function NewConversationForm(string $to): mixed
+{
+    $recipients = state($to);
+    $subject = state('');
+    $body = state('');
+    $error = state('');
+    $busy = state(false);
+
+    return (
+        <form class="stack" onSubmit={(e) => {
+            e.preventDefault();
+            $busy = true;
+            $error = '';
+            try {
+                navigate(newConversation($recipients, $subject, $body));
+            } catch (\Throwable $ex) {
+                $error = $ex->getMessage();
+                $busy = false;
+            }
+        }}>
+            <label class="field">To <span class="muted">(usernames, separated by commas)</span>
+                <input class="input" placeholder="tomas, priya" value={$recipients} onInput={(e) => $recipients = e.target.value} />
+            </label>
+            <label class="field">Subject
+                <input class="input" maxlength="100" value={$subject} onInput={(e) => $subject = e.target.value} />
+            </label>
+            <label class="field">Message
+                <textarea class="input" rows="6" value={$body} onInput={(e) => $body = e.target.value}></textarea>
+            </label>
+            {$error !== '' ? <div class="flash flash-danger" role="alert">{$error}</div> : null}
+            <button type="submit" class="btn btn-primary" disabled={$busy}>Send message</button>
+        </form>
+    );
+}
+
+function ProfileForm(array $initial): mixed
+{
+    $f = state($initial);
+    $msg = state('');
+    $tone = state('success');
+    $busy = state(false);
+
+    return (
+        <form class="stack settings-form" onSubmit={(e) => {
+            e.preventDefault();
+            $busy = true;
+            try {
+                $saved = saveProfile($f['name'], $f['bio'], $f['location'], intval($f['hue']), $f['notifyMentions'], $f['notifyReactions']);
+                $tone = 'success';
+                $msg = 'Saved. Your profile now shows “' . $saved['name'] . '”.';
+            } catch (\Throwable $ex) {
+                $tone = 'danger';
+                $msg = $ex->getMessage();
+            }
+            $busy = false;
+        }}>
+            <div class="avatar-preview">
+                <span class="avatar avatar-xl" style={'--h: ' . $f['hue']}>{initials($f['name'] !== '' ? $f['name'] : '?')}</span>
+                <label class="field grow">Avatar color
+                    <input type="range" min="0" max="359" value={strval($f['hue'])} onInput={(e) => $f['hue'] = intval(e.target.value)} />
+                </label>
+            </div>
+            <label class="field">Display name
+                <input class="input" maxlength="40" value={$f['name']} onInput={(e) => $f['name'] = e.target.value} />
+            </label>
+            <label class="field">Location
+                <input class="input" maxlength="60" value={$f['location']} onInput={(e) => $f['location'] = e.target.value} />
+            </label>
+            <label class="field">Bio <span class="muted">({mb_strlen($f['bio'])} / 600)</span>
+                <textarea class="input" rows="4" value={$f['bio']} onInput={(e) => $f['bio'] = e.target.value}></textarea>
+            </label>
+            <fieldset class="field">
+                <legend>Notify me about</legend>
+                <label class="check"><input type="checkbox" checked={$f['notifyMentions']} onChange={(e) => $f['notifyMentions'] = e.target.checked} /> @mentions</label>
+                <label class="check"><input type="checkbox" checked={$f['notifyReactions']} onChange={(e) => $f['notifyReactions'] = e.target.checked} /> Reactions to my posts</label>
+            </fieldset>
+            {$msg !== '' ? <div class={'flash flash-' . $tone} role="status">{$msg}</div> : null}
+            <button type="submit" class="btn btn-primary" disabled={$busy || mb_strlen($f['bio']) > 600}>Save profile</button>
+        </form>
+    );
+}
+
+function PasswordForm(): mixed
+{
+    $current = state('');
+    $next = state('');
+    $confirm = state('');
+    $msg = state('');
+    $tone = state('success');
+
+    return (
+        <form class="stack settings-form" onSubmit={(e) => {
+            e.preventDefault();
+            try {
+                $msg = savePassword($current, $next, $confirm);
+                $tone = 'success';
+                $current = '';
+                $next = '';
+                $confirm = '';
+            } catch (\Throwable $ex) {
+                $tone = 'danger';
+                $msg = $ex->getMessage();
+            }
+        }}>
+            <label class="field">Current password <input class="input" type="password" autocomplete="current-password" value={$current} onInput={(e) => $current = e.target.value} /></label>
+            <label class="field">New password <input class="input" type="password" autocomplete="new-password" value={$next} onInput={(e) => $next = e.target.value} /></label>
+            <label class="field">Confirm <input class="input" type="password" autocomplete="new-password" value={$confirm} onInput={(e) => $confirm = e.target.value} />
+                {$confirm !== '' && $confirm !== $next ? <span class="hint warn">Doesn’t match</span> : null}
+            </label>
+            {$msg !== '' ? <div class={'flash flash-' . $tone} role="status">{$msg}</div> : null}
+            <button type="submit" class="btn" disabled={$current === '' || strlen($next) < 8 || $next !== $confirm}>Change password</button>
+        </form>
+    );
+}

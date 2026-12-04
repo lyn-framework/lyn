@@ -1,0 +1,64 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+use Lyn\Route;
+
+use function Forum\Ui\Components\{CategoryChip, CategoryGrid, FeedTabs, ForumSidebar, Pagination, ThreadList};
+use function Forum\Ui\Data\{canSeeCategory, categoryBySlug, categoryTree, row, threadFeed};
+use function Forum\Ui\Lib\{currentUser, shortNum};
+
+function Categories(): mixed
+{
+    Page::title('Categories · Agora');
+    return (
+        <div class="content-wide">
+            <div class="page-head"><h1>Categories</h1></div>
+            <CategoryGrid tree={categoryTree(currentUser())} />
+        </div>
+    );
+}
+
+#[Route('/c/{slug}')]
+function CategoryPage(string $slug, string $sort = 'hot', string $filter = '', int $page = 1): mixed
+{
+    $viewer = currentUser();
+    $cat = categoryBySlug($slug) ?? Page::notFound();
+    if (!canSeeCategory($viewer, ['staff_only' => $cat['staffOnly'] ? 1 : 0])) {
+        Page::notFound();
+    }
+    $children = array_values(array_filter(categoryTree($viewer), fn($c) => $c['id'] === $cat['id']))[0]['children'] ?? [];
+    $ids = array_merge([$cat['id']], array_column($children, 'id'));
+    $parent = $cat['parentId'] !== null ? row('SELECT name, slug, color FROM categories WHERE id = ?', [$cat['parentId']]) : null;
+    $sort = in_array($sort, ['hot', 'active', 'new', 'top', 'views'], true) ? $sort : 'hot';
+    $feed = threadFeed($viewer, ['sort' => $sort, 'filter' => $filter, 'page' => max(1, $page), 'categoryIds' => $ids]);
+    Page::title($cat['name'] . ' · Agora');
+
+    return (
+        <div class="with-sidebar">
+            <div class="content">
+                <div class="category-hero" style={'--c: ' . $cat['color']}>
+                    {$parent !== null ? <a class="crumb" href={'/c/' . $parent['slug']}>{$parent['name']} ›</a> : null}
+                    <h1>{$cat['name']}</h1>
+                    <p>{$cat['description']}</p>
+                    <div class="category-hero-meta">
+                        <span>{shortNum($cat['threadCount'])} threads</span>
+                        {$cat['qa'] ? <span class="chip">Q&amp;A: answers can be accepted</span> : null}
+                        {$cat['minTrust'] > 0 ? <span class="chip">Starting threads needs trust level {$cat['minTrust']}</span> : null}
+                        {$viewer !== null ? <a class="btn btn-primary btn-sm" href={'/new?category=' . $cat['id']}>+ New thread here</a> : null}
+                    </div>
+                    {count($children) > 0 ? (
+                        <div class="subcat-strip">
+                            {array_map(fn($c) => <CategoryChip category={$c} />, $children)}
+                        </div>
+                    ) : null}
+                </div>
+                <FeedTabs base={'/c/' . $slug} sort={$sort} filter={$filter} signedIn={$viewer !== null} />
+                <ThreadList threads={$feed['threads']} showCategory={count($children) > 0} empty="No threads in this category yet. Start one!" />
+                <Pagination page={$page} pages={$feed['pages']} base={'/c/' . $slug . '?sort=' . $sort . ($filter !== '' ? '&filter=' . $filter : '')} />
+            </div>
+            <ForumSidebar viewer={$viewer} />
+        </div>
+    );
+}

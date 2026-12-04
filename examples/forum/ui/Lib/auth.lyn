@@ -1,0 +1,180 @@
+<?php
+
+namespace Forum\Ui\Lib;
+
+use Lyn\Context;
+use Lyn\Page;
+use Lyn\Runtime\RpcError;
+
+use function Forum\Ui\Data\{createUser, isSuspended, touchUser, unreadCounts, userById, verifyLogin};
+
+/*
+ * Who is signed in. The PHP session holds only the user id; the session id cookie is HttpOnly and SameSite=Lax
+ * and is regenerated whenever someone signs in or out.
+ *
+ * Every server function that acts for a user starts with requireUser(): server functions are public URLs.
+ */
+
+const SESSION_NAME = 'agora_session';
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCKOUT_SECONDS = 60;
+
+final class Auth
+{
+    public static bool $loaded = false;
+    public static bool $booted = false;
+    public static ?array $user = null;
+}
+
+/** Reads the session without holding its lock for the rest of the request. */
+function sessionData(): array
+{
+    if (session_status() === PHP_SESSION_NONE && isset($_COOKIE[SESSION_NAME])) {
+        session_name(SESSION_NAME);
+        session_start(['read_and_close' => true, 'cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    }
+    return $_SESSION ?? [];
+}
+
+/** Opens the session for writing, applies $fn to it, and closes it again. */
+function writeSession(callable $fn, bool $regenerate = false): void
+{
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    session_name(SESSION_NAME);
+    session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    if ($regenerate) {
+        session_regenerate_id(true);
+    }
+    $_SESSION = $fn($_SESSION);
+    session_write_close();
+}
+
+/** The signed-in user's row, or null. Loaded once per request. */
+function currentUser(): ?array
+{
+    // `lyn serve` doesn't run public/index.php (feedback1.md, item 11), so the context is also booted here,
+    // the first time anything asks who is signed in: every page and the layout do, before islands render.
+    bootContext();
+    if (!Auth::$loaded) {
+        Auth::$loaded = true;
+        $id = (int) (sessionData()['uid'] ?? 0);
+        Auth::$user = $id > 0 ? userById($id) : null;
+        if (Auth::$user !== null) {
+            touchUser(Auth::$user);
+        }
+    }
+    return Auth::$user;
+}
+
+/** For server functions: the signed-in user, or a 401 the browser shows as an error. */
+function requireUser(): array
+{
+    return currentUser() ?? throw new RpcError('Sign in to do that.', 401);
+}
+
+/** For pages that need an account: the user, or a redirect to sign in and come back. */
+function pageUser(): array
+{
+    $u = currentUser();
+    if ($u === null) {
+        Page::redirect('/login?next=' . rawurlencode($_SERVER['REQUEST_URI'] ?? '/'));
+    }
+    return $u;
+}
+
+/** A stable key for counting views once per person: the user, else a hash of the address and browser. */
+function viewerKey(): string
+{
+    $u = currentUser();
+    if ($u !== null) {
+        return 'u:' . $u['id'];
+    }
+    return 'a:' . substr(hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . ($_SERVER['HTTP_USER_AGENT'] ?? '')), 0, 20);
+}
+
+/** What the header shows about the viewer: the subset that goes to the browser. */
+function viewerSummary(): ?array
+{
+    $u = currentUser();
+    if ($u === null) {
+        return null;
+    }
+    return [
+        'id' => (int) $u['id'],
+        'username' => $u['username'],
+        'name' => $u['display_name'],
+        'hue' => (int) $u['hue'],
+        'role' => $u['role'],
+        'trust' => (int) $u['trust_level'],
+        'reputation' => (int) $u['reputation'],
+        'suspended' => isSuspended($u),
+    ];
+}
+
+/** Registers the request-wide values pages and islands read. Called from public/index.php. */
+function bootContext(): void
+{
+    if (Auth::$booted) {
+        return;
+    }
+    Auth::$booted = true;
+    Context::define('viewer', fn() => viewerSummary());
+    Context::define('unread', fn() => currentUser() !== null ? unreadCounts((int) currentUser()['id']) : ['notifications' => 0, 'messages' => 0]);
+}
+
+function safeNext(string $next): string
+{
+    return str_starts_with($next, '/') && !str_starts_with($next, '//') && !str_starts_with($next, '/login') && !str_starts_with($next, '/signup') ? $next : '/';
+}
+
+// --- Server functions behind the sign-in forms -----------------------------------------------------------
+
+function signIn(string $login, string $password, string $next = '/'): string
+{
+    $s = sessionData();
+    $fails = (int) ($s['login_fails'] ?? 0);
+    $since = (int) ($s['login_first_fail'] ?? 0);
+    if ($fails >= LOGIN_MAX_FAILURES && time() - $since < LOGIN_LOCKOUT_SECONDS) {
+        throw new RpcError('Too many attempts. Wait ' . (LOGIN_LOCKOUT_SECONDS - (time() - $since)) . ' seconds and try again.', 429);
+    }
+    $u = verifyLogin($login, $password);
+    if ($u === null) {
+        writeSession(function ($s) {
+            $expired = time() - (int) ($s['login_first_fail'] ?? 0) >= LOGIN_LOCKOUT_SECONDS;
+            $s['login_fails'] = $expired ? 1 : (int) ($s['login_fails'] ?? 0) + 1;
+            $s['login_first_fail'] = $expired ? time() : (int) $s['login_first_fail'];
+            return $s;
+        });
+        throw new RpcError('That username or password is not right.', 401);
+    }
+    writeSession(fn($s) => ['uid' => (int) $u['id']], regenerate: true);
+    return safeNext($next);
+}
+
+function signUp(string $username, string $displayName, string $email, string $password): string
+{
+    if (currentUser() !== null) {
+        return '/';
+    }
+    $id = createUser($username, $displayName, $email, $password);
+    writeSession(fn($s) => ['uid' => $id], regenerate: true);
+    return '/?welcome=1';
+}
+
+function signOut(): string
+{
+    writeSession(fn($s) => [], regenerate: true);
+    return '/';
+}
+
+/** Demo shortcut on the sign-in page: signs in as one of the seeded accounts. */
+function demoSignIn(string $username, string $next = '/'): string
+{
+    $allowed = ['ada', 'mira', 'tomas', 'sam', 'felix'];
+    if (!in_array($username, $allowed, true)) {
+        throw new RpcError('Not a demo account.', 403);
+    }
+    return signIn($username, \Forum\Ui\Data\DEMO_PASSWORD, $next);
+}

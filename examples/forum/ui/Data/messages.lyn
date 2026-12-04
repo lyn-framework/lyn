@@ -1,0 +1,144 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+use function Forum\Ui\Lib\{excerpt, renderMarkdown};
+
+/*
+ * Private conversations between two or more members. Each member keeps the id of the last message they read,
+ * which gives unread counts and the "new" divider.
+ */
+
+function conversationList(int $userId): array
+{
+    return array_map(fn($c) => [
+        'id' => (int) $c['id'],
+        'subject' => $c['subject'],
+        'lastMessageAt' => (int) $c['last_message_at'],
+        'unread' => (int) $c['unread'],
+        'preview' => excerpt($c['last_body'] ?? '', 120),
+        'lastAuthor' => $c['last_author'] ?? '',
+        'members' => conversationMembers((int) $c['id'], $userId),
+    ], rows(
+        'SELECT c.*, cm.last_read_id,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.id > cm.last_read_id AND m.user_id != ?) AS unread,
+                (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+                (SELECT u.display_name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_author
+         FROM conversations c JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+         ORDER BY c.last_message_at DESC',
+        [$userId, $userId]
+    ));
+}
+
+/** The other members of a conversation. */
+function conversationMembers(int $conversationId, int $exceptUserId = 0): array
+{
+    return array_map(fn($u) => userRef($u['username'], $u['display_name'], (int) $u['hue']), rows(
+        'SELECT u.* FROM conversation_members cm JOIN users u ON u.id = cm.user_id WHERE cm.conversation_id = ? AND u.id != ? ORDER BY u.display_name',
+        [$conversationId, $exceptUserId]
+    ));
+}
+
+function conversationView(int $conversationId, int $userId): ?array
+{
+    $c = row('SELECT c.*, cm.last_read_id FROM conversations c JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ? WHERE c.id = ?', [$userId, $conversationId]);
+    if ($c === null) {
+        return null;
+    }
+    return [
+        'id' => (int) $c['id'],
+        'subject' => $c['subject'],
+        'members' => conversationMembers($conversationId, $userId),
+        'lastReadId' => (int) $c['last_read_id'],
+        'messages' => messagesAfter($conversationId, 0),
+    ];
+}
+
+function messagesAfter(int $conversationId, int $afterId): array
+{
+    return array_map(fn($m) => [
+        'id' => (int) $m['id'],
+        'html' => $m['html'],
+        'body' => $m['body'],
+        'createdAt' => (int) $m['created_at'],
+        'author' => userRef($m['username'], $m['display_name'], (int) $m['hue']),
+        'userId' => (int) $m['user_id'],
+    ], rows(
+        'SELECT m.*, u.username, u.display_name, u.hue FROM messages m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = ? AND m.id > ? ORDER BY m.id',
+        [$conversationId, $afterId]
+    ));
+}
+
+function markConversationRead(int $conversationId, int $userId): void
+{
+    run('UPDATE conversation_members SET last_read_id = (SELECT COALESCE(MAX(id), 0) FROM messages WHERE conversation_id = ?) WHERE conversation_id = ? AND user_id = ?',
+        [$conversationId, $conversationId, $userId]);
+}
+
+function assertCanMessage(array $user): void
+{
+    if (isSuspended($user)) {
+        fail('Suspended accounts can\'t send messages.', 403);
+    }
+    if ((int) $user['trust_level'] < 1) {
+        fail('Private messages unlock at trust level 1 (after 3 posts).', 403);
+    }
+}
+
+/** @param list<string> $usernames @return int the new conversation's id */
+function startConversation(array $user, array $usernames, string $subject, string $body, ?int $at = null): int
+{
+    if ($at === null) {
+        assertCanMessage($user);
+    }
+    $subject = trim($subject);
+    if (mb_strlen($subject) < 3 || mb_strlen($subject) > 100) {
+        fail('Subjects are 3 to 100 characters.');
+    }
+    if (mb_strlen(trim($body)) < 2) {
+        fail('Write a message.');
+    }
+    $names = array_values(array_unique(array_filter(array_map(fn($n) => strtolower(ltrim(trim($n), '@')), $usernames))));
+    if ($names === []) {
+        fail('Add at least one recipient.');
+    }
+    if (count($names) > 8) {
+        fail('Up to 8 people per conversation.');
+    }
+    $found = rows('SELECT id, username FROM users WHERE username IN (' . marks($names) . ')', $names);
+    $missing = array_diff($names, array_map(fn($u) => strtolower($u['username']), $found));
+    if ($missing !== []) {
+        fail('No member named @' . implode(', @', $missing) . '.');
+    }
+    $at ??= now();
+    return tx(function () use ($user, $found, $subject, $body, $at) {
+        $cid = run('INSERT INTO conversations (subject, created_by, created_at, last_message_at) VALUES (?, ?, ?, ?)', [$subject, $user['id'], $at, $at]);
+        $ids = array_unique(array_merge([(int) $user['id']], array_map(fn($u) => (int) $u['id'], $found)));
+        foreach ($ids as $id) {
+            run('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)', [$cid, $id]);
+        }
+        addMessage($user, $cid, $body, $at);
+        return $cid;
+    });
+}
+
+function addMessage(array $user, int $conversationId, string $body, ?int $at = null): array
+{
+    if (!val('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?', [$conversationId, $user['id']])) {
+        fail('Conversation not found.', 404);
+    }
+    $body = trim($body);
+    if ($body === '' || mb_strlen($body) > 5000) {
+        fail('Messages are 1 to 5000 characters.');
+    }
+    $seeding = $at !== null;
+    if (!$seeding && isSuspended($user)) {
+        fail('Suspended accounts can\'t send messages.', 403);
+    }
+    $at ??= now();
+    $id = run('INSERT INTO messages (conversation_id, user_id, body, html, created_at) VALUES (?, ?, ?, ?, ?)',
+        [$conversationId, $user['id'], $body, renderMarkdown($body), $at]);
+    run('UPDATE conversations SET last_message_at = ? WHERE id = ?', [$at, $conversationId]);
+    run('UPDATE conversation_members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?', [$id, $conversationId, $user['id']]);
+    return messagesAfter($conversationId, $id - 1)[0];
+}

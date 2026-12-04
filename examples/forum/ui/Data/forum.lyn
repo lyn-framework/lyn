@@ -1,0 +1,1128 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+use function Forum\Ui\Lib\{analyzeMarkdown, excerpt, renderMarkdown};
+
+/*
+ * Categories, threads and posts: the core of Agora. Functions here trust their caller about *who* is acting
+ * (the Actions layer has checked the session) but check *whether* that user may do it.
+ */
+
+const POSTS_PER_PAGE = 15;
+const THREADS_PER_PAGE = 20;
+const REACTIONS = ['👍', '❤️', '😄', '🎉', '🤔', '🚀', '👀'];
+const EDIT_GRACE_SECONDS = 300;
+
+// --- Categories -------------------------------------------------------------------------------------------
+
+function canSeeCategory(?array $user, array $cat): bool
+{
+    return (int) $cat['staff_only'] === 0 || isStaff($user);
+}
+
+/** @return list<int> */
+function visibleCategoryIds(?array $user): array
+{
+    return array_map('intval', array_column(
+        rows(isStaff($user) ? 'SELECT id FROM categories' : 'SELECT id FROM categories WHERE staff_only = 0'),
+        'id'
+    ));
+}
+
+function categoryView(array $c): array
+{
+    return [
+        'id' => (int) $c['id'],
+        'parentId' => $c['parent_id'] !== null ? (int) $c['parent_id'] : null,
+        'slug' => $c['slug'],
+        'name' => $c['name'],
+        'description' => $c['description'],
+        'color' => $c['color'],
+        'minTrust' => (int) $c['min_trust_to_post'],
+        'staffOnly' => (int) $c['staff_only'] === 1,
+        'qa' => (int) $c['qa'] === 1,
+        'threadCount' => (int) $c['thread_count'],
+        'postCount' => (int) $c['post_count'],
+    ];
+}
+
+/** Top-level categories with their children, counts and latest thread, as $user may see them. */
+function categoryTree(?array $user): array
+{
+    $all = array_values(array_filter(rows('SELECT * FROM categories ORDER BY position, name'), fn($c) => canSeeCategory($user, $c)));
+    $latest = [];
+    foreach (rows(
+        'SELECT t.id, t.title, t.category_id, t.last_post_at, u.username, u.display_name, u.hue FROM threads t JOIN users u ON u.id = t.last_post_user_id
+         WHERE t.deleted_at IS NULL AND t.id IN (SELECT (SELECT id FROM threads WHERE category_id = c.id AND deleted_at IS NULL ORDER BY last_post_at DESC LIMIT 1) FROM categories c)'
+    ) as $t) {
+        $latest[(int) $t['category_id']] = ['id' => (int) $t['id'], 'title' => $t['title'], 'at' => (int) $t['last_post_at'], 'user' => ['username' => $t['username'], 'name' => $t['display_name'], 'hue' => (int) $t['hue']]];
+    }
+    $views = array_map(fn($c) => categoryView($c) + ['latest' => $latest[(int) $c['id']] ?? null, 'children' => []], $all);
+    $byId = [];
+    foreach ($views as $v) {
+        $byId[$v['id']] = $v;
+    }
+    foreach ($views as $v) {
+        if ($v['parentId'] !== null && isset($byId[$v['parentId']])) {
+            $byId[$v['parentId']]['children'][] = $v;
+        }
+    }
+    $tree = [];
+    foreach ($byId as $v) {
+        if ($v['parentId'] === null) {
+            // Roll children's counts and latest activity up into the parent.
+            foreach ($v['children'] as $ch) {
+                $v['threadCount'] += $ch['threadCount'];
+                $v['postCount'] += $ch['postCount'];
+                if ($ch['latest'] !== null && ($v['latest'] === null || $ch['latest']['at'] > $v['latest']['at'])) {
+                    $v['latest'] = $ch['latest'];
+                }
+            }
+            $tree[] = $v;
+        }
+    }
+    return $tree;
+}
+
+function categoryBySlug(string $slug): ?array
+{
+    $c = row('SELECT * FROM categories WHERE slug = ?', [$slug]);
+    return $c === null ? null : categoryView($c);
+}
+
+/** Categories a user may start threads in, for the composer's picker (children shown under parents). */
+function postableCategories(array $user): array
+{
+    $list = [];
+    foreach (categoryTree($user) as $parent) {
+        $list[] = $parent + ['label' => $parent['name'], 'allowed' => (int) $user['trust_level'] >= $parent['minTrust']];
+        foreach ($parent['children'] as $ch) {
+            $list[] = $ch + ['label' => $parent['name'] . ' › ' . $ch['name'], 'allowed' => (int) $user['trust_level'] >= $ch['minTrust']];
+        }
+    }
+    return array_map(fn($c) => ['id' => $c['id'], 'label' => $c['label'], 'allowed' => $c['allowed'], 'minTrust' => $c['minTrust'], 'qa' => $c['qa'], 'color' => $c['color']], $list);
+}
+
+// --- Threads ----------------------------------------------------------------------------------------------
+
+function userRef(string $username, string $name, int $hue): array
+{
+    return ['username' => $username, 'name' => $name, 'hue' => $hue];
+}
+
+/**
+ * The thread lists on the home page, categories, profiles and tags.
+ * @param array{sort?: string, categoryIds?: list<int>, tag?: string, authorId?: int, filter?: string, page?: int, perPage?: int, ids?: list<int>} $opts
+ * @return array{threads: list<array>, total: int, pages: int}
+ */
+function threadFeed(?array $viewer, array $opts): array
+{
+    $sort = $opts['sort'] ?? 'hot';
+    $page = max(1, $opts['page'] ?? 1);
+    $perPage = $opts['perPage'] ?? THREADS_PER_PAGE;
+    $visible = visibleCategoryIds($viewer);
+    $where = ['t.deleted_at IS NULL', 't.category_id IN (' . marks($visible) . ')'];
+    $params = $visible;
+    if (!isStaff($viewer)) {
+        // Threads whose opening post is hidden (flagged, held for review) only show to their author.
+        $where[] = '(t.first_post_id NOT IN (SELECT id FROM posts WHERE hidden_reason IS NOT NULL) OR t.user_id = ?)';
+        $params[] = $viewer['id'] ?? 0;
+    }
+
+    if (!empty($opts['categoryIds'])) {
+        $where[] = 't.category_id IN (' . marks($opts['categoryIds']) . ')';
+        $params = array_merge($params, $opts['categoryIds']);
+    }
+    if (!empty($opts['tag'])) {
+        $where[] = 't.id IN (SELECT tt.thread_id FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE g.name = ?)';
+        $params[] = $opts['tag'];
+    }
+    if (!empty($opts['authorId'])) {
+        $where[] = 't.user_id = ?';
+        $params[] = $opts['authorId'];
+    }
+    $filter = $opts['filter'] ?? '';
+    if ($filter === 'unanswered') {
+        $where[] = 't.reply_count = 0 AND t.locked = 0';
+    } elseif ($filter === 'solved') {
+        $where[] = 't.solved_post_id IS NOT NULL';
+    } elseif ($filter === 'unsolved') {
+        $where[] = 't.solved_post_id IS NULL AND t.category_id IN (SELECT id FROM categories WHERE qa = 1)';
+    } elseif ($filter === 'following' && $viewer !== null) {
+        $where[] = "t.id IN (SELECT thread_id FROM subscriptions WHERE user_id = ? AND level IN ('watching', 'tracking'))";
+        $params[] = $viewer['id'];
+    } elseif ($filter === 'unread' && $viewer !== null) {
+        $where[] = 't.id IN (SELECT r.thread_id FROM thread_reads r WHERE r.user_id = ? AND r.last_number < t.reply_count + 1)';
+        $params[] = $viewer['id'];
+    }
+
+    $pinFirst = ($opts['pinFirst'] ?? true) ? 't.pinned DESC, ' : '';
+    $order = match ($sort) {
+        'new' => 't.created_at DESC',
+        'active' => 't.last_post_at DESC',
+        'top' => 't.score DESC, t.reply_count DESC',
+        'views' => 't.view_count DESC',
+        default => 't.hot DESC',
+    };
+    if ($sort === 'top' && isset($opts['since'])) {
+        $where[] = 't.created_at >= ?';
+        $params[] = $opts['since'];
+    }
+
+    $whereSql = implode(' AND ', $where);
+    $total = (int) val("SELECT COUNT(*) FROM threads t WHERE {$whereSql}", $params);
+    $list = rows(
+        "SELECT t.*, a.username AS a_username, a.display_name AS a_name, a.hue AS a_hue,
+                l.username AS l_username, l.display_name AS l_name, l.hue AS l_hue,
+                c.name AS c_name, c.slug AS c_slug, c.color AS c_color, c.qa AS c_qa,
+                (SELECT body FROM posts WHERE id = t.first_post_id) AS first_body,
+                (SELECT 1 FROM polls WHERE thread_id = t.id) AS has_poll
+         FROM threads t
+         JOIN users a ON a.id = t.user_id JOIN users l ON l.id = t.last_post_user_id JOIN categories c ON c.id = t.category_id
+         WHERE {$whereSql} ORDER BY {$pinFirst}{$order}, t.id DESC LIMIT ? OFFSET ?",
+        array_merge($params, [$perPage, ($page - 1) * $perPage])
+    );
+    return ['threads' => decorateThreads($list, $viewer), 'total' => $total, 'pages' => max(1, (int) ceil($total / $perPage))];
+}
+
+/** Adds tags, participants and the viewer's unread count to raw thread rows. */
+function decorateThreads(array $list, ?array $viewer): array
+{
+    if ($list === []) {
+        return [];
+    }
+    $ids = array_map(fn($t) => (int) $t['id'], $list);
+    $tags = [];
+    foreach (rows('SELECT tt.thread_id, g.name FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.thread_id IN (' . marks($ids) . ') ORDER BY g.name', $ids) as $r) {
+        $tags[(int) $r['thread_id']][] = $r['name'];
+    }
+    $participants = [];
+    foreach (rows(
+        'SELECT p.thread_id, u.username, u.display_name, u.hue, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.thread_id IN (' . marks($ids) . ') AND p.deleted_at IS NULL GROUP BY p.thread_id, u.id ORDER BY n DESC',
+        $ids
+    ) as $r) {
+        if (count($participants[(int) $r['thread_id']] ?? []) < 5) {
+            $participants[(int) $r['thread_id']][] = userRef($r['username'], $r['display_name'], (int) $r['hue']);
+        }
+    }
+    $reads = [];
+    if ($viewer !== null) {
+        foreach (rows('SELECT thread_id, last_number FROM thread_reads WHERE user_id = ? AND thread_id IN (' . marks($ids) . ')', array_merge([$viewer['id']], $ids)) as $r) {
+            $reads[(int) $r['thread_id']] = (int) $r['last_number'];
+        }
+    }
+    return array_map(function ($t) use ($tags, $participants, $reads, $viewer) {
+        $id = (int) $t['id'];
+        $postsTotal = (int) $t['reply_count'] + 1;
+        return [
+            'id' => $id,
+            'title' => $t['title'],
+            'excerpt' => excerpt($t['first_body'] ?? '', 160),
+            'createdAt' => (int) $t['created_at'],
+            'lastPostAt' => (int) $t['last_post_at'],
+            'replies' => (int) $t['reply_count'],
+            'views' => (int) $t['view_count'],
+            'score' => (int) $t['score'],
+            'pinned' => (int) $t['pinned'] === 1,
+            'locked' => (int) $t['locked'] === 1,
+            'solved' => $t['solved_post_id'] !== null,
+            'hasPoll' => (bool) $t['has_poll'],
+            'qa' => (int) $t['c_qa'] === 1,
+            'author' => userRef($t['a_username'], $t['a_name'], (int) $t['a_hue']),
+            'lastPoster' => userRef($t['l_username'], $t['l_name'], (int) $t['l_hue']),
+            'category' => ['id' => (int) $t['category_id'], 'name' => $t['c_name'], 'slug' => $t['c_slug'], 'color' => $t['c_color']],
+            'tags' => $tags[$id] ?? [],
+            'participants' => $participants[$id] ?? [],
+            // null: never opened; 0: read to the end; n: n posts since the last visit
+            'unread' => $viewer === null || !isset($reads[$id]) ? null : max(0, $postsTotal - $reads[$id]),
+            'lastRead' => $reads[$id] ?? 0,
+        ];
+    }, $list);
+}
+
+function threadRow(int $id): ?array
+{
+    return row('SELECT * FROM threads WHERE id = ?', [$id]);
+}
+
+/** Everything the thread page shows around its posts. */
+function threadView(int $id, ?array $viewer): ?array
+{
+    $t = row(
+        'SELECT t.*, c.name AS c_name, c.slug AS c_slug, c.color AS c_color, c.qa AS c_qa, c.staff_only, c.parent_id AS c_parent,
+                (SELECT name FROM categories WHERE id = c.parent_id) AS c_parent_name, (SELECT slug FROM categories WHERE id = c.parent_id) AS c_parent_slug,
+                u.username, u.display_name, u.hue
+         FROM threads t JOIN categories c ON c.id = t.category_id JOIN users u ON u.id = t.user_id WHERE t.id = ?',
+        [$id]
+    );
+    if ($t === null || ($t['deleted_at'] !== null && !isStaff($viewer)) || ((int) $t['staff_only'] === 1 && !isStaff($viewer))) {
+        return null;
+    }
+    $sub = $viewer !== null ? val('SELECT level FROM subscriptions WHERE user_id = ? AND thread_id = ?', [$viewer['id'], $id]) : null;
+    $lastRead = $viewer !== null ? (int) (val('SELECT last_number FROM thread_reads WHERE user_id = ? AND thread_id = ?', [$viewer['id'], $id]) ?? 0) : 0;
+    $poll = row('SELECT * FROM polls WHERE thread_id = ?', [$id]);
+    $postCount = (int) val('SELECT MAX(number) FROM posts WHERE thread_id = ?', [$id]);
+    return [
+        'id' => (int) $t['id'],
+        'title' => $t['title'],
+        'createdAt' => (int) $t['created_at'],
+        'lastPostAt' => (int) $t['last_post_at'],
+        'replies' => (int) $t['reply_count'],
+        'views' => (int) $t['view_count'],
+        'score' => (int) $t['score'],
+        'pinned' => (int) $t['pinned'] === 1,
+        'locked' => (int) $t['locked'] === 1,
+        'deleted' => $t['deleted_at'] !== null,
+        'solvedPostId' => $t['solved_post_id'] !== null ? (int) $t['solved_post_id'] : null,
+        'firstPostId' => (int) $t['first_post_id'],
+        'maxNumber' => $postCount,
+        'pages' => max(1, (int) ceil($postCount / POSTS_PER_PAGE)),
+        'qa' => (int) $t['c_qa'] === 1,
+        'author' => userRef($t['username'], $t['display_name'], (int) $t['hue']),
+        'authorId' => (int) $t['user_id'],
+        'category' => ['id' => (int) $t['category_id'], 'name' => $t['c_name'], 'slug' => $t['c_slug'], 'color' => $t['c_color']],
+        'parentCategory' => $t['c_parent'] !== null ? ['name' => $t['c_parent_name'], 'slug' => $t['c_parent_slug']] : null,
+        'tags' => array_column(rows('SELECT g.name FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.thread_id = ? ORDER BY g.name', [$id]), 'name'),
+        'subscription' => $sub ?? 'normal',
+        'lastRead' => $lastRead,
+        'pollId' => $poll !== null ? (int) $poll['id'] : null,
+        'canModerate' => isStaff($viewer),
+        'isAuthor' => $viewer !== null && (int) $viewer['id'] === (int) $t['user_id'],
+    ];
+}
+
+/** Posts on one page of a thread, with what the viewer has done to each. */
+function threadPosts(array $thread, int $page, ?array $viewer): array
+{
+    $from = ($page - 1) * POSTS_PER_PAGE + 1;
+    $to = $page * POSTS_PER_PAGE;
+    $list = rows(
+        'SELECT p.*, u.username, u.display_name, u.hue, u.role, u.trust_level, u.reputation, u.post_count, u.created_at AS u_created, u.suspended_until,
+                rp.number AS rp_number, ru.username AS rp_username,
+                (SELECT COUNT(*) FROM posts c WHERE c.reply_to_id = p.id AND c.deleted_at IS NULL) AS reply_children,
+                (SELECT GROUP_CONCAT(badge) FROM user_badges b WHERE b.user_id = u.id AND badge IN (\'great-answer\', \'regular\', \'solver\')) AS flair
+         FROM posts p JOIN users u ON u.id = p.user_id
+         LEFT JOIN posts rp ON rp.id = p.reply_to_id LEFT JOIN users ru ON ru.id = rp.user_id
+         WHERE p.thread_id = ? AND p.number BETWEEN ? AND ? ORDER BY p.number',
+        [$thread['id'], $from, $to]
+    );
+    return decoratePosts($list, $viewer, $thread);
+}
+
+function decoratePosts(array $list, ?array $viewer, array $thread): array
+{
+    if ($list === []) {
+        return [];
+    }
+    $ids = array_map(fn($p) => (int) $p['id'], $list);
+    $in = marks($ids);
+    $reactions = [];
+    foreach (rows("SELECT post_id, emoji, COUNT(*) AS n, GROUP_CONCAT(u.username, ', ') AS who FROM reactions r JOIN users u ON u.id = r.user_id WHERE post_id IN ({$in}) GROUP BY post_id, emoji", $ids) as $r) {
+        $reactions[(int) $r['post_id']][$r['emoji']] = ['n' => (int) $r['n'], 'who' => $r['who']];
+    }
+    $mine = ['votes' => [], 'reactions' => [], 'bookmarks' => []];
+    if ($viewer !== null) {
+        $args = array_merge([$viewer['id']], $ids);
+        foreach (rows("SELECT post_id, value FROM votes WHERE user_id = ? AND post_id IN ({$in})", $args) as $r) {
+            $mine['votes'][(int) $r['post_id']] = (int) $r['value'];
+        }
+        foreach (rows("SELECT post_id, emoji FROM reactions WHERE user_id = ? AND post_id IN ({$in})", $args) as $r) {
+            $mine['reactions'][(int) $r['post_id']][] = $r['emoji'];
+        }
+        foreach (rows("SELECT post_id FROM bookmarks WHERE user_id = ? AND post_id IN ({$in})", $args) as $r) {
+            $mine['bookmarks'][(int) $r['post_id']] = true;
+        }
+    }
+    $staff = isStaff($viewer);
+    return array_map(function ($p) use ($reactions, $mine, $viewer, $staff, $thread) {
+        $id = (int) $p['id'];
+        $own = $viewer !== null && (int) $viewer['id'] === (int) $p['user_id'];
+        $deleted = $p['deleted_at'] !== null;
+        $hidden = $p['hidden_reason'] !== null;
+        $rx = [];
+        foreach (REACTIONS as $emoji) {
+            if (isset($reactions[$id][$emoji])) {
+                $rx[] = ['emoji' => $emoji, 'n' => $reactions[$id][$emoji]['n'], 'who' => $reactions[$id][$emoji]['who'], 'mine' => in_array($emoji, $mine['reactions'][$id] ?? [], true)];
+            }
+        }
+        $canSee = (!$deleted && !$hidden) || $staff || ($own && !$deleted);
+        return [
+            'id' => $id,
+            'number' => (int) $p['number'],
+            'threadId' => (int) $p['thread_id'],
+            'html' => $canSee ? $p['html'] : '',
+            'body' => ($own || $staff) && !$deleted ? $p['body'] : '',
+            'createdAt' => (int) $p['created_at'],
+            'editedAt' => $p['edited_at'] !== null ? (int) $p['edited_at'] : null,
+            'editCount' => (int) $p['edit_count'],
+            'score' => (int) $p['score'],
+            'myVote' => $mine['votes'][$id] ?? 0,
+            'reactions' => $rx,
+            'bookmarked' => isset($mine['bookmarks'][$id]),
+            'replyTo' => $p['reply_to_id'] !== null ? ['id' => (int) $p['reply_to_id'], 'number' => (int) $p['rp_number'], 'username' => $p['rp_username']] : null,
+            'replyChildren' => (int) $p['reply_children'],
+            'deleted' => $deleted,
+            'hiddenReason' => $p['hidden_reason'],
+            'isSolution' => $thread['solvedPostId'] === $id,
+            'isFirst' => (int) $p['number'] === 1,
+            'own' => $own,
+            'author' => [
+                'id' => (int) $p['user_id'],
+                'username' => $p['username'],
+                'name' => $p['display_name'],
+                'hue' => (int) $p['hue'],
+                'role' => $p['role'],
+                'trust' => (int) $p['trust_level'],
+                'reputation' => (int) $p['reputation'],
+                'postCount' => (int) $p['post_count'],
+                'joinedAt' => (int) $p['u_created'],
+                'suspended' => (int) $p['suspended_until'] > now(),
+                'flair' => $p['flair'] !== null ? explode(',', $p['flair']) : [],
+                'isOp' => (int) $p['user_id'] === $thread['authorId'],
+            ],
+        ];
+    }, $list);
+}
+
+/** @return array{threadId: int, number: int, page: int}|null */
+function postLocation(int $postId): ?array
+{
+    $p = row('SELECT thread_id, number FROM posts WHERE id = ?', [$postId]);
+    return $p === null ? null : ['threadId' => (int) $p['thread_id'], 'number' => (int) $p['number'], 'page' => (int) ceil($p['number'] / POSTS_PER_PAGE)];
+}
+
+function normalizeTags(array $tags): array
+{
+    $clean = [];
+    foreach ($tags as $t) {
+        $t = trim(preg_replace('/[^a-z0-9+#.-]+/', '-', strtolower(trim((string) $t))), '-');
+        if ($t !== '' && strlen($t) <= 24 && !in_array($t, $clean, true)) {
+            $clean[] = $t;
+        }
+    }
+    if (count($clean) > 5) {
+        fail('Use at most 5 tags.');
+    }
+    return $clean;
+}
+
+function setThreadTags(int $threadId, array $tags): void
+{
+    run('DELETE FROM thread_tags WHERE thread_id = ?', [$threadId]);
+    foreach ($tags as $name) {
+        run('INSERT OR IGNORE INTO tags (name) VALUES (?)', [$name]);
+        run('INSERT OR IGNORE INTO thread_tags (thread_id, tag_id) SELECT ?, id FROM tags WHERE name = ?', [$threadId, $name]);
+    }
+}
+
+/**
+ * Starts a thread. $poll is null or ['question' => ..., 'options' => [...], 'multiple' => bool, 'days' => int].
+ * @return array{threadId: int, postId: int}
+ */
+function createThread(array $user, int $categoryId, string $title, string $body, array $tags = [], ?array $poll = null, ?int $at = null): array
+{
+    $title = trim(preg_replace('/\s+/', ' ', $title));
+    $cat = row('SELECT * FROM categories WHERE id = ?', [$categoryId]) ?? fail('Pick a category.');
+    $tags = normalizeTags($tags);
+    $seeding = $at !== null;
+    if (!$seeding) {
+        assertCanPost($user, 'thread', $body, $cat);
+    }
+    if (mb_strlen($title) < 10 || mb_strlen($title) > 120) {
+        fail('Titles are 10 to 120 characters.');
+    }
+    if (!$seeding && preg_match('/[A-Z]{12,}/', $title) && mb_strtoupper($title) === $title) {
+        fail('Please don\'t write titles in all caps.');
+    }
+    if ($poll !== null && !$seeding && (int) $user['trust_level'] < 1) {
+        fail('Polls unlock at trust level 1 (after 3 posts).');
+    }
+    $at ??= now();
+
+    return tx(function () use ($user, $cat, $title, $body, $tags, $poll, $at) {
+        $threadId = run(
+            'INSERT INTO threads (category_id, user_id, title, created_at, last_post_at, last_post_user_id) VALUES (?, ?, ?, ?, ?, ?)',
+            [$cat['id'], $user['id'], $title, $at, $at, $user['id']]
+        );
+        $postId = insertPost($user, $threadId, 1, $body, null, $at);
+        run('UPDATE threads SET first_post_id = ?, last_post_id = ? WHERE id = ?', [$postId, $postId, $threadId]);
+        setThreadTags($threadId, $tags);
+        if ($poll !== null) {
+            createPoll($threadId, $poll, $at);
+        }
+        run('UPDATE categories SET thread_count = thread_count + 1, post_count = post_count + 1 WHERE id = ?', [$cat['id']]);
+        run('UPDATE users SET thread_count = thread_count + 1, post_count = post_count + 1 WHERE id = ?', [$user['id']]);
+        run("INSERT OR REPLACE INTO subscriptions (user_id, thread_id, level) VALUES (?, ?, 'watching')", [$user['id'], $threadId]);
+        run('INSERT OR REPLACE INTO thread_reads (user_id, thread_id, last_number) VALUES (?, ?, 1)', [$user['id'], $threadId]);
+        indexPost($postId);
+        $thread = threadRow($threadId);
+        notifyNewPost(row('SELECT * FROM posts WHERE id = ?', [$postId]), $thread, analyzeMarkdown($body), $at);
+        recomputeHot($threadId);
+        settleUser((int) $user['id']);
+        return ['threadId' => $threadId, 'postId' => $postId];
+    });
+}
+
+function insertPost(array $user, int $threadId, int $number, string $body, ?int $replyToId, int $at): int
+{
+    return run(
+        'INSERT INTO posts (thread_id, user_id, reply_to_id, number, body, html, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [$threadId, $user['id'], $replyToId, $number, $body, renderMarkdown($body), $at]
+    );
+}
+
+/** @return array{postId: int, number: int, page: int} */
+function createPost(array $user, int $threadId, string $body, ?int $replyToId = null, ?int $at = null): array
+{
+    $thread = threadRow($threadId) ?? fail('That thread no longer exists.', 404);
+    $cat = row('SELECT * FROM categories WHERE id = ?', [$thread['category_id']]);
+    $seeding = $at !== null;
+    if ($thread['deleted_at'] !== null) {
+        fail('That thread was deleted.');
+    }
+    if ((int) $thread['locked'] === 1 && !isStaff($user)) {
+        fail('This thread is locked: only moderators can reply.');
+    }
+    if (!$seeding) {
+        assertCanPost($user, 'post', $body, $cat);
+    }
+    if ($replyToId !== null && !val('SELECT 1 FROM posts WHERE id = ? AND thread_id = ?', [$replyToId, $threadId])) {
+        $replyToId = null;
+    }
+    $at ??= now();
+
+    return tx(function () use ($user, $thread, $body, $replyToId, $at) {
+        $number = (int) val('SELECT MAX(number) FROM posts WHERE thread_id = ?', [$thread['id']]) + 1;
+        $postId = insertPost($user, (int) $thread['id'], $number, $body, $replyToId, $at);
+        run('UPDATE threads SET reply_count = reply_count + 1, last_post_at = ?, last_post_user_id = ?, last_post_id = ? WHERE id = ?',
+            [$at, $user['id'], $postId, $thread['id']]);
+        run('UPDATE categories SET post_count = post_count + 1 WHERE id = ?', [$thread['category_id']]);
+        run('UPDATE users SET post_count = post_count + 1 WHERE id = ?', [$user['id']]);
+        run("INSERT OR IGNORE INTO subscriptions (user_id, thread_id, level) VALUES (?, ?, 'tracking')", [$user['id'], $thread['id']]);
+        run('INSERT INTO thread_reads (user_id, thread_id, last_number) VALUES (?, ?, ?) ON CONFLICT (user_id, thread_id) DO UPDATE SET last_number = MAX(last_number, excluded.last_number)',
+            [$user['id'], $thread['id'], $number]);
+        indexPost($postId);
+        notifyNewPost(row('SELECT * FROM posts WHERE id = ?', [$postId]), $thread, analyzeMarkdown($body), $at);
+        recomputeHot((int) $thread['id']);
+        settleUser((int) $user['id']);
+        return ['postId' => $postId, 'number' => $number, 'page' => (int) ceil($number / POSTS_PER_PAGE)];
+    });
+}
+
+function canEditPost(array $user, array $post, array $thread): bool
+{
+    if (isStaff($user)) {
+        return true;
+    }
+    return (int) $post['user_id'] === (int) $user['id'] && $post['deleted_at'] === null && (int) $thread['locked'] === 0 && !isSuspended($user);
+}
+
+/** Saves a new version of a post. The old text becomes a revision unless the author edits within the grace period. */
+function editPost(array $user, int $postId, string $body, string $reason = ''): array
+{
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    $thread = threadRow((int) $post['thread_id']);
+    if (!canEditPost($user, $post, $thread)) {
+        fail('You can\'t edit this post.', 403);
+    }
+    $body = trim($body);
+    if ($body === $post['body']) {
+        return ['html' => $post['html'], 'editCount' => (int) $post['edit_count']];
+    }
+    assertBodyOk($user, $body);
+    return tx(function () use ($user, $post, $body, $reason) {
+        $own = (int) $post['user_id'] === (int) $user['id'];
+        $inGrace = $own && $post['edited_at'] === null && now() - (int) $post['created_at'] < EDIT_GRACE_SECONDS;
+        if (!$inGrace) {
+            run('INSERT INTO post_revisions (post_id, editor_id, body, reason, created_at) VALUES (?, ?, ?, ?, ?)',
+                [$post['id'], $user['id'], $post['body'], mb_substr(trim($reason), 0, 140), now()]);
+        }
+        $html = renderMarkdown($body);
+        run('UPDATE posts SET body = ?, html = ?, edited_at = ?, edit_count = edit_count + ? WHERE id = ?',
+            [$body, $html, $inGrace ? null : now(), $inGrace ? 0 : 1, $post['id']]);
+        indexPost((int) $post['id']);
+        if (!$own) {
+            modLog((int) $user['id'], 'edit_post', 'post', (int) $post['id'], $reason);
+        }
+        return ['html' => $html, 'editCount' => (int) $post['edit_count'] + ($inGrace ? 0 : 1)];
+    });
+}
+
+/** Deletes a post (soft). The first post deletes the thread. */
+function deletePost(array $user, int $postId, string $reason = ''): array
+{
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    $thread = threadRow((int) $post['thread_id']);
+    $own = (int) $post['user_id'] === (int) $user['id'];
+    $staff = isStaff($user);
+    if (!$staff && !$own) {
+        fail('You can only delete your own posts.', 403);
+    }
+    if ($post['deleted_at'] !== null) {
+        return ['ok' => true];
+    }
+    if ((int) $post['number'] === 1) {
+        if (!$staff && (int) $thread['reply_count'] > 0) {
+            fail('A thread with replies can only be deleted by a moderator. Flag it if it needs to go.');
+        }
+        return deleteThread($user, (int) $thread['id'], $reason);
+    }
+    tx(function () use ($user, $post, $thread, $own, $reason) {
+        run('UPDATE posts SET deleted_at = ?, deleted_by = ? WHERE id = ?', [now(), $user['id'], $post['id']]);
+        run('UPDATE threads SET reply_count = MAX(0, reply_count - 1) WHERE id = ?', [$thread['id']]);
+        run('UPDATE users SET post_count = MAX(0, post_count - 1) WHERE id = ?', [$post['user_id']]);
+        if ((int) ($thread['solved_post_id'] ?? 0) === (int) $post['id']) {
+            unacceptSolution((int) $thread['id']);
+        }
+        refreshLastPost((int) $thread['id']);
+        indexPost((int) $post['id']);
+        if (!$own) {
+            modLog((int) $user['id'], 'delete_post', 'post', (int) $post['id'], $reason);
+            notify((int) $post['user_id'], 'mod', (int) $user['id'], (int) $thread['id'], (int) $post['id'], 'A moderator deleted your post' . ($reason !== '' ? ': ' . $reason : '.'));
+        }
+    });
+    return ['ok' => true];
+}
+
+function restorePost(array $user, int $postId): void
+{
+    if (!isStaff($user)) {
+        fail('Only moderators can restore posts.', 403);
+    }
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    if ($post['deleted_at'] === null) {
+        return;
+    }
+    tx(function () use ($user, $post) {
+        run('UPDATE posts SET deleted_at = NULL, deleted_by = NULL WHERE id = ?', [$post['id']]);
+        if ((int) $post['number'] > 1) {
+            run('UPDATE threads SET reply_count = reply_count + 1 WHERE id = ?', [$post['thread_id']]);
+        }
+        run('UPDATE users SET post_count = post_count + 1 WHERE id = ?', [$post['user_id']]);
+        refreshLastPost((int) $post['thread_id']);
+        indexPost((int) $post['id']);
+        modLog((int) $user['id'], 'restore_post', 'post', (int) $post['id']);
+    });
+}
+
+function deleteThread(array $user, int $threadId, string $reason = ''): array
+{
+    $thread = threadRow($threadId) ?? fail('Thread not found.', 404);
+    tx(function () use ($user, $thread, $reason) {
+        run('UPDATE threads SET deleted_at = ? WHERE id = ?', [now(), $thread['id']]);
+        run('UPDATE categories SET thread_count = MAX(0, thread_count - 1), post_count = MAX(0, post_count - ?) WHERE id = ?', [(int) $thread['reply_count'] + 1, $thread['category_id']]);
+        run('UPDATE users SET thread_count = MAX(0, thread_count - 1) WHERE id = ?', [$thread['user_id']]);
+        unindexThread((int) $thread['id']);
+        if ((int) $thread['user_id'] !== (int) $user['id']) {
+            modLog((int) $user['id'], 'delete_thread', 'thread', (int) $thread['id'], $reason !== '' ? $reason : $thread['title']);
+            notify((int) $thread['user_id'], 'mod', (int) $user['id'], null, null, 'A moderator deleted your thread "' . $thread['title'] . '"' . ($reason !== '' ? ': ' . $reason : '.'));
+        }
+    });
+    return ['ok' => true, 'redirect' => '/'];
+}
+
+function refreshLastPost(int $threadId): void
+{
+    $last = row('SELECT id, user_id, created_at FROM posts WHERE thread_id = ? AND deleted_at IS NULL ORDER BY number DESC LIMIT 1', [$threadId]);
+    if ($last !== null) {
+        run('UPDATE threads SET last_post_id = ?, last_post_user_id = ?, last_post_at = ? WHERE id = ?', [$last['id'], $last['user_id'], $last['created_at'], $threadId]);
+    }
+}
+
+/**
+ * Hot ranking: an order of magnitude of engagement is worth 12.5 hours of age, measured from a blend of when the
+ * thread started and when it was last active (so a revived thread rises, but not as high as a fresh one).
+ */
+function recomputeHot(int $threadId): void
+{
+    $t = threadRow($threadId);
+    if ($t === null) {
+        return;
+    }
+    $engagement = max(0, (int) $t['score']) * 3 + (int) $t['reply_count'] * 2 + (int) $t['view_count'] / 25;
+    $age = 0.4 * (int) $t['created_at'] + 0.6 * (int) $t['last_post_at'];
+    $hot = log10(max(1, 1 + $engagement)) + ($age - 1700000000) / 45000 - ((int) $t['score'] < 0 ? 1 : 0);
+    run('UPDATE threads SET hot = ? WHERE id = ?', [$hot, $threadId]);
+}
+
+// --- Votes, reactions, bookmarks, subscriptions -----------------------------------------------------------
+
+/** Sets the viewer's vote on a post to -1, 0 or 1 and settles reputation. @return array{score: int, myVote: int} */
+function votePost(array $user, int $postId, int $value, ?int $at = null): array
+{
+    $value = max(-1, min(1, $value));
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    if ($post['deleted_at'] !== null) {
+        fail('That post was deleted.');
+    }
+    if ((int) $post['user_id'] === (int) $user['id']) {
+        fail('You can\'t vote on your own post.');
+    }
+    if ($at === null && isSuspended($user)) {
+        fail('Suspended accounts can\'t vote.', 403);
+    }
+    if ($value === -1 && $at === null && (int) $user['trust_level'] < 2) {
+        fail('Down-votes unlock at trust level 2. Flag the post if it breaks the rules.');
+    }
+    return tx(function () use ($user, $post, $value, $at) {
+        $old = (int) (val('SELECT value FROM votes WHERE post_id = ? AND user_id = ?', [$post['id'], $user['id']]) ?? 0);
+        if ($old === $value) {
+            return ['score' => (int) $post['score'], 'myVote' => $value];
+        }
+        $at ??= now();
+        if ($value === 0) {
+            run('DELETE FROM votes WHERE post_id = ? AND user_id = ?', [$post['id'], $user['id']]);
+        } else {
+            run('INSERT OR REPLACE INTO votes (post_id, user_id, value, created_at) VALUES (?, ?, ?, ?)', [$post['id'], $user['id'], $value, $at]);
+        }
+        $delta = $value - $old;
+        run('UPDATE posts SET score = score + ? WHERE id = ?', [$delta, $post['id']]);
+        if ((int) $post['number'] === 1) {
+            run('UPDATE threads SET score = score + ? WHERE id = ?', [$delta, $post['thread_id']]);
+        }
+        $author = (int) $post['user_id'];
+        // Undo the old vote's reputation, then apply the new one.
+        if ($old === 1) {
+            addReputation($author, -10, 'upvote removed', (int) $post['id'], (int) $user['id'], $at);
+        } elseif ($old === -1) {
+            addReputation($author, 2, 'downvote removed', (int) $post['id'], (int) $user['id'], $at);
+            addReputation((int) $user['id'], 1, 'downvote cast removed', (int) $post['id'], null, $at);
+        }
+        if ($value === 1) {
+            addReputation($author, 10, 'upvote', (int) $post['id'], (int) $user['id'], $at);
+        } elseif ($value === -1) {
+            addReputation($author, -2, 'downvote', (int) $post['id'], (int) $user['id'], $at);
+            addReputation((int) $user['id'], -1, 'downvote cast', (int) $post['id'], null, $at);
+        }
+        recomputeHot((int) $post['thread_id']);
+        settleUser($author);
+        return ['score' => (int) $post['score'] + $delta, 'myVote' => $value];
+    });
+}
+
+/** @return list<array{emoji: string, n: int, who: string, mine: bool}> */
+function toggleReaction(array $user, int $postId, string $emoji, ?int $at = null): array
+{
+    if (!in_array($emoji, REACTIONS, true)) {
+        fail('Unknown reaction.');
+    }
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    tx(function () use ($user, $post, $emoji, $at) {
+        $had = val('SELECT 1 FROM reactions WHERE post_id = ? AND user_id = ? AND emoji = ?', [$post['id'], $user['id'], $emoji]);
+        if ($had) {
+            run('DELETE FROM reactions WHERE post_id = ? AND user_id = ? AND emoji = ?', [$post['id'], $user['id'], $emoji]);
+        } else {
+            if ((int) val('SELECT COUNT(*) FROM reactions WHERE post_id = ? AND user_id = ?', [$post['id'], $user['id']]) >= 3) {
+                fail('Up to 3 reactions per post.');
+            }
+            run('INSERT INTO reactions (post_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)', [$post['id'], $user['id'], $emoji, $at ?? now()]);
+            notifyReaction((int) $post['user_id'], (int) $user['id'], (int) $post['thread_id'], (int) $post['id'], $emoji);
+            awardBadges((int) $post['user_id']);
+        }
+    });
+    return postReactions($postId, (int) $user['id']);
+}
+
+function postReactions(int $postId, int $viewerId): array
+{
+    $mine = array_column(rows('SELECT emoji FROM reactions WHERE post_id = ? AND user_id = ?', [$postId, $viewerId]), 'emoji');
+    $counts = [];
+    foreach (rows("SELECT emoji, COUNT(*) AS n, GROUP_CONCAT(u.username, ', ') AS who FROM reactions r JOIN users u ON u.id = r.user_id WHERE post_id = ? GROUP BY emoji", [$postId]) as $r) {
+        $counts[$r['emoji']] = $r;
+    }
+    $out = [];
+    foreach (REACTIONS as $e) {
+        if (isset($counts[$e])) {
+            $out[] = ['emoji' => $e, 'n' => (int) $counts[$e]['n'], 'who' => $counts[$e]['who'], 'mine' => in_array($e, $mine, true)];
+        }
+    }
+    return $out;
+}
+
+function toggleBookmark(array $user, int $postId, string $note = ''): bool
+{
+    if (!val('SELECT 1 FROM posts WHERE id = ?', [$postId])) {
+        fail('Post not found.', 404);
+    }
+    if (val('SELECT 1 FROM bookmarks WHERE user_id = ? AND post_id = ?', [$user['id'], $postId])) {
+        run('DELETE FROM bookmarks WHERE user_id = ? AND post_id = ?', [$user['id'], $postId]);
+        return false;
+    }
+    run('INSERT INTO bookmarks (user_id, post_id, note, created_at) VALUES (?, ?, ?, ?)', [$user['id'], $postId, mb_substr($note, 0, 200), now()]);
+    return true;
+}
+
+function userBookmarks(int $userId): array
+{
+    return array_map(fn($b) => [
+        'postId' => (int) $b['post_id'],
+        'threadId' => (int) $b['thread_id'],
+        'title' => $b['title'],
+        'number' => (int) $b['number'],
+        'excerpt' => excerpt($b['body'], 220),
+        'note' => $b['note'],
+        'author' => userRef($b['username'], $b['display_name'], (int) $b['hue']),
+        'createdAt' => (int) $b['created_at'],
+        'postedAt' => (int) $b['posted_at'],
+    ], rows(
+        'SELECT b.*, p.thread_id, p.number, p.body, p.created_at AS posted_at, t.title, u.username, u.display_name, u.hue
+         FROM bookmarks b JOIN posts p ON p.id = b.post_id JOIN threads t ON t.id = p.thread_id JOIN users u ON u.id = p.user_id
+         WHERE b.user_id = ? AND p.deleted_at IS NULL AND t.deleted_at IS NULL ORDER BY b.created_at DESC',
+        [$userId]
+    ));
+}
+
+function setSubscription(array $user, int $threadId, string $level): string
+{
+    if (!in_array($level, ['watching', 'tracking', 'muted', 'normal'], true)) {
+        fail('Unknown notification level.');
+    }
+    if ($level === 'normal') {
+        run('DELETE FROM subscriptions WHERE user_id = ? AND thread_id = ?', [$user['id'], $threadId]);
+    } else {
+        run('INSERT OR REPLACE INTO subscriptions (user_id, thread_id, level) VALUES (?, ?, ?)', [$user['id'], $threadId, $level]);
+    }
+    return $level;
+}
+
+// --- Solutions --------------------------------------------------------------------------------------------
+
+/** Marks a reply as the thread's solution, or clears it when it already is. @return ?int the solution post id */
+function toggleSolution(array $user, int $postId, ?int $at = null): ?int
+{
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    $thread = threadRow((int) $post['thread_id']);
+    if ((int) $thread['user_id'] !== (int) $user['id'] && !isStaff($user)) {
+        fail('Only the person who asked (or a moderator) can accept a solution.', 403);
+    }
+    if ((int) $post['number'] === 1) {
+        fail('The question itself can\'t be its solution.');
+    }
+    return tx(function () use ($user, $post, $thread, $at) {
+        $current = $thread['solved_post_id'] !== null ? (int) $thread['solved_post_id'] : null;
+        if ($current !== null) {
+            unacceptSolution((int) $thread['id']);
+            if ($current === (int) $post['id']) {
+                return null;
+            }
+        }
+        run('UPDATE threads SET solved_post_id = ? WHERE id = ?', [$post['id'], $thread['id']]);
+        run('UPDATE users SET solution_count = solution_count + 1 WHERE id = ?', [$post['user_id']]);
+        if ((int) $post['user_id'] !== (int) $thread['user_id']) {
+            addReputation((int) $post['user_id'], 15, 'accepted answer', (int) $post['id'], (int) $user['id'], $at);
+            addReputation((int) $thread['user_id'], 2, 'accepted an answer', (int) $post['id'], null, $at);
+        }
+        notify((int) $post['user_id'], 'accepted', (int) $user['id'], (int) $thread['id'], (int) $post['id']);
+        settleUser((int) $post['user_id']);
+        return (int) $post['id'];
+    });
+}
+
+function unacceptSolution(int $threadId): void
+{
+    $thread = threadRow($threadId);
+    if ($thread === null || $thread['solved_post_id'] === null) {
+        return;
+    }
+    $post = row('SELECT * FROM posts WHERE id = ?', [$thread['solved_post_id']]);
+    run('UPDATE threads SET solved_post_id = NULL WHERE id = ?', [$threadId]);
+    if ($post !== null) {
+        run('UPDATE users SET solution_count = MAX(0, solution_count - 1) WHERE id = ?', [$post['user_id']]);
+        if ((int) $post['user_id'] !== (int) $thread['user_id']) {
+            addReputation((int) $post['user_id'], -15, 'accepted answer removed', (int) $post['id']);
+            addReputation((int) $thread['user_id'], -2, 'unaccepted an answer', (int) $post['id']);
+        }
+    }
+}
+
+// --- Polls ------------------------------------------------------------------------------------------------
+
+function createPoll(int $threadId, array $poll, int $at): void
+{
+    $question = trim((string) ($poll['question'] ?? ''));
+    $options = array_values(array_filter(array_map(fn($o) => trim((string) $o), $poll['options'] ?? []), fn($o) => $o !== ''));
+    if ($question === '' || mb_strlen($question) > 200) {
+        fail('A poll needs a question (up to 200 characters).');
+    }
+    if (count($options) < 2 || count($options) > 10) {
+        fail('A poll needs 2 to 10 options.');
+    }
+    if (count(array_unique(array_map('mb_strtolower', $options))) !== count($options)) {
+        fail('Poll options must be different from each other.');
+    }
+    $days = (int) ($poll['days'] ?? 0);
+    $pollId = run('INSERT INTO polls (thread_id, question, multiple, closes_at) VALUES (?, ?, ?, ?)',
+        [$threadId, $question, !empty($poll['multiple']) ? 1 : 0, $days > 0 ? $at + $days * 86400 : null]);
+    foreach ($options as $i => $label) {
+        run('INSERT INTO poll_options (poll_id, label, position) VALUES (?, ?, ?)', [$pollId, mb_substr($label, 0, 100), $i]);
+    }
+}
+
+/** @return array{id: int, question: string, multiple: bool, closed: bool, closesAt: ?int, voters: int, options: list<array>, myVotes: list<int>} */
+function pollView(int $pollId, ?int $viewerId): array
+{
+    $p = row('SELECT * FROM polls WHERE id = ?', [$pollId]) ?? fail('Poll not found.', 404);
+    $counts = [];
+    foreach (rows('SELECT option_id, COUNT(*) AS n FROM poll_votes WHERE poll_id = ? GROUP BY option_id', [$pollId]) as $r) {
+        $counts[(int) $r['option_id']] = (int) $r['n'];
+    }
+    $closed = (int) $p['closed'] === 1 || ($p['closes_at'] !== null && (int) $p['closes_at'] <= now());
+    return [
+        'id' => (int) $p['id'],
+        'question' => $p['question'],
+        'multiple' => (int) $p['multiple'] === 1,
+        'closed' => $closed,
+        'closesAt' => $p['closes_at'] !== null ? (int) $p['closes_at'] : null,
+        'voters' => (int) val('SELECT COUNT(DISTINCT user_id) FROM poll_votes WHERE poll_id = ?', [$pollId]),
+        'options' => array_map(fn($o) => ['id' => (int) $o['id'], 'label' => $o['label'], 'votes' => $counts[(int) $o['id']] ?? 0],
+            rows('SELECT * FROM poll_options WHERE poll_id = ? ORDER BY position', [$pollId])),
+        'myVotes' => $viewerId === null ? [] : array_map('intval', array_column(rows('SELECT option_id FROM poll_votes WHERE poll_id = ? AND user_id = ?', [$pollId, $viewerId]), 'option_id')),
+    ];
+}
+
+function castPollVote(array $user, int $pollId, array $optionIds): array
+{
+    $poll = pollView($pollId, (int) $user['id']);
+    if ($poll['closed']) {
+        fail('This poll is closed.');
+    }
+    $valid = array_column($poll['options'], 'id');
+    $optionIds = array_values(array_unique(array_map('intval', $optionIds)));
+    if (array_diff($optionIds, $valid) !== []) {
+        fail('Unknown poll option.');
+    }
+    if (!$poll['multiple'] && count($optionIds) > 1) {
+        fail('Pick one option.');
+    }
+    tx(function () use ($user, $pollId, $optionIds) {
+        run('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?', [$pollId, $user['id']]);
+        foreach ($optionIds as $o) {
+            run('INSERT INTO poll_votes (poll_id, option_id, user_id) VALUES (?, ?, ?)', [$pollId, $o, $user['id']]);
+        }
+    });
+    return pollView($pollId, (int) $user['id']);
+}
+
+function setPollClosed(array $user, int $pollId, bool $closed): array
+{
+    $owner = (int) val('SELECT t.user_id FROM polls p JOIN threads t ON t.id = p.thread_id WHERE p.id = ?', [$pollId]);
+    if ($owner !== (int) $user['id'] && !isStaff($user)) {
+        fail('Only the thread\'s author can close its poll.', 403);
+    }
+    run('UPDATE polls SET closed = ?, closes_at = CASE WHEN ? = 0 THEN NULL ELSE closes_at END WHERE id = ?', [(int) $closed, (int) $closed, $pollId]);
+    return pollView($pollId, (int) $user['id']);
+}
+
+// --- Reading ----------------------------------------------------------------------------------------------
+
+function markRead(int $userId, int $threadId, int $number): void
+{
+    run('INSERT INTO thread_reads (user_id, thread_id, last_number) VALUES (?, ?, ?) ON CONFLICT (user_id, thread_id) DO UPDATE SET last_number = MAX(last_number, excluded.last_number)',
+        [$userId, $threadId, $number]);
+    // Reading a post clears the notifications that pointed at it.
+    run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND thread_id = ? AND read_at IS NULL AND post_id IN (SELECT id FROM posts WHERE thread_id = ? AND number <= ?)',
+        [now(), $userId, $threadId, $threadId, $number]);
+}
+
+/** Counts a view once per viewer (a user id, or a hashed anonymous session). */
+function recordView(int $threadId, string $viewer): void
+{
+    if (run('INSERT OR IGNORE INTO thread_views (thread_id, viewer) VALUES (?, ?)', [$threadId, $viewer]) > 0) {
+        run('UPDATE threads SET view_count = view_count + 1 WHERE id = ?', [$threadId]);
+        recomputeHot($threadId);
+        $owner = (int) val('SELECT user_id FROM threads WHERE id = ?', [$threadId]);
+        if ($owner > 0 && (int) val('SELECT view_count FROM threads WHERE id = ?', [$threadId]) === 50) {
+            awardBadges($owner);
+        }
+    }
+}
+
+/** What changed in a thread since post $afterNumber: for the live banner. */
+function threadPulse(int $threadId, int $afterNumber): array
+{
+    $new = rows(
+        'SELECT p.number, u.username, u.display_name, u.hue FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.thread_id = ? AND p.number > ? AND p.deleted_at IS NULL ORDER BY p.number',
+        [$threadId, $afterNumber]
+    );
+    return [
+        'count' => count($new),
+        'lastNumber' => $new === [] ? $afterNumber : (int) end($new)['number'],
+        'authors' => array_values(array_unique(array_map(fn($r) => $r['display_name'], $new))),
+        'checkedAt' => now(),
+    ];
+}
+
+// --- Revisions --------------------------------------------------------------------------------------------
+
+/**
+ * A post's edit history, newest first. Each entry is diffed against the version that replaced it.
+ * @return list<array{editor: string, reason: string, createdAt: int, ops: list<array{t: string, s: string}>}>
+ */
+function postRevisions(int $postId): array
+{
+    $post = row('SELECT body, edited_at, user_id FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    $revs = rows('SELECT r.*, u.display_name FROM post_revisions r JOIN users u ON u.id = r.editor_id WHERE post_id = ? ORDER BY r.id DESC', [$postId]);
+    $out = [];
+    $newer = $post['body'];
+    foreach ($revs as $r) {
+        $out[] = ['editor' => $r['display_name'], 'reason' => $r['reason'], 'createdAt' => (int) $r['created_at'], 'ops' => wordDiff($r['body'], $newer)];
+        $newer = $r['body'];
+    }
+    return $out;
+}
+
+/**
+ * Word-level diff (longest common subsequence over words and whitespace). Runs of the same kind are merged.
+ * @return list<array{t: string, s: string}> t is '=', '+' or '-'
+ */
+function wordDiff(string $old, string $new): array
+{
+    $a = preg_split('/(\s+)/u', $old, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY);
+    $b = preg_split('/(\s+)/u', $new, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY);
+    // Trim the common prefix and suffix so the quadratic table only covers what changed.
+    $pre = [];
+    while ($a !== [] && $b !== [] && $a[0] === $b[0]) {
+        $pre[] = array_shift($a);
+        array_shift($b);
+    }
+    $suf = [];
+    while ($a !== [] && $b !== [] && end($a) === end($b)) {
+        array_unshift($suf, array_pop($a));
+        array_pop($b);
+    }
+    $ops = [];
+    $push = function (string $t, string $s) use (&$ops): void {
+        $n = count($ops);
+        if ($n > 0 && $ops[$n - 1]['t'] === $t) {
+            $ops[$n - 1]['s'] .= $s;
+        } else {
+            $ops[] = ['t' => $t, 's' => $s];
+        }
+    };
+    if ($pre !== []) {
+        $push('=', implode('', $pre));
+    }
+    $n = count($a);
+    $m = count($b);
+    if ($n * $m > 250000) {
+        if ($n > 0) {
+            $push('-', implode('', $a));
+        }
+        if ($m > 0) {
+            $push('+', implode('', $b));
+        }
+    } else {
+        $L = array_fill(0, $n + 1, array_fill(0, $m + 1, 0));
+        for ($i = $n - 1; $i >= 0; $i--) {
+            for ($j = $m - 1; $j >= 0; $j--) {
+                $L[$i][$j] = $a[$i] === $b[$j] ? $L[$i + 1][$j + 1] + 1 : max($L[$i + 1][$j], $L[$i][$j + 1]);
+            }
+        }
+        $i = 0;
+        $j = 0;
+        while ($i < $n && $j < $m) {
+            if ($a[$i] === $b[$j]) {
+                $push('=', $a[$i]);
+                $i++;
+                $j++;
+            } elseif ($L[$i + 1][$j] >= $L[$i][$j + 1]) {
+                $push('-', $a[$i++]);
+            } else {
+                $push('+', $b[$j++]);
+            }
+        }
+        while ($i < $n) {
+            $push('-', $a[$i++]);
+        }
+        while ($j < $m) {
+            $push('+', $b[$j++]);
+        }
+    }
+    if ($suf !== []) {
+        $push('=', implode('', $suf));
+    }
+    return $ops;
+}
+
+// --- Tags, stats, profiles --------------------------------------------------------------------------------
+
+function allTags(?array $viewer): array
+{
+    $visible = visibleCategoryIds($viewer);
+    return array_map(fn($t) => ['name' => $t['name'], 'description' => $t['description'], 'count' => (int) $t['n'], 'recent' => (int) $t['recent']], rows(
+        'SELECT g.name, g.description, COUNT(t.id) AS n, SUM(CASE WHEN t.created_at >= ? THEN 1 ELSE 0 END) AS recent
+         FROM tags g JOIN thread_tags tt ON tt.tag_id = g.id JOIN threads t ON t.id = tt.thread_id
+         WHERE t.deleted_at IS NULL AND t.category_id IN (' . marks($visible) . ')
+         GROUP BY g.id ORDER BY n DESC, g.name',
+        array_merge([now() - 14 * 86400], $visible)
+    ));
+}
+
+function trendingTags(?array $viewer, int $limit = 10): array
+{
+    $tags = allTags($viewer);
+    usort($tags, fn($a, $b) => [$b['recent'], $b['count']] <=> [$a['recent'], $a['count']]);
+    return array_slice($tags, 0, $limit);
+}
+
+function forumStats(): array
+{
+    $newest = row('SELECT username, display_name, hue FROM users ORDER BY created_at DESC, id DESC LIMIT 1');
+    return [
+        'users' => (int) val('SELECT COUNT(*) FROM users'),
+        'threads' => (int) val('SELECT COUNT(*) FROM threads WHERE deleted_at IS NULL'),
+        'posts' => (int) val('SELECT COUNT(*) FROM posts WHERE deleted_at IS NULL'),
+        'solved' => (int) val('SELECT COUNT(*) FROM threads WHERE solved_post_id IS NOT NULL AND deleted_at IS NULL'),
+        'online' => (int) val('SELECT COUNT(*) FROM users WHERE last_seen_at >= ?', [now() - 900]),
+        'postsToday' => (int) val('SELECT COUNT(*) FROM posts WHERE created_at >= ? AND deleted_at IS NULL', [now() - 86400]),
+        'newest' => $newest !== null ? userRef($newest['username'], $newest['display_name'], (int) $newest['hue']) : null,
+    ];
+}
+
+/** A user's recent posts for their profile, filtered to what the viewer may see. */
+function userPosts(int $userId, ?array $viewer, string $sort = 'new', int $limit = 20): array
+{
+    $visible = visibleCategoryIds($viewer);
+    $order = $sort === 'top' ? 'p.score DESC, p.created_at DESC' : 'p.created_at DESC';
+    return array_map(fn($p) => [
+        'id' => (int) $p['id'],
+        'threadId' => (int) $p['thread_id'],
+        'title' => $p['title'],
+        'number' => (int) $p['number'],
+        'excerpt' => excerpt($p['body'], 240),
+        'score' => (int) $p['score'],
+        'createdAt' => (int) $p['created_at'],
+        'isSolution' => (int) ($p['solved_post_id'] ?? 0) === (int) $p['id'],
+        'category' => ['name' => $p['c_name'], 'color' => $p['c_color'], 'slug' => $p['c_slug']],
+    ], rows(
+        "SELECT p.*, t.title, t.solved_post_id, c.name AS c_name, c.color AS c_color, c.slug AS c_slug
+         FROM posts p JOIN threads t ON t.id = p.thread_id JOIN categories c ON c.id = t.category_id
+         WHERE p.user_id = ? AND p.deleted_at IS NULL AND p.hidden_reason IS NULL AND t.deleted_at IS NULL
+           AND t.category_id IN (" . marks($visible) . ") ORDER BY {$order} LIMIT ?",
+        array_merge([$userId], $visible, [$limit])
+    ));
+}
+
+/** Tags a user posts in most, for their profile. */
+function userTopTags(int $userId, int $limit = 8): array
+{
+    return array_map(fn($r) => ['name' => $r['name'], 'posts' => (int) $r['n'], 'score' => (int) $r['s']], rows(
+        'SELECT g.name, COUNT(*) AS n, SUM(p.score) AS s FROM posts p JOIN thread_tags tt ON tt.thread_id = p.thread_id JOIN tags g ON g.id = tt.tag_id
+         WHERE p.user_id = ? AND p.deleted_at IS NULL GROUP BY g.id ORDER BY s DESC, n DESC LIMIT ?',
+        [$userId, $limit]
+    ));
+}
+
+/** Posts per weekday x hour over the last 120 days, for the profile's activity grid. @return list<list<int>> 7 x 24 */
+function postingGrid(int $userId): array
+{
+    $grid = array_fill(0, 7, array_fill(0, 24, 0));
+    foreach (rows("SELECT CAST(strftime('%w', created_at, 'unixepoch') AS INTEGER) AS d, CAST(strftime('%H', created_at, 'unixepoch') AS INTEGER) AS h, COUNT(*) AS n
+                   FROM posts WHERE user_id = ? AND created_at >= ? AND deleted_at IS NULL GROUP BY d, h", [$userId, now() - 120 * 86400]) as $r) {
+        $grid[(int) $r['d']][(int) $r['h']] = (int) $r['n'];
+    }
+    return $grid;
+}

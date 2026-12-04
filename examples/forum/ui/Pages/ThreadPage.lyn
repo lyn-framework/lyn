@@ -1,0 +1,164 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+use Lyn\Route;
+
+use function Forum\Ui\Components\{Avatar, CategoryChip, Composer, LiveBanner, Pagination, PollWidget, PostCard, TagChip, ThreadTools, When};
+use function Forum\Ui\Data\{isSuspended, markRead, pollView, postableCategories, postLocation, recordView, rows, similarThreads,
+    threadPosts, threadView, visibleCategoryIds};
+use function Forum\Ui\Lib\{currentUser, excerpt, plural, shortNum, viewerKey};
+
+const PER_PAGE = 15;
+
+#[Route('/t/{id}')]
+function ThreadPage(int $id, int $page = 0): mixed
+{
+    $viewer = currentUser();
+    $thread = threadView($id, $viewer) ?? Page::notFound();
+    recordView($id, viewerKey());
+
+    // No page in the URL: open where the reader left off.
+    $firstUnread = $viewer !== null && $thread['lastRead'] > 0 && $thread['lastRead'] < $thread['maxNumber'] ? $thread['lastRead'] + 1 : 0;
+    if ($page <= 0) {
+        $page = $firstUnread > 0 ? (int) ceil($firstUnread / PER_PAGE) : 1;
+    }
+    $page = min(max(1, $page), $thread['pages']);
+    $posts = threadPosts($thread, $page, $viewer);
+    if ($viewer !== null && $posts !== []) {
+        markRead((int) $viewer['id'], $id, end($posts)['number']);
+    }
+
+    $staff = $thread['canModerate'];
+    $solution = null;
+    if ($thread['solvedPostId'] !== null && $page === 1) {
+        $solution = rows('SELECT p.id, p.number, p.body, u.display_name, u.username, u.hue FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?', [$thread['solvedPostId']])[0] ?? null;
+    }
+    $participants = rows(
+        'SELECT u.username, u.display_name AS name, u.hue, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.thread_id = ? AND p.deleted_at IS NULL GROUP BY u.id ORDER BY n DESC LIMIT 12',
+        [$id]
+    );
+    $related = array_values(array_filter(similarThreads($thread['title'], visibleCategoryIds($viewer), 6), fn($t) => $t['id'] !== $id));
+    $categories = $staff ? postableCategories($viewer) : [];
+    $firstPost = $posts[0] ?? null;
+
+    Page::title($thread['title'] . ' · ' . $thread['category']['name'] . ' · Agora');
+    Page::head('<link rel="canonical" href="/t/' . $id . ($page > 1 ? '?page=' . $page : '') . '">');
+    if ($firstPost !== null && $page === 1) {
+        Page::head('<meta name="description" content="' . htmlspecialchars(excerpt(strip_tags($firstPost['html']), 155)) . '">');
+        Page::head('<meta property="og:title" content="' . htmlspecialchars($thread['title']) . '">');
+    }
+
+    return (
+        <div class="with-sidebar thread-page">
+            <div class="content">
+                <header class="thread-header">
+                    <nav class="crumbs" aria-label="Breadcrumb">
+                        <a href="/">Agora</a> ›
+                        {$thread['parentCategory'] !== null ? <><a href={'/c/' . $thread['parentCategory']['slug']}>{$thread['parentCategory']['name']}</a> ›</> : null}
+                        <CategoryChip category={$thread['category']} />
+                    </nav>
+                    <h1 class="thread-h1">
+                        {$thread['pinned'] ? <span title="Pinned">📌 </span> : null}
+                        {$thread['locked'] ? <span title="Locked">🔒 </span> : null}
+                        {$thread['title']}
+                        {$thread['solvedPostId'] !== null ? <span class="solved-badge">✓ Solved</span> : null}
+                    </h1>
+                    <div class="thread-header-meta">
+                        {array_map(fn($t) => <TagChip name={$t} />, $thread['tags'])}
+                        <span class="muted">Started by <a href={'/u/' . strtolower($thread['author']['username'])}>{$thread['author']['name']}</a> <When ts={$thread['createdAt']} /> · {plural($thread['replies'], 'reply', 'replies')} · {shortNum($thread['views'])} views</span>
+                    </div>
+                    {$thread['deleted'] ? <div class="notice notice-danger">This thread is deleted. Only staff can see it.</div> : null}
+                    <ThreadTools
+                        threadId={$id}
+                        title={$thread['title']}
+                        tags={$thread['tags']}
+                        subscription={$thread['subscription']}
+                        signedIn={$viewer !== null}
+                        staff={$staff}
+                        isAuthor={$thread['isAuthor']}
+                        pinned={$thread['pinned']}
+                        locked={$thread['locked']}
+                        categoryId={$thread['category']['id']}
+                        categories={$categories}
+                        canDelete={$staff || ($thread['isAuthor'] && $thread['replies'] === 0)}
+                    />
+                </header>
+
+                {$thread['pages'] > 1 ? <Pagination page={$page} pages={$thread['pages']} base={'/t/' . $id} /> : null}
+
+                <div class="posts">
+                    {array_map(fn($p) => (
+                        <>
+                            <PostCard post={$p} thread={$thread} viewer={$viewer} reactionChoices={\Forum\Ui\Data\REACTIONS} flagReasons={\Forum\Ui\Data\FLAG_REASONS} firstUnread={$p['number'] === $firstUnread} />
+                            {$p['isFirst'] && $thread['pollId'] !== null ? (
+                                <PollWidget initial={pollView($thread['pollId'], $viewer !== null ? (int) $viewer['id'] : null)} signedIn={$viewer !== null} canClose={$staff || $thread['isAuthor']} />
+                            ) : null}
+                            {$p['isFirst'] && $solution !== null ? (
+                                <a class="solution-summary" href={'/p/' . $solution['id']}>
+                                    <span class="solution-summary-head">✓ Solution by <Avatar name={$solution['display_name']} hue={(int) $solution['hue']} size="xs" /> {$solution['display_name']} · post #{$solution['number']}</span>
+                                    <span class="solution-summary-text">{excerpt($solution['body'], 260)}</span>
+                                    <span class="solution-summary-jump">Jump to the answer ↓</span>
+                                </a>
+                            ) : null}
+                        </>
+                    ), $posts)}
+                </div>
+
+                {$thread['pages'] > 1 ? <Pagination page={$page} pages={$thread['pages']} base={'/t/' . $id} /> : null}
+
+                <LiveBanner threadId={$id} lastNumber={$thread['maxNumber']} lastPage={$thread['pages']} currentPage={$page} />
+
+                <Composer
+                    threadId={$id}
+                    signedIn={$viewer !== null}
+                    locked={$thread['locked']}
+                    staff={$staff}
+                    suspended={$viewer !== null && isSuspended($viewer)}
+                    trust={$viewer !== null ? (int) $viewer['trust_level'] : 0}
+                    title={$thread['title']}
+                />
+            </div>
+
+            <aside class="sidebar">
+                <section class="side-card">
+                    <h2>In this thread</h2>
+                    <div class="timeline">
+                        <div><strong>{$thread['maxNumber']}</strong> posts</div>
+                        <div><strong>{count($participants)}</strong> people</div>
+                        <div><strong>{shortNum($thread['views'])}</strong> views</div>
+                    </div>
+                    <ul class="participant-list">
+                        {array_map(fn($u) => (
+                            <li><Avatar name={$u['name']} hue={(int) $u['hue']} size="xs" username={$u['username']} /> <a href={'/u/' . strtolower($u['username'])}>{$u['name']}</a> <span class="muted">{$u['n']}</span></li>
+                        ), $participants)}
+                    </ul>
+                    <p class="muted small">Last post <When ts={$thread['lastPostAt']} /></p>
+                </section>
+                {count($related) > 0 ? (
+                    <section class="side-card">
+                        <h2>Related</h2>
+                        <ul class="related">
+                            {array_map(fn($t) => <li><a href={'/t/' . $t['id']}>{$t['title']}</a> <span class="muted">{$t['solved'] ? '✓ · ' : ''}{$t['replies']}</span></li>, array_slice($related, 0, 5))}
+                        </ul>
+                    </section>
+                ) : null}
+                <section class="side-card shortcuts">
+                    <h2>Formatting</h2>
+                    <p class="small muted"><code>**bold**</code> <code>*italic*</code> <code>`code`</code> <code>```lang</code> <code>&gt; quote</code> <code>||spoiler||</code> <code>@name</code> <code>:tada:</code></p>
+                </section>
+            </aside>
+        </div>
+    );
+}
+
+/** Permanent link to one post: sends the reader to its page in the thread. */
+#[Route('/p/{id}')]
+function PostLink(int $id): mixed
+{
+    $loc = postLocation($id) ?? Page::notFound();
+    Page::redirect('/t/' . $loc['threadId'] . '?page=' . $loc['page'] . '#p' . $loc['number']);
+    return null;
+}

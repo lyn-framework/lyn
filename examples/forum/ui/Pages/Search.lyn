@@ -1,0 +1,87 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\{Avatar, CategoryChip, EmptyState, Pagination, When};
+use function Forum\Ui\Data\{categoryTree, searchForum, visibleCategoryIds};
+use function Forum\Ui\Lib\{currentUser, trusted};
+
+/** Full-text search. Everything is in the URL, so results can be shared and the back button works. */
+function Search(string $q = '', string $sort = 'relevance', int $page = 1, string $in = ''): mixed
+{
+    $viewer = currentUser();
+    $q = trim($q);
+    $sort = in_array($sort, ['relevance', 'new', 'top'], true) ? $sort : 'relevance';
+    $res = $q === '' && $in === '' ? null : searchForum($q, visibleCategoryIds($viewer), $sort, max(1, $page), 15, $in);
+    $cats = categoryTree($viewer);
+    Page::title(($q !== '' ? '“' . $q . '” · ' : '') . 'Search · Agora');
+    $base = '/search?q=' . rawurlencode($q) . ($in !== '' ? '&in=' . rawurlencode($in) : '');
+    $p = $res['parsed'] ?? null;
+
+    return (
+        <div class="content-narrow search-page">
+            <form class="search-hero" action="/search" method="get">
+                <label class="sr-only" for="q">Search</label>
+                <input id="q" class="input input-lg" name="q" value={$q} placeholder="Search threads and posts" autofocus />
+                <select class="input" name="in" aria-label="Category">
+                    <option value="">All categories</option>
+                    {array_map(fn($c) => <option value={$c['slug']} selected={$in === $c['slug']}>{$c['name']}</option>, $cats)}
+                </select>
+                <button class="btn btn-primary" type="submit">Search</button>
+            </form>
+            <details class="search-help">
+                <summary>Search tips</summary>
+                <table class="help-table">
+                    <tbody>
+                        <tr><td><code>sqlite index</code></td><td>posts with both words (stemmed: “indexes” matches)</td></tr>
+                        <tr><td><code>"partial index"</code></td><td>the exact phrase</td></tr>
+                        <tr><td><code>docker -compose</code></td><td>without a word</td></tr>
+                        <tr><td><code>postgr*</code></td><td>words starting with</td></tr>
+                        <tr><td><code>author:tomas</code> <code>tag:css</code> <code>in:frontend</code></td><td>by person, tag, category</td></tr>
+                        <tr><td><code>is:solved</code> <code>is:unsolved</code> <code>is:unanswered</code> <code>is:thread</code></td><td>by state; is:thread searches opening posts only</td></tr>
+                        <tr><td><code>after:2026-11-01</code></td><td>posted since a date</td></tr>
+                    </tbody>
+                </table>
+            </details>
+
+            {$res !== null ? (
+                <>
+                    <div class="search-summary">
+                        <span><strong>{$res['total']}</strong> {$res['total'] === 1 ? 'result' : 'results'} <span class="muted">in {$res['tookMs']} ms</span></span>
+                        {$p['author'] !== '' ? <span class="chip">by @{$p['author']}</span> : null}
+                        {$p['tag'] !== '' ? <span class="chip">#{$p['tag']}</span> : null}
+                        {$p['category'] !== '' ? <span class="chip">in {$p['category']}</span> : null}
+                        {array_map(fn($i) => <span class="chip">is:{$i}</span>, $p['is'])}
+                        <nav class="tabs small" aria-label="Sort results">
+                            {array_map(fn($s) => <a class={$sort === $s[0] ? 'tab on' : 'tab'} href={$base . '&sort=' . $s[0]}>{$s[1]}</a>, [['relevance', 'Best match'], ['new', 'Newest'], ['top', 'Top']])}
+                        </nav>
+                    </div>
+                    {count($res['results']) === 0 ? (
+                        <EmptyState title="Nothing found" text="Try fewer words, a prefix like cach*, or remove a filter." />
+                    ) : (
+                        <ol class="results">
+                            {array_map(fn($r) => (
+                                <li class="result">
+                                    <a class="result-title" href={'/p/' . $r['postId']}>{trusted($r['titleHtml'])}{$r['number'] > 1 ? <span class="muted"> · reply #{$r['number']}</span> : null}</a>
+                                    <p class="result-snippet">{trusted($r['snippetHtml'])}</p>
+                                    <div class="result-meta">
+                                        <CategoryChip category={$r['category']} />
+                                        <span><Avatar name={$r['author']['name']} hue={$r['author']['hue']} size="xs" /> {$r['author']['name']}</span>
+                                        <When ts={$r['createdAt']} />
+                                        <span>{$r['score']} votes</span>
+                                        {$r['isSolution'] ? <span class="solved-badge">✓ accepted answer</span> : ($r['solved'] ? <span class="muted">thread solved</span> : null)}
+                                    </div>
+                                </li>
+                            ), $res['results'])}
+                        </ol>
+                    )}
+                    <Pagination page={$page} pages={max(1, (int) ceil($res['total'] / 15))} base={$base . '&sort=' . $sort} />
+                </>
+            ) : (
+                <EmptyState title="Search Agora" text="Type a few words. Operators like author:, tag:, is:solved narrow it down." />
+            )}
+        </div>
+    );
+}

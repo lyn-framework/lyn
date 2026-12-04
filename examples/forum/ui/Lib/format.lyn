@@ -1,0 +1,62 @@
+<?php
+
+namespace Forum\Ui\Lib;
+
+/*
+ * Formatting used by server markup and, because reactive markup calls them, compiled to JavaScript too:
+ * their bodies stick to the PHP functions Lyn runs in the browser.
+ */
+
+/** "just now", "5m", "3h", "2d", "Mar 4" style relative time. $now is passed so the browser can supply its own. */
+function ago(int $ts, int $now): string
+{
+    $d = max(0, $now - $ts);
+    return $d < 45 ? 'just now'
+        : ($d < 3600 ? intdiv($d + 30, 60) . 'm ago'
+        : ($d < 86400 ? intdiv($d, 3600) . 'h ago'
+        : ($d < 86400 * 30 ? intdiv($d, 86400) . 'd ago'
+        : ($d < 86400 * 365 ? intdiv($d, 86400 * 30) . 'mo ago' : intdiv($d, 86400 * 365) . 'y ago'))));
+}
+
+/** 1234 -> "1.2k" */
+function shortNum(int $n): string
+{
+    return abs($n) >= 1000000 ? round($n / 1000000, 1) . 'M' : (abs($n) >= 1000 ? round($n / 1000, 1) . 'k' : strval($n));
+}
+
+function plural(int $n, string $word, string $many = ''): string
+{
+    return $n === 1 ? "1 {$word}" : shortNum($n) . ' ' . ($many !== '' ? $many : $word . 's');
+}
+
+/** The initials shown in an avatar circle. */
+function initials(string $name): string
+{
+    $parts = explode(' ', trim($name));
+    return mb_strtoupper(mb_substr($parts[0], 0, 1) . (count($parts) > 1 ? mb_substr($parts[count($parts) - 1], 0, 1) : ''));
+}
+
+function trustName(int $level): string
+{
+    return match ($level) {
+        0 => 'New',
+        1 => 'Basic',
+        2 => 'Member',
+        3 => 'Regular',
+        default => 'Leader',
+    };
+}
+
+function percent(int $part, int $total): int
+{
+    return $total > 0 ? intval(round($part * 100 / $total)) : 0;
+}
+
+/**
+ * Query-string escaping that also runs in the browser, where Lyn has no urlencode() (feedback1.md, item 5).
+ * Covers the characters that would break a query value; others pass through, which browsers accept.
+ */
+function qs(string $s): string
+{
+    return str_replace(['%', '&', '#', '+', '?', '=', '"', ' '], ['%25', '%26', '%23', '%2B', '%3F', '%3D', '%22', '+'], $s);
+}

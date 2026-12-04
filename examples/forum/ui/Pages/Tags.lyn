@@ -1,0 +1,65 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+use Lyn\Route;
+
+use function Forum\Ui\Components\{FeedTabs, ForumSidebar, Pagination, ThreadList};
+use function Forum\Ui\Data\{allTags, threadFeed, val};
+use function Forum\Ui\Lib\currentUser;
+
+function Tags(string $sort = 'popular'): mixed
+{
+    $tags = allTags(currentUser());
+    if ($sort === 'name') {
+        usort($tags, fn($a, $b) => strcmp($a['name'], $b['name']));
+    } elseif ($sort === 'trending') {
+        usort($tags, fn($a, $b) => $b['recent'] <=> $a['recent']);
+    }
+    $max = max(1, max(array_merge([1], array_column($tags, 'count'))));
+    Page::title('Tags · Agora');
+    return (
+        <div class="content-wide">
+            <div class="page-head">
+                <h1>Tags</h1>
+                <nav class="tabs small">
+                    {array_map(fn($s) => <a class={$sort === $s[0] ? 'tab on' : 'tab'} href={'/tags?sort=' . $s[0]}>{$s[1]}</a>, [['popular', 'Popular'], ['trending', 'Trending'], ['name', 'A–Z']])}
+                </nav>
+            </div>
+            <div class="tag-grid">
+                {array_map(fn($t) => (
+                    <a class="tag-card" href={'/tag/' . rawurlencode($t['name'])} style={'--w: ' . round(30 + 70 * $t['count'] / $max) . '%'}>
+                        <span class="tag">#{$t['name']}</span>
+                        <span class="muted small">{$t['description']}</span>
+                        <span class="tag-card-meter"></span>
+                        <span class="small">{$t['count']} threads · {$t['recent']} this fortnight</span>
+                    </a>
+                ), $tags)}
+            </div>
+        </div>
+    );
+}
+
+#[Route('/tag/{name}')]
+function TagPage(string $name, string $sort = 'hot', string $filter = '', int $page = 1): mixed
+{
+    $viewer = currentUser();
+    $description = val('SELECT description FROM tags WHERE name = ?', [$name]) ?? Page::notFound();
+    $feed = threadFeed($viewer, ['tag' => $name, 'sort' => $sort, 'filter' => $filter, 'page' => max(1, $page), 'pinFirst' => false]);
+    Page::title('#' . $name . ' · Agora');
+    return (
+        <div class="with-sidebar">
+            <div class="content">
+                <div class="page-head">
+                    <h1><span class="tag tag-lg">#{$name}</span></h1>
+                    <span class="muted">{$description !== '' ? $description . ' · ' : ''}{$feed['total']} threads · <a href={'/search?q=tag:' . rawurlencode($name)}>search within</a></span>
+                </div>
+                <FeedTabs base={'/tag/' . rawurlencode($name)} sort={$sort} filter={$filter} signedIn={$viewer !== null} />
+                <ThreadList threads={$feed['threads']} />
+                <Pagination page={$page} pages={$feed['pages']} base={'/tag/' . rawurlencode($name) . '?sort=' . $sort} />
+            </div>
+            <ForumSidebar viewer={$viewer} />
+        </div>
+    );
+}

@@ -1,0 +1,91 @@
+<?php
+
+namespace Forum\Ui\Pages\Mod;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\{Bars, FlagQueue, MemberAdmin, Stat, When};
+use function Forum\Ui\Data\{adminUserList, isStaff, modDashboardCounts, modLogList, postVolume, reportQueue};
+use function Forum\Ui\Lib\pageUser;
+
+/** Moderation: the flag queue, members, and the audit log of every staff action. */
+function Index(string $tab = 'queue', string $q = ''): mixed
+{
+    $user = pageUser();
+    if (!isStaff($user)) {
+        Page::notFound();
+    }
+    $counts = modDashboardCounts();
+    $tab = in_array($tab, ['queue', 'resolved', 'users', 'log'], true) ? $tab : 'queue';
+    Page::title('Moderation · Agora');
+    $tabs = [['queue', 'Flag queue (' . $counts['openFlags'] . ')'], ['resolved', 'Resolved'], ['users', 'Members'], ['log', 'Audit log']];
+
+    return (
+        <div class="content-wide">
+            <div class="page-head"><h1>Moderation</h1><span class="muted">Signed in as {$user['role']}</span></div>
+            <div class="mod-overview">
+                <div class="stat-row">
+                    <Stat label="open flags" value={strval($counts['openFlags'])} />
+                    <Stat label="hidden posts" value={strval($counts['hiddenPosts'])} />
+                    <Stat label="suspended" value={strval($counts['suspended'])} />
+                    <Stat label="new members, 7 days" value={strval($counts['newUsers'])} />
+                    <Stat label="staff actions, 7 days" value={strval($counts['actions7d'])} />
+                </div>
+                <section class="card">
+                    <Bars values={postVolume(30)} label="Posts per day, last 30 days" />
+                </section>
+            </div>
+            <nav class="tabs" aria-label="Moderation sections">
+                {array_map(fn($t) => <a class={$tab === $t[0] ? 'tab on' : 'tab'} href={'/mod?tab=' . $t[0]}>{$t[1]}</a>, $tabs)}
+            </nav>
+            {match ($tab) {
+                'users' => <MemberAdmin initial={adminUserList($q)} initialQuery={$q} isAdmin={$user['role'] === 'admin'} viewerId={(int) $user['id']} now={time()} />,
+                'log' => <AuditLog entries={modLogList()} />,
+                'resolved' => <ResolvedList items={reportQueue('dismissed')} actioned={reportQueue('actioned')} />,
+                default => <FlagQueue initial={reportQueue('open')} now={time()} />,
+            }}
+        </div>
+    );
+}
+
+function AuditLog(array $entries): mixed
+{
+    return (
+        <table class="table">
+            <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+            <tbody>
+                {array_map(fn($e) => (
+                    <tr>
+                        <td><When ts={$e['createdAt']} /></td>
+                        <td>{$e['actor']}</td>
+                        <td><span class="chip">{$e['action']}</span></td>
+                        <td><a href={$e['href']}>{$e['targetLabel']}</a></td>
+                        <td class="muted">{$e['detail']}</td>
+                    </tr>
+                ), $entries)}
+            </tbody>
+        </table>
+    );
+}
+
+function ResolvedList(array $items, array $actioned): mixed
+{
+    $all = array_merge($actioned, $items);
+    usort($all, fn($a, $b) => $b['resolvedAt'] <=> $a['resolvedAt']);
+    return (
+        <table class="table">
+            <thead><tr><th>Post</th><th>Flags</th><th>Resolution</th><th>By</th><th>When</th></tr></thead>
+            <tbody>
+                {array_map(fn($r) => (
+                    <tr>
+                        <td><a href={'/p/' . $r['postId']}>{$r['title']}</a></td>
+                        <td>{$r['count']} · {implode(', ', $r['reasons'])}</td>
+                        <td>{$r['resolution']}</td>
+                        <td>{$r['resolver']}</td>
+                        <td>{$r['resolvedAt'] > 0 ? <When ts={$r['resolvedAt']} /> : '—'}</td>
+                    </tr>
+                ), $all)}
+            </tbody>
+        </table>
+    );
+}

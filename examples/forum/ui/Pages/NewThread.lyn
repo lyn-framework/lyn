@@ -1,0 +1,38 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+use Lyn\Route;
+
+use function Forum\Ui\Components\NewThreadForm;
+use function Forum\Ui\Data\{allTags, isSuspended, postableCategories};
+use function Forum\Ui\Lib\pageUser;
+
+#[Route('/new')]
+function NewThread(int $category = 0): mixed
+{
+    $user = pageUser();
+    Page::title('New thread · Agora');
+    $categories = postableCategories($user);
+    $initial = in_array($category, array_column(array_filter($categories, fn($c) => $c['allowed']), 'id'), true) ? $category : 0;
+
+    return (
+        <div class="content-narrow">
+            <div class="page-head"><h1>Start a new thread</h1></div>
+            {isSuspended($user) ? (
+                <div class="notice notice-danger">Your account is suspended until {gmdate('M j, Y', (int) $user['suspended_until'])}: {$user['suspend_reason']}</div>
+            ) : (
+                <NewThreadForm categories={$categories} initialCategory={$initial} trust={(int) $user['trust_level']} knownTags={array_column(allTags($user), 'name')} />
+            )}
+            <aside class="tips">
+                <h2>Tips for a great question</h2>
+                <ul>
+                    <li>Say what you are trying to do, what you tried, and what happened instead.</li>
+                    <li>Include the smallest code that shows the problem, in a fenced code block.</li>
+                    <li>Check the similar threads that appear under the title as you type.</li>
+                </ul>
+            </aside>
+        </div>
+    );
+}

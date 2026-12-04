@@ -1,0 +1,109 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Lib\{demoSignIn, signIn, signUp};
+
+function LoginForm(string $next = '/'): mixed
+{
+    $login = state('');
+    $password = state('');
+    $error = state('');
+    $busy = state(false);
+
+    return (
+        <div class="auth-card">
+            <h1>Sign in to Agora</h1>
+            {$error !== '' ? <div class="flash flash-danger" role="alert">{$error}</div> : null}
+            <form class="stack" onSubmit={(e) => {
+                e.preventDefault();
+                $busy = true;
+                $error = '';
+                try {
+                    location.assign(signIn($login, $password, $next));
+                } catch (\Throwable $ex) {
+                    $error = $ex->getMessage();
+                    $busy = false;
+                }
+            }}>
+                <label class="field">Username or email
+                    <input class="input" name="login" autocomplete="username" required value={$login} onInput={(e) => $login = e.target.value} />
+                </label>
+                <label class="field">Password
+                    <input class="input" type="password" name="password" autocomplete="current-password" required value={$password} onInput={(e) => $password = e.target.value} />
+                </label>
+                <button class="btn btn-primary btn-block" type="submit" disabled={$busy}>{$busy ? 'Signing in…' : 'Sign in'}</button>
+            </form>
+            <p class="muted center">New here? <a href="/signup">Create an account</a></p>
+            <div class="demo-accounts">
+                <div class="demo-title">Demo accounts (password <code>agora-demo</code>)</div>
+                <div class="demo-grid">
+                    <button type="button" class="demo" disabled={$busy} onClick={() => { $busy = true; location.assign(demoSignIn('ada', $next)); }}><strong>Ada</strong><span>Admin</span></button>
+                    <button type="button" class="demo" disabled={$busy} onClick={() => { $busy = true; location.assign(demoSignIn('mira', $next)); }}><strong>Mira</strong><span>Moderator</span></button>
+                    <button type="button" class="demo" disabled={$busy} onClick={() => { $busy = true; location.assign(demoSignIn('tomas', $next)); }}><strong>Tomás</strong><span>Top helper</span></button>
+                    <button type="button" class="demo" disabled={$busy} onClick={() => { $busy = true; location.assign(demoSignIn('sam', $next)); }}><strong>Sam</strong><span>Asks questions</span></button>
+                    <button type="button" class="demo" disabled={$busy} onClick={() => { $busy = true; location.assign(demoSignIn('felix', $next)); }}><strong>Felix</strong><span>New member</span></button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+/** Password strength, 0 to 4, computed as the person types. Plain PHP that also runs in the browser. */
+function passwordScore(string $pw): int
+{
+    $len = strlen($pw);
+    $classes = (strtolower($pw) !== $pw ? 1 : 0) + (strtoupper($pw) !== $pw ? 1 : 0)
+        + (str_replace(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'], '', $pw) !== $pw ? 1 : 0)
+        + (trim($pw, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') !== '' ? 1 : 0);
+    return $len < 8 ? 0 : min(4, ($len >= 12 ? 2 : 1) + ($classes >= 3 ? 2 : ($classes >= 2 ? 1 : 0)));
+}
+
+function SignupForm(): mixed
+{
+    $username = state('');
+    $name = state('');
+    $email = state('');
+    $password = state('');
+    $error = state('');
+    $busy = state(false);
+    $score = passwordScore($password);
+    $validName = strlen($username) >= 3 && strlen($username) <= 20 && str_replace(str_split('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'), '', $username) === '';
+
+    return (
+        <div class="auth-card">
+            <h1>Join Agora</h1>
+            <p class="muted">Ask questions, help others, earn reputation and badges.</p>
+            {$error !== '' ? <div class="flash flash-danger" role="alert">{$error}</div> : null}
+            <form class="stack" onSubmit={(e) => {
+                e.preventDefault();
+                $busy = true;
+                $error = '';
+                try {
+                    location.assign(signUp($username, $name, $email, $password));
+                } catch (\Throwable $ex) {
+                    $error = $ex->getMessage();
+                    $busy = false;
+                }
+            }}>
+                <label class="field">Username
+                    <input class="input" autocomplete="username" required maxlength="20" value={$username} onInput={(e) => $username = e.target.value} />
+                    <span class={$username !== '' && !$validName ? 'hint warn' : 'hint'}>{$username !== '' && !$validName ? '3 to 20 letters, digits or _' : 'People will mention you as @' . ($username !== '' ? $username : 'username')}</span>
+                </label>
+                <label class="field">Display name
+                    <input class="input" autocomplete="name" maxlength="40" value={$name} onInput={(e) => $name = e.target.value} />
+                </label>
+                <label class="field">Email
+                    <input class="input" type="email" autocomplete="email" required value={$email} onInput={(e) => $email = e.target.value} />
+                </label>
+                <label class="field">Password
+                    <input class="input" type="password" autocomplete="new-password" required minlength="8" value={$password} onInput={(e) => $password = e.target.value} />
+                    <span class="strength" aria-hidden="true"><span class={'strength-bar s' . $score}></span></span>
+                    <span class="hint">{$password === '' ? 'At least 8 characters' : ['Too short', 'Weak', 'Okay', 'Good', 'Strong'][$score]}</span>
+                </label>
+                <button class="btn btn-primary btn-block" type="submit" disabled={$busy || !$validName || $score === 0}>{$busy ? 'Creating account…' : 'Create account'}</button>
+            </form>
+            <p class="muted center">Already a member? <a href="/login">Sign in</a></p>
+        </div>
+    );
+}

@@ -1,0 +1,176 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Actions\{changeRole, findMembers, resolveReport, suspendMember};
+use function Forum\Ui\Lib\{ago, initials};
+
+/*
+ * Moderator tools. Every action goes through Actions/account.lyn, which checks the role on the server; the
+ * buttons only appear for staff, but hiding a button is never the security boundary.
+ */
+
+function FlagQueue(array $initial, int $now): mixed
+{
+    $queue = state($initial);
+    $notes = state([]);
+    $busy = state(0);
+    $msg = state('');
+    $clock = state($now);
+
+    return (
+        <div class="report-queue">
+            {$msg !== '' ? <div class="flash flash-success" role="status">{$msg}</div> : null}
+            {count($queue) === 0 ? <div class="empty"><div class="empty-title">🎉 The queue is empty.</div><p>Nothing flagged right now.</p></div> : null}
+            {array_map(fn($r) => (
+                <article class={'report' . ($r['hidden'] ? ' is-hidden' : '')}>
+                    <header class="report-head">
+                        <span class="report-count" title="Flags">{$r['count']} ⚑</span>
+                        <a class="report-title" href={'/p/' . $r['postId']}>{$r['title']}{$r['number'] > 1 ? ' · #' . $r['number'] : ''}</a>
+                        {$r['hidden'] ? <span class="chip warn">hidden</span> : null}
+                        <span class="muted">first flagged {ago($r['firstAt'], $clock)}</span>
+                    </header>
+                    <div class="report-body">
+                        <blockquote class="report-excerpt">{$r['excerpt']}</blockquote>
+                        <div class="report-facts">
+                            <div><span class="avatar avatar-xs" style={'--h: ' . $r['author']['hue']}>{initials($r['author']['name'])}</span> <a href={'/u/' . strtolower($r['author']['username'])}>{$r['author']['name']}</a> · TL{$r['author']['trust']} · {$r['author']['strikes']} past actioned flags{$r['author']['suspended'] ? ' · suspended' : ''}</div>
+                            <div><strong>Reasons:</strong> {implode(', ', $r['reasons'])}</div>
+                            <div><strong>Flagged by:</strong> {$r['reporters']}</div>
+                            {$r['details'] !== '' ? <div><strong>Notes:</strong> {$r['details']}</div> : null}
+                        </div>
+                    </div>
+                    <div class="report-actions">
+                        <input class="input input-sm" placeholder="Note for the log / the author" value={$notes[$r['postId']] ?? ''} onInput={(e) => $notes[$r['postId']] = e.target.value} />
+                        <button type="button" class="btn btn-sm" disabled={$busy === $r['postId']} onClick={() => {
+                            $busy = $r['postId'];
+                            $queue = resolveReport($r['postId'], 'dismiss', $notes[$r['postId']] ?? '');
+                            $msg = 'Flags dismissed; the post is visible again.';
+                            $busy = 0;
+                        }}>Dismiss: post is fine</button>
+                        <button type="button" class="btn btn-sm" disabled={$busy === $r['postId']} onClick={() => {
+                            $busy = $r['postId'];
+                            $queue = resolveReport($r['postId'], 'hide', $notes[$r['postId']] ?? '');
+                            $msg = 'Post kept hidden and the author notified.';
+                            $busy = 0;
+                        }}>Keep hidden</button>
+                        <button type="button" class="btn btn-sm btn-danger" disabled={$busy === $r['postId']} onClick={() => {
+                            if (confirm('Delete this post?')) {
+                                $busy = $r['postId'];
+                                $queue = resolveReport($r['postId'], 'delete', $notes[$r['postId']] ?? '');
+                                $msg = 'Post deleted.';
+                                $busy = 0;
+                            }
+                        }}>Delete post</button>
+                        <a class="btn btn-sm btn-ghost" href={'/mod?tab=users&q=' . $r['author']['username']}>Member…</a>
+                    </div>
+                </article>
+            ), $queue)}
+        </div>
+    );
+}
+
+function MemberAdmin(array $initial, string $initialQuery, bool $isAdmin, int $viewerId, int $now): mixed
+{
+    $members = state($initial);
+    $q = state($initialQuery);
+    $sort = state('recent');
+    $timer = state(0);
+    $open = state(0);
+    $days = state(3);
+    $reason = state('');
+    $error = state('');
+    $clock = state($now);
+
+    return (
+        <div class="member-admin">
+            <div class="nc-bar">
+                <input class="input" type="search" placeholder="Search name, username or email" value={$q} onInput={(e) => {
+                    $q = e.target.value;
+                    clearTimeout($timer);
+                    $term = $q;
+                    $timer = setTimeout(function () use ($term) {
+                        $members = findMembers($term, $sort);
+                    }, 200);
+                }} />
+                <select class="input input-sm" value={$sort} onChange={(e) => { $sort = e.target.value; $members = findMembers($q, $sort); }}>
+                    <option value="recent">Newest</option>
+                    <option value="reputation">Reputation</option>
+                    <option value="posts">Posts</option>
+                    <option value="flags">Most flagged</option>
+                </select>
+            </div>
+            {$error !== '' ? <div class="flash flash-danger">{$error}</div> : null}
+            <table class="table">
+                <thead><tr><th>Member</th><th>Role</th><th class="num">Rep</th><th class="num">Posts</th><th class="num">Flags</th><th>Joined</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                    {array_map(fn($m) => (
+                        <tr class={$m['suspendedUntil'] > $clock ? 'row-warn' : ''}>
+                            <td><a class="user-link" href={'/u/' . strtolower($m['username'])}><span class="avatar avatar-xs" style={'--h: ' . $m['hue']}>{initials($m['name'])}</span> {$m['name']}</a><div class="muted small">@{$m['username']} · {$m['email']}</div></td>
+                            <td>
+                                {$isAdmin && $m['id'] !== $viewerId ? (
+                                    <select class="input input-sm" value={$m['role']} onChange={(e) => {
+                                        try {
+                                            $members = changeRole($m['id'], e.target.value);
+                                            $error = '';
+                                        } catch (\Throwable $ex) {
+                                            $error = $ex->getMessage();
+                                        }
+                                    }}>
+                                        <option value="member">member</option>
+                                        <option value="moderator">moderator</option>
+                                        <option value="admin">admin</option>
+                                    </select>
+                                ) : $m['role']}
+                            </td>
+                            <td class="num">{$m['reputation']}</td>
+                            <td class="num">{$m['postCount']}</td>
+                            <td class={$m['flags'] > 0 ? 'num neg' : 'num'}>{$m['flags']}</td>
+                            <td>{ago($m['createdAt'], $clock)}</td>
+                            <td>{$m['suspendedUntil'] > $clock ? 'suspended: ' . $m['suspendReason'] : 'active'}</td>
+                            <td>
+                                {$m['id'] === $viewerId ? null : ($m['suspendedUntil'] > $clock ? (
+                                    <button type="button" class="btn btn-sm" onClick={() => {
+                                        try {
+                                            $members = suspendMember($m['id'], 0, '');
+                                        } catch (\Throwable $ex) {
+                                            $error = $ex->getMessage();
+                                        }
+                                    }}>Lift suspension</button>
+                                ) : (
+                                    <button type="button" class="btn btn-sm btn-danger" onClick={() => $open = $open === $m['id'] ? 0 : $m['id']}>Suspend…</button>
+                                ))}
+                            </td>
+                        </tr>
+                    ), $members)}
+                </tbody>
+            </table>
+            {$open > 0 ? (
+                <form class="panel suspend-panel" onSubmit={(e) => {
+                    e.preventDefault();
+                    try {
+                        $members = suspendMember($open, $days, $reason);
+                        $open = 0;
+                        $reason = '';
+                        $error = '';
+                    } catch (\Throwable $ex) {
+                        $error = $ex->getMessage();
+                    }
+                }}>
+                    <strong>Suspend member #{$open}</strong>
+                    <label>For
+                        <select class="input input-sm" value={strval($days)} onChange={(e) => $days = intval(e.target.value)}>
+                            <option value="1">1 day</option>
+                            <option value="3">3 days</option>
+                            <option value="7">1 week</option>
+                            <option value="30">30 days</option>
+                            <option value="365">1 year</option>
+                        </select>
+                    </label>
+                    <input class="input" placeholder="Reason (the member sees this)" value={$reason} onInput={(e) => $reason = e.target.value} />
+                    <button type="button" class="btn btn-ghost btn-sm" onClick={() => $open = 0}>Cancel</button>
+                    <button type="submit" class="btn btn-danger btn-sm" disabled={trim($reason) === ''}>Suspend</button>
+                </form>
+            ) : null}
+        </div>
+    );
+}

@@ -1,0 +1,243 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+use function Forum\Ui\Lib\{e, plainText};
+
+/*
+ * Full-text search over threads and posts with SQLite FTS5 (porter stemming, BM25 ranking, titles weighted 6x).
+ *
+ * Query language, parsed by parseSearch():
+ *   words            all must match (stemmed: "caching" finds "cache")
+ *   "exact phrase"   a phrase
+ *   -word            must not match
+ *   word*            prefix
+ *   author:name  tag:name  in:category-slug  is:solved  is:unsolved  is:unanswered  is:thread  after:2026-01-31
+ */
+
+function indexPost(int $postId): void
+{
+    $p = row('SELECT p.*, t.title, t.first_post_id, u.username FROM posts p JOIN threads t ON t.id = p.thread_id JOIN users u ON u.id = p.user_id WHERE p.id = ?', [$postId]);
+    run('DELETE FROM search_index WHERE post_id = ?', [$postId]);
+    if ($p === null || $p['deleted_at'] !== null || $p['hidden_reason'] !== null) {
+        return;
+    }
+    $isFirst = (int) $p['first_post_id'] === $postId;
+    run('INSERT INTO search_index (title, body, author, kind, post_id, thread_id) VALUES (?, ?, ?, ?, ?, ?)',
+        [$isFirst ? $p['title'] : '', plainText($p['body']), $p['username'], $isFirst ? 'thread' : 'post', $postId, $p['thread_id']]);
+}
+
+function unindexThread(int $threadId): void
+{
+    run('DELETE FROM search_index WHERE thread_id = ?', [$threadId]);
+}
+
+/**
+ * @return array{terms: string, author: string, tag: string, category: string, is: list<string>, after: int, words: list<string>}
+ */
+function parseSearch(string $q): array
+{
+    $out = ['terms' => '', 'author' => '', 'tag' => '', 'category' => '', 'is' => [], 'after' => 0, 'words' => []];
+    $parts = [];
+    preg_match_all('/(-?)"([^"]+)"|(\S+)/u', $q, $m, PREG_SET_ORDER);
+    foreach ($m as $tok) {
+        if (($tok[2] ?? '') !== '') {
+            $phrase = '"' . str_replace('"', '', $tok[2]) . '"';
+            $parts[] = ($tok[1] === '-' ? 'NOT ' : '') . $phrase;
+            if ($tok[1] !== '-') {
+                $out['words'] = array_merge($out['words'], preg_split('/\s+/', $tok[2]));
+            }
+            continue;
+        }
+        $t = $tok[3];
+        if (preg_match('/^(author|user|by|tag|in|is|after):(.+)$/i', $t, $op)) {
+            $key = strtolower($op[1]);
+            $v = strtolower($op[2]);
+            match ($key) {
+                'author', 'user', 'by' => $out['author'] = ltrim($v, '@'),
+                'tag' => $out['tag'] = $v,
+                'in' => $out['category'] = $v,
+                'is' => $out['is'][] = $v,
+                'after' => $out['after'] = (int) strtotime($v),
+            };
+            continue;
+        }
+        $neg = str_starts_with($t, '-') && strlen($t) > 1;
+        $word = preg_replace('/[^\p{L}\p{N}_*]/u', '', $neg ? substr($t, 1) : $t);
+        $word = rtrim(preg_replace('/\*+/', '*', $word), '');
+        if ($word === '' || $word === '*') {
+            continue;
+        }
+        $prefix = str_ends_with($word, '*');
+        $core = rtrim($word, '*');
+        if ($core === '') {
+            continue;
+        }
+        $quoted = '"' . $core . '"' . ($prefix ? '*' : '');
+        $parts[] = ($neg ? 'NOT ' : '') . $quoted;
+        if (!$neg) {
+            $out['words'][] = $core;
+        }
+    }
+    // FTS5 can't start with NOT: put positive terms first, and drop a query that is only negations.
+    usort($parts, fn($a, $b) => (int) str_starts_with($a, 'NOT ') <=> (int) str_starts_with($b, 'NOT '));
+    if ($parts !== [] && !str_starts_with($parts[0], 'NOT ')) {
+        $out['terms'] = implode(' ', $parts);
+    }
+    return $out;
+}
+
+/**
+ * @param list<int> $visibleCategoryIds
+ * @return array{results: list<array>, total: int, parsed: array, tookMs: float}
+ */
+function searchForum(string $q, array $visibleCategoryIds, string $sort = 'relevance', int $page = 1, int $perPage = 15, string $categorySlug = '', string $author = '', string $tag = ''): array
+{
+    $t0 = microtime(true);
+    $parsed = parseSearch($q);
+    if ($categorySlug !== '') {
+        $parsed['category'] = $categorySlug;
+    }
+    if ($author !== '') {
+        $parsed['author'] = $author;
+    }
+    if ($tag !== '') {
+        $parsed['tag'] = $tag;
+    }
+
+    $where = ['t.deleted_at IS NULL', 'p.deleted_at IS NULL', 'p.hidden_reason IS NULL', 't.category_id IN (' . marks($visibleCategoryIds) . ')'];
+    $params = $visibleCategoryIds;
+    $from = 'posts p JOIN threads t ON t.id = p.thread_id';
+    $select = 'p.id AS post_id, p.thread_id, p.number, p.created_at, p.score, p.body, NULL AS snip, NULL AS tsnip, 0 AS rank';
+
+    if ($parsed['terms'] !== '') {
+        $from = 'search_index s JOIN posts p ON p.id = s.post_id JOIN threads t ON t.id = p.thread_id';
+        $select = "p.id AS post_id, p.thread_id, p.number, p.created_at, p.score, p.body,
+                   snippet(search_index, 1, char(1), char(2), ' … ', 24) AS snip,
+                   highlight(search_index, 0, char(1), char(2)) AS tsnip,
+                   bm25(search_index, 6.0, 1.0) AS rank";
+        $where[] = 'search_index MATCH ?';
+        $params[] = $parsed['terms'];
+    } elseif ($parsed['author'] === '' && $parsed['tag'] === '' && $parsed['category'] === '' && $parsed['is'] === []) {
+        return ['results' => [], 'total' => 0, 'parsed' => $parsed, 'tookMs' => 0.0];
+    }
+
+    if ($parsed['author'] !== '') {
+        $where[] = 'p.user_id = (SELECT id FROM users WHERE username = ?)';
+        $params[] = $parsed['author'];
+    }
+    if ($parsed['tag'] !== '') {
+        $where[] = 't.id IN (SELECT tt.thread_id FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE g.name = ?)';
+        $params[] = $parsed['tag'];
+    }
+    if ($parsed['category'] !== '') {
+        $where[] = '(t.category_id IN (SELECT id FROM categories WHERE slug = ? OR parent_id = (SELECT id FROM categories WHERE slug = ?)))';
+        $params[] = $parsed['category'];
+        $params[] = $parsed['category'];
+    }
+    if ($parsed['after'] > 0) {
+        $where[] = 'p.created_at >= ?';
+        $params[] = $parsed['after'];
+    }
+    foreach ($parsed['is'] as $is) {
+        $where[] = match ($is) {
+            'solved' => 't.solved_post_id IS NOT NULL',
+            'unsolved' => 't.solved_post_id IS NULL',
+            'unanswered' => 't.reply_count = 0',
+            'thread', 'first' => 'p.id = t.first_post_id',
+            'pinned' => 't.pinned = 1',
+            default => '1 = 1',
+        };
+    }
+
+    $order = match ($sort) {
+        'new' => 'p.created_at DESC',
+        'top' => 'p.score DESC, p.created_at DESC',
+        default => $parsed['terms'] !== '' ? 'rank ASC, p.score DESC' : 'p.created_at DESC',
+    };
+
+    $whereSql = implode(' AND ', $where);
+    $total = (int) val("SELECT COUNT(*) FROM {$from} WHERE {$whereSql}", $params);
+    $list = rows(
+        "SELECT {$select}, t.title, t.solved_post_id, t.reply_count, t.category_id,
+                u.username, u.display_name, u.hue, c.name AS category_name, c.color AS category_color, c.slug AS category_slug
+         FROM {$from} JOIN users u ON u.id = p.user_id JOIN categories c ON c.id = t.category_id
+         WHERE {$whereSql} ORDER BY {$order} LIMIT ? OFFSET ?",
+        array_merge($params, [$perPage, ($page - 1) * $perPage])
+    );
+
+    $results = array_map(fn($r) => [
+        'postId' => (int) $r['post_id'],
+        'threadId' => (int) $r['thread_id'],
+        'number' => (int) $r['number'],
+        'titleHtml' => $r['tsnip'] !== null && $r['tsnip'] !== '' ? markSnippet($r['tsnip']) : e($r['title']),
+        'snippetHtml' => $r['snip'] !== null ? markSnippet($r['snip']) : e(mb_substr(plainText($r['body']), 0, 220)),
+        'createdAt' => (int) $r['created_at'],
+        'score' => (int) $r['score'],
+        'solved' => $r['solved_post_id'] !== null,
+        'isSolution' => (int) ($r['solved_post_id'] ?? 0) === (int) $r['post_id'],
+        'replies' => (int) $r['reply_count'],
+        'author' => ['username' => $r['username'], 'name' => $r['display_name'], 'hue' => (int) $r['hue']],
+        'category' => ['name' => $r['category_name'], 'color' => $r['category_color'], 'slug' => $r['category_slug']],
+    ], $list);
+
+    return ['results' => $results, 'total' => $total, 'parsed' => $parsed, 'tookMs' => round((microtime(true) - $t0) * 1000, 1)];
+}
+
+/** Escapes a snippet and turns the \x01..\x02 match markers into <mark>. */
+function markSnippet(string $s): string
+{
+    return str_replace(["\x01", "\x02"], ['<mark>', '</mark>'], e($s));
+}
+
+/**
+ * Typeahead for the header search box: matching thread titles (prefix on the last word), people and tags.
+ * @return array{threads: list<array>, users: list<array>, tags: list<array>}
+ */
+function quickSuggest(string $q, array $visibleCategoryIds): array
+{
+    $q = trim($q);
+    if (mb_strlen($q) < 2) {
+        return ['threads' => [], 'users' => [], 'tags' => []];
+    }
+    $words = array_values(array_filter(preg_split('/\s+/', preg_replace('/[^\p{L}\p{N}_\s]/u', ' ', $q))));
+    $threads = [];
+    if ($words !== []) {
+        $match = implode(' ', array_map(fn($w) => '"' . $w . '"', array_slice($words, 0, -1))) . ' "' . end($words) . '"*';
+        $threads = array_map(fn($r) => ['id' => (int) $r['thread_id'], 'titleHtml' => markSnippet($r['h']), 'replies' => (int) $r['reply_count'], 'solved' => $r['solved_post_id'] !== null], rows(
+            "SELECT s.thread_id, highlight(search_index, 0, char(1), char(2)) AS h, t.reply_count, t.solved_post_id
+             FROM search_index s JOIN threads t ON t.id = s.thread_id
+             WHERE search_index MATCH ? AND s.kind = 'thread' AND t.deleted_at IS NULL AND t.category_id IN (" . marks($visibleCategoryIds) . ')
+             ORDER BY bm25(search_index, 6.0, 1.0) LIMIT 6',
+            array_merge(['title : (' . trim($match) . ')'], $visibleCategoryIds)
+        ));
+    }
+    $plain = ltrim($q, '@#');
+    return [
+        'threads' => $threads,
+        'users' => suggestUsers($plain, 3),
+        'tags' => array_map(fn($t) => ['name' => $t['name'], 'count' => (int) $t['n']], rows(
+            "SELECT g.name, COUNT(tt.thread_id) AS n FROM tags g LEFT JOIN thread_tags tt ON tt.tag_id = g.id WHERE g.name LIKE ? GROUP BY g.id ORDER BY n DESC LIMIT 4",
+            [strtolower($plain) . '%']
+        )),
+    ];
+}
+
+/** Threads whose titles resemble $title, shown while someone writes a new thread. */
+function similarThreads(string $title, array $visibleCategoryIds, int $limit = 5): array
+{
+    $words = array_values(array_filter(
+        preg_split('/\s+/', strtolower(preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $title))),
+        fn($w) => mb_strlen($w) > 3 && !in_array($w, ['what', 'when', 'with', 'from', 'that', 'this', 'have', 'does', 'there', 'about', 'should', 'would', 'which', 'your'], true)
+    ));
+    if (count($words) === 0) {
+        return [];
+    }
+    $match = 'title : (' . implode(' OR ', array_map(fn($w) => '"' . $w . '"', array_slice($words, 0, 8))) . ')';
+    return array_map(fn($r) => ['id' => (int) $r['thread_id'], 'title' => $r['title'], 'replies' => (int) $r['reply_count'], 'solved' => $r['solved_post_id'] !== null], rows(
+        "SELECT s.thread_id, t.title, t.reply_count, t.solved_post_id FROM search_index s JOIN threads t ON t.id = s.thread_id
+         WHERE search_index MATCH ? AND s.kind = 'thread' AND t.deleted_at IS NULL AND t.category_id IN (" . marks($visibleCategoryIds) . ')
+         ORDER BY bm25(search_index, 6.0, 1.0) LIMIT ?',
+        array_merge([$match], $visibleCategoryIds, [$limit])
+    ));
+}

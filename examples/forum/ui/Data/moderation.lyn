@@ -1,0 +1,389 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+use function Forum\Ui\Lib\{analyzeMarkdown, excerpt};
+
+/*
+ * Who may post what, how fast, and what happens when the community flags something.
+ *
+ * - Rate limits scale with trust: new members wait 30 s between posts and may start 3 threads a day.
+ * - The spam check refuses link-heavy posts from new members, duplicates of a recent post, and shouting; text
+ *   that matches the watched-word list is posted but sent to the moderators' queue at once.
+ * - Flags: a post hides itself when its flags reach a weight of 3 (a Regular's flag weighs 3, Members 2, others
+ *   1). Moderators then restore it (dismissing the flags) or keep it hidden / delete it.
+ */
+
+const FLAG_REASONS = [
+    'spam' => 'Spam or advertising',
+    'rude' => 'Rude, abusive or harassing',
+    'off-topic' => 'Off-topic or in the wrong place',
+    'duplicate' => 'Duplicate of another thread',
+    'other' => 'Something else (explain)',
+];
+
+const WATCHED_WORDS = ['viagra', 'casino', 'crypto giveaway', 'free followers', 'payday loan', 'airdrop'];
+
+const MIN_POST_LENGTH = 8;
+const MAX_POST_LENGTH = 20000;
+
+function postInterval(int $trust): int
+{
+    return [30, 10, 5, 2, 0][min(4, $trust)];
+}
+
+function dailyThreadLimit(int $trust): int
+{
+    return [3, 10, 30, 100, 1000][min(4, $trust)];
+}
+
+/** Throws a friendly RpcError when $user may not post this here and now. */
+function assertCanPost(array $user, string $kind, string $body, array $category): void
+{
+    if (isSuspended($user)) {
+        fail('Your account is suspended until ' . gmdate('M j, Y H:i', (int) $user['suspended_until']) . ' UTC' . ($user['suspend_reason'] !== '' ? ': ' . $user['suspend_reason'] : '.'), 403);
+    }
+    $trust = (int) $user['trust_level'];
+    if ((int) $category['staff_only'] === 1 && !isStaff($user)) {
+        fail('Only staff can post in ' . $category['name'] . '.', 403);
+    }
+    if ($kind === 'thread' && $trust < (int) $category['min_trust_to_post']) {
+        fail($category['name'] . ' needs trust level ' . $category['min_trust_to_post'] . ' to start threads. You are at ' . $trust . '.', 403);
+    }
+    $last = (int) (val('SELECT MAX(created_at) FROM posts WHERE user_id = ?', [$user['id']]) ?? 0);
+    $wait = postInterval($trust) - (now() - $last);
+    if ($wait > 0) {
+        fail("You're posting quickly. Please wait {$wait} s.", 429);
+    }
+    if ($kind === 'thread') {
+        $today = (int) val('SELECT COUNT(*) FROM threads WHERE user_id = ? AND created_at >= ?', [$user['id'], now() - 86400]);
+        if ($today >= dailyThreadLimit($trust)) {
+            fail('You\'ve started ' . $today . ' threads today, the limit at your trust level. Try again tomorrow.', 429);
+        }
+    }
+    assertBodyOk($user, $body);
+}
+
+function assertBodyOk(array $user, string $body): void
+{
+    $len = mb_strlen(trim($body));
+    if ($len < MIN_POST_LENGTH) {
+        fail('Posts need at least ' . MIN_POST_LENGTH . ' characters.');
+    }
+    if ($len > MAX_POST_LENGTH) {
+        fail('Posts are at most ' . number_format(MAX_POST_LENGTH) . ' characters (this one has ' . number_format($len) . ').');
+    }
+    $refs = analyzeMarkdown($body);
+    $trust = (int) $user['trust_level'];
+    if ($trust === 0 && $refs['links'] > 2) {
+        fail('New members can include up to 2 links per post.');
+    }
+    if (count($refs['mentions']) > 10) {
+        fail('Mention at most 10 people per post.');
+    }
+    $letters = preg_replace('/[^\p{L}]/u', '', $body);
+    if (mb_strlen($letters) > 40 && mb_strtoupper($letters) === $letters) {
+        fail('Please don\'t write in all caps.');
+    }
+    if (val('SELECT 1 FROM posts WHERE user_id = ? AND body = ? AND created_at >= ? AND deleted_at IS NULL', [$user['id'], trim($body), now() - 600])) {
+        fail('You posted exactly this a few minutes ago.');
+    }
+}
+
+/** Sends a just-written post to the queue if it contains watched words. Returns true when it did. */
+function screenPost(int $postId): bool
+{
+    $p = row('SELECT body FROM posts WHERE id = ?', [$postId]);
+    if ($p === null) {
+        return false;
+    }
+    $lower = mb_strtolower($p['body']);
+    foreach (WATCHED_WORDS as $w) {
+        if (str_contains($lower, $w)) {
+            run("INSERT INTO reports (post_id, reporter_id, reason, detail, created_at) VALUES (?, NULL, 'spam', ?, ?)",
+                [$postId, 'Automatic: contains the watched word "' . $w . '"', now()]);
+            run("UPDATE posts SET hidden_reason = 'Held for review' WHERE id = ?", [$postId]);
+            indexPost($postId);
+            return true;
+        }
+    }
+    return false;
+}
+
+function flagWeight(array $user): int
+{
+    return isStaff($user) ? 3 : [1, 1, 2, 3][min(3, (int) $user['trust_level'])];
+}
+
+/** @return array{hidden: bool} */
+function flagPost(array $user, int $postId, string $reason, string $detail): array
+{
+    if (!isset(FLAG_REASONS[$reason])) {
+        fail('Pick a reason.');
+    }
+    if ($reason === 'other' && trim($detail) === '') {
+        fail('Tell the moderators what is wrong.');
+    }
+    if ((int) $user['trust_level'] < 1 && !isStaff($user)) {
+        fail('Flagging unlocks at trust level 1 (after 3 posts).');
+    }
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    if ((int) $post['user_id'] === (int) $user['id']) {
+        fail('You can\'t flag your own post.');
+    }
+    if (val("SELECT 1 FROM reports WHERE post_id = ? AND reporter_id = ? AND status = 'open'", [$postId, $user['id']])) {
+        fail('You already flagged this post. The moderators will look at it.');
+    }
+    return tx(function () use ($user, $post, $reason, $detail) {
+        run('INSERT INTO reports (post_id, reporter_id, reason, detail, created_at) VALUES (?, ?, ?, ?, ?)',
+            [$post['id'], $user['id'], $reason, mb_substr(trim($detail), 0, 500), now()]);
+        $weight = 0;
+        foreach (rows("SELECT u.* FROM reports r JOIN users u ON u.id = r.reporter_id WHERE r.post_id = ? AND r.status = 'open'", [$post['id']]) as $reporter) {
+            $weight += flagWeight($reporter);
+        }
+        $hidden = false;
+        if ($weight >= 3 && $post['hidden_reason'] === null) {
+            run('UPDATE posts SET hidden_reason = ? WHERE id = ?', ['Hidden after community flags (' . FLAG_REASONS[$reason] . ')', $post['id']]);
+            indexPost((int) $post['id']);
+            notify((int) $post['user_id'], 'mod', null, (int) $post['thread_id'], (int) $post['id'], 'Your post was hidden after flags from the community. A moderator will review it.');
+            $hidden = true;
+        }
+        return ['hidden' => $hidden];
+    });
+}
+
+function modLog(int $actorId, string $action, string $targetType, int $targetId, string $detail = ''): void
+{
+    run('INSERT INTO mod_log (actor_id, action, target_type, target_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [$actorId, $action, $targetType, $targetId, $detail, now()]);
+}
+
+function requireStaff(array $user): void
+{
+    if (!isStaff($user)) {
+        fail('Moderators only.', 403);
+    }
+}
+
+/** Open flags grouped by post, heaviest first. */
+function reportQueue(string $status = 'open'): array
+{
+    $list = rows(
+        "SELECT r.post_id, GROUP_CONCAT(r.id) AS ids, GROUP_CONCAT(r.reason) AS reasons, GROUP_CONCAT(COALESCE(u.username, 'system'), ', ') AS reporters,
+                GROUP_CONCAT(NULLIF(r.detail, ''), ' · ') AS details, MIN(r.created_at) AS first_at, COUNT(*) AS n,
+                MAX(r.resolution) AS resolution, MAX(r.resolved_at) AS resolved_at, MAX(m.display_name) AS resolver,
+                p.body, p.thread_id, p.number, p.hidden_reason, p.deleted_at, p.created_at AS posted_at, t.title,
+                a.id AS author_id, a.username AS a_username, a.display_name AS a_name, a.hue AS a_hue, a.trust_level AS a_trust, a.suspended_until AS a_susp,
+                (SELECT COUNT(*) FROM reports r2 JOIN posts p2 ON p2.id = r2.post_id WHERE p2.user_id = a.id AND r2.status = 'actioned') AS a_strikes
+         FROM reports r JOIN posts p ON p.id = r.post_id JOIN threads t ON t.id = p.thread_id JOIN users a ON a.id = p.user_id
+         LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN users m ON m.id = r.resolved_by
+         WHERE r.status = ? GROUP BY r.post_id ORDER BY n DESC, first_at ASC LIMIT 100",
+        [$status]
+    );
+    return array_map(fn($r) => [
+        'postId' => (int) $r['post_id'],
+        'threadId' => (int) $r['thread_id'],
+        'number' => (int) $r['number'],
+        'title' => $r['title'],
+        'excerpt' => excerpt($r['body'], 400),
+        'count' => (int) $r['n'],
+        'reasons' => array_values(array_unique(array_map(fn($k) => FLAG_REASONS[$k] ?? $k, explode(',', $r['reasons'])))),
+        'reporters' => $r['reporters'],
+        'details' => $r['details'] ?? '',
+        'firstAt' => (int) $r['first_at'],
+        'postedAt' => (int) $r['posted_at'],
+        'hidden' => $r['hidden_reason'] !== null,
+        'deleted' => $r['deleted_at'] !== null,
+        'resolution' => $r['resolution'],
+        'resolver' => $r['resolver'] ?? '',
+        'resolvedAt' => (int) ($r['resolved_at'] ?? 0),
+        'author' => ['id' => (int) $r['author_id'], 'username' => $r['a_username'], 'name' => $r['a_name'], 'hue' => (int) $r['a_hue'], 'trust' => (int) $r['a_trust'], 'suspended' => (int) $r['a_susp'] > now(), 'strikes' => (int) $r['a_strikes']],
+    ], $list);
+}
+
+/**
+ * Resolves every open flag on a post. $action: 'dismiss' (restore the post), 'hide' (keep it hidden), 'delete'.
+ */
+function resolveFlags(array $mod, int $postId, string $action, string $note = ''): void
+{
+    requireStaff($mod);
+    $post = row('SELECT * FROM posts WHERE id = ?', [$postId]) ?? fail('Post not found.', 404);
+    tx(function () use ($mod, $post, $action, $note) {
+        $status = $action === 'dismiss' ? 'dismissed' : 'actioned';
+        $resolution = match ($action) {
+            'dismiss' => 'Dismissed: post restored',
+            'hide' => 'Post kept hidden',
+            'delete' => 'Post deleted',
+            default => fail('Unknown action.'),
+        } . ($note !== '' ? ' — ' . $note : '');
+        run("UPDATE reports SET status = ?, resolved_by = ?, resolved_at = ?, resolution = ? WHERE post_id = ? AND status = 'open'",
+            [$status, $mod['id'], now(), $resolution, $post['id']]);
+        if ($action === 'dismiss') {
+            run('UPDATE posts SET hidden_reason = NULL WHERE id = ?', [$post['id']]);
+        } elseif ($action === 'hide') {
+            run('UPDATE posts SET hidden_reason = ? WHERE id = ?', ['Hidden by a moderator' . ($note !== '' ? ': ' . $note : ''), $post['id']]);
+            notify((int) $post['user_id'], 'mod', (int) $mod['id'], (int) $post['thread_id'], (int) $post['id'], 'A moderator hid your post' . ($note !== '' ? ': ' . $note : '.'));
+        } elseif ($action === 'delete') {
+            deletePost($mod, (int) $post['id'], $note);
+        }
+        indexPost((int) $post['id']);
+        modLog((int) $mod['id'], 'flags_' . $action, 'post', (int) $post['id'], $note);
+    });
+}
+
+function setPostHidden(array $mod, int $postId, bool $hidden, string $reason = ''): void
+{
+    requireStaff($mod);
+    run('UPDATE posts SET hidden_reason = ? WHERE id = ?', [$hidden ? ($reason !== '' ? $reason : 'Hidden by a moderator') : null, $postId]);
+    indexPost($postId);
+    modLog((int) $mod['id'], $hidden ? 'hide_post' : 'unhide_post', 'post', $postId, $reason);
+}
+
+/** Pin, lock, move, retitle and retag. Authors may retitle and retag their own unlocked thread. */
+function updateThread(array $user, int $threadId, array $changes): array
+{
+    $t = threadRow($threadId) ?? fail('Thread not found.', 404);
+    $staff = isStaff($user);
+    $own = (int) $t['user_id'] === (int) $user['id'];
+    foreach (array_keys($changes) as $k) {
+        $authorMay = in_array($k, ['title', 'tags'], true) && $own && (int) $t['locked'] === 0;
+        if (!$staff && !$authorMay) {
+            fail('You can\'t change that on this thread.', 403);
+        }
+    }
+    return tx(function () use ($user, $t, $changes, $staff, $own) {
+        $log = [];
+        if (array_key_exists('pinned', $changes)) {
+            run('UPDATE threads SET pinned = ? WHERE id = ?', [(int) (bool) $changes['pinned'], $t['id']]);
+            $log[] = $changes['pinned'] ? 'pinned' : 'unpinned';
+        }
+        if (array_key_exists('locked', $changes)) {
+            run('UPDATE threads SET locked = ? WHERE id = ?', [(int) (bool) $changes['locked'], $t['id']]);
+            $log[] = $changes['locked'] ? 'locked' : 'unlocked';
+        }
+        if (array_key_exists('categoryId', $changes) && (int) $changes['categoryId'] !== (int) $t['category_id']) {
+            $to = row('SELECT * FROM categories WHERE id = ?', [(int) $changes['categoryId']]) ?? fail('Unknown category.');
+            $posts = (int) $t['reply_count'] + 1;
+            run('UPDATE threads SET category_id = ? WHERE id = ?', [$to['id'], $t['id']]);
+            run('UPDATE categories SET thread_count = thread_count - 1, post_count = post_count - ? WHERE id = ?', [$posts, $t['category_id']]);
+            run('UPDATE categories SET thread_count = thread_count + 1, post_count = post_count + ? WHERE id = ?', [$posts, $to['id']]);
+            $log[] = 'moved to ' . $to['name'];
+        }
+        if (array_key_exists('title', $changes)) {
+            $title = trim(preg_replace('/\s+/', ' ', (string) $changes['title']));
+            if (mb_strlen($title) < 10 || mb_strlen($title) > 120) {
+                fail('Titles are 10 to 120 characters.');
+            }
+            if ($title !== $t['title']) {
+                run('UPDATE threads SET title = ? WHERE id = ?', [$title, $t['id']]);
+                indexPost((int) $t['first_post_id']);
+                $log[] = 'retitled from "' . $t['title'] . '"';
+            }
+        }
+        if (array_key_exists('tags', $changes)) {
+            setThreadTags((int) $t['id'], normalizeTags((array) $changes['tags']));
+            $log[] = 'retagged';
+        }
+        if ($log !== [] && ($staff && !$own)) {
+            modLog((int) $user['id'], 'update_thread', 'thread', (int) $t['id'], implode(', ', $log));
+        }
+        return threadRow((int) $t['id']);
+    });
+}
+
+function suspendUser(array $mod, int $userId, int $days, string $reason): void
+{
+    requireStaff($mod);
+    $u = userById($userId) ?? fail('User not found.', 404);
+    if (isStaff($u) && $mod['role'] !== 'admin') {
+        fail('Only an admin can suspend staff.', 403);
+    }
+    if ((int) $u['id'] === (int) $mod['id']) {
+        fail('You can\'t suspend yourself.');
+    }
+    $until = $days > 0 ? now() + $days * 86400 : 0;
+    run('UPDATE users SET suspended_until = ?, suspend_reason = ? WHERE id = ?', [$until, $days > 0 ? trim($reason) : '', $userId]);
+    modLog((int) $mod['id'], $days > 0 ? 'suspend' : 'unsuspend', 'user', $userId, $days > 0 ? "{$days} days: {$reason}" : '');
+    notify($userId, 'mod', (int) $mod['id'], null, null, $days > 0 ? "Your account is suspended for {$days} days: {$reason}" : 'Your suspension was lifted.');
+}
+
+function setRole(array $admin, int $userId, string $role): void
+{
+    if ($admin['role'] !== 'admin') {
+        fail('Only admins can change roles.', 403);
+    }
+    if (!in_array($role, ['admin', 'moderator', 'member'], true)) {
+        fail('Unknown role.');
+    }
+    if ((int) $admin['id'] === $userId) {
+        fail('Ask another admin to change your own role.');
+    }
+    run('UPDATE users SET role = ? WHERE id = ?', [$role, $userId]);
+    refreshTrust($userId);
+    modLog((int) $admin['id'], 'set_role', 'user', $userId, $role);
+}
+
+function modLogList(int $limit = 80): array
+{
+    return array_map(fn($r) => [
+        'id' => (int) $r['id'],
+        'actor' => $r['actor'] ?? 'system',
+        'action' => str_replace('_', ' ', $r['action']),
+        'targetType' => $r['target_type'],
+        'targetId' => (int) $r['target_id'],
+        'href' => match ($r['target_type']) {
+            'post' => '/p/' . $r['target_id'],
+            'thread' => '/t/' . $r['target_id'],
+            'user' => '/u/' . strtolower((string) ($r['target_username'] ?? '')),
+            default => '#',
+        },
+        'targetLabel' => $r['target_type'] === 'user' ? '@' . ($r['target_username'] ?? '?') : ($r['target_type'] . ' #' . $r['target_id']),
+        'detail' => $r['detail'],
+        'createdAt' => (int) $r['created_at'],
+    ], rows(
+        "SELECT l.*, a.display_name AS actor, CASE WHEN l.target_type = 'user' THEN (SELECT username FROM users WHERE id = l.target_id) END AS target_username
+         FROM mod_log l LEFT JOIN users a ON a.id = l.actor_id ORDER BY l.id DESC LIMIT ?",
+        [$limit]
+    ));
+}
+
+/** Members for the moderators' user table, filtered by name/email and sorted. */
+function adminUserList(string $q = '', string $sort = 'recent'): array
+{
+    $order = match ($sort) {
+        'reputation' => 'reputation DESC',
+        'posts' => 'post_count DESC',
+        'flags' => 'flags DESC, created_at DESC',
+        default => 'created_at DESC',
+    };
+    return array_map(fn($u) => publicUser($u) + ['email' => $u['email'], 'flags' => (int) $u['flags'], 'suspendReason' => $u['suspend_reason']], rows(
+        "SELECT u.*, (SELECT COUNT(*) FROM reports r JOIN posts p ON p.id = r.post_id WHERE p.user_id = u.id) AS flags
+         FROM users u WHERE u.username LIKE ? OR u.display_name LIKE ? OR u.email LIKE ? ORDER BY {$order} LIMIT 60",
+        ['%' . $q . '%', '%' . $q . '%', '%' . $q . '%']
+    ));
+}
+
+function modDashboardCounts(): array
+{
+    return [
+        'openFlags' => (int) val("SELECT COUNT(DISTINCT post_id) FROM reports WHERE status = 'open'"),
+        'hiddenPosts' => (int) val('SELECT COUNT(*) FROM posts WHERE hidden_reason IS NOT NULL AND deleted_at IS NULL'),
+        'suspended' => (int) val('SELECT COUNT(*) FROM users WHERE suspended_until > ?', [now()]),
+        'newUsers' => (int) val('SELECT COUNT(*) FROM users WHERE created_at >= ?', [now() - 7 * 86400]),
+        'actions7d' => (int) val('SELECT COUNT(*) FROM mod_log WHERE created_at >= ?', [now() - 7 * 86400]),
+    ];
+}
+
+/** Posts per day for the last $days days (all, and by new members), for the moderators' chart. */
+function postVolume(int $days = 30): array
+{
+    $start = now() - $days * 86400;
+    $out = array_fill(0, $days, 0);
+    foreach (rows('SELECT (created_at - ?) / 86400 AS d, COUNT(*) AS n FROM posts WHERE created_at >= ? GROUP BY d', [$start, $start]) as $r) {
+        $d = (int) $r['d'];
+        if ($d >= 0 && $d < $days) {
+            $out[$d] = (int) $r['n'];
+        }
+    }
+    return $out;
+}

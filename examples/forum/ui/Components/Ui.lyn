@@ -1,0 +1,200 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Lib\{initials, trustName, shortNum};
+
+/*
+ * Small static pieces used everywhere. None of them has state, so none of them ships JavaScript.
+ */
+
+function Avatar(string $name, int $hue, string $size = 'md', string $username = ''): mixed
+{
+    $style = "--h: {$hue}";
+    $inner = <span class={"avatar avatar-{$size}"} style={$style} aria-hidden="true">{initials($name)}</span>;
+    return $username !== '' ? <a class="avatar-link" href={'/u/' . strtolower($username)} title={$name}>{$inner}</a> : $inner;
+}
+
+function UserLink(array $user, bool $avatar = true, string $size = 'sm'): mixed
+{
+    return (
+        <a class="user-link" href={'/u/' . strtolower($user['username'])}>
+            {$avatar ? <span class={"avatar avatar-{$size}"} style={'--h: ' . $user['hue']} aria-hidden="true">{initials($user['name'])}</span> : null}
+            <span class="user-link-name">{$user['name']}</span>
+        </a>
+    );
+}
+
+function RoleBadge(string $role): mixed
+{
+    return match ($role) {
+        'admin' => <span class="role role-admin" title="Administrator">Admin</span>,
+        'moderator' => <span class="role role-mod" title="Moderator">Mod</span>,
+        default => null,
+    };
+}
+
+function TrustBadge(int $trust): mixed
+{
+    return <span class={"trust trust-{$trust}"} title={'Trust level ' . $trust . ': ' . trustName($trust)}>TL{$trust} · {trustName($trust)}</span>;
+}
+
+function TagChip(string $name, bool $link = true): mixed
+{
+    return $link ? <a class="tag" href={'/tag/' . rawurlencode($name)}>#{$name}</a> : <span class="tag">#{$name}</span>;
+}
+
+function CategoryChip(array $category): mixed
+{
+    return (
+        <a class="cat-chip" href={'/c/' . $category['slug']} style={'--c: ' . $category['color']}>
+            <span class="cat-dot" aria-hidden="true"></span>{$category['name']}
+        </a>
+    );
+}
+
+/** A server-rendered relative time with the exact UTC time as its tooltip. */
+function When(int $ts, string $prefix = ''): mixed
+{
+    $d = max(0, time() - $ts);
+    $label = $d < 45 ? 'just now'
+        : ($d < 3600 ? intdiv($d + 30, 60) . 'm ago'
+        : ($d < 86400 ? intdiv($d, 3600) . 'h ago'
+        : ($d < 86400 * 7 ? intdiv($d, 86400) . 'd ago'
+        : gmdate($d < 86400 * 300 ? 'M j' : 'M j, Y', $ts))));
+    return <time datetime={gmdate('c', $ts)} title={gmdate('D, M j Y · H:i', $ts) . ' UTC'}>{$prefix}{$label}</time>;
+}
+
+/** Page links with first/last and a window around the current page. $base already has its query string or '?'. */
+function Pagination(int $page, int $pages, string $base, string $param = 'page'): mixed
+{
+    if ($pages <= 1) {
+        return null;
+    }
+    $sep = str_contains($base, '?') ? '&' : '?';
+    $href = fn(int $p) => $base . $sep . $param . '=' . $p;
+    $window = array_values(array_unique(array_filter([1, $page - 2, $page - 1, $page, $page + 1, $page + 2, $pages], fn($p) => $p >= 1 && $p <= $pages)));
+    sort($window);
+    $items = [];
+    $prev = 0;
+    foreach ($window as $p) {
+        if ($p - $prev > 1) {
+            $items[] = ['gap' => true, 'p' => 0];
+        }
+        $items[] = ['gap' => false, 'p' => $p];
+        $prev = $p;
+    }
+    return (
+        <nav class="pagination" aria-label="Pages">
+            {$page > 1 ? <a class="page-link" href={$href($page - 1)} rel="prev">← Prev</a> : <span class="page-link disabled">← Prev</span>}
+            {array_map(fn($it) => $it['gap']
+                ? <span class="page-gap">…</span>
+                : ($it['p'] === $page
+                    ? <span class="page-link current" aria-current="page">{$it['p']}</span>
+                    : <a class="page-link" href={$href($it['p'])}>{$it['p']}</a>), $items)}
+            {$page < $pages ? <a class="page-link" href={$href($page + 1)} rel="next">Next →</a> : <span class="page-link disabled">Next →</span>}
+        </nav>
+    );
+}
+
+function Stat(string $label, string $value, string $note = ''): mixed
+{
+    return (
+        <div class="stat">
+            <div class="stat-value">{$value}</div>
+            <div class="stat-label">{$label}</div>
+            {$note !== '' ? <div class="stat-note">{$note}</div> : null}
+        </div>
+    );
+}
+
+function EmptyState(string $title, string $text = '', mixed $children = null): mixed
+{
+    return (
+        <div class="empty">
+            <div class="empty-title">{$title}</div>
+            {$text !== '' ? <p>{$text}</p> : null}
+            {$children}
+        </div>
+    );
+}
+
+/** Reputation over time as an SVG area chart, drawn on the server. */
+function Sparkline(array $values, int $width = 560, int $height = 120, string $label = ''): mixed
+{
+    $n = count($values);
+    if ($n < 2) {
+        return null;
+    }
+    $min = min($values);
+    $max = max($values);
+    $span = max(1, $max - $min);
+    $pad = 6;
+    $pts = [];
+    foreach ($values as $i => $v) {
+        $x = round($pad + $i * ($width - 2 * $pad) / ($n - 1), 1);
+        $y = round($height - $pad - ($v - $min) * ($height - 2 * $pad) / $span, 1);
+        $pts[] = "{$x},{$y}";
+    }
+    $line = implode(' ', $pts);
+    $area = $pad . ',' . ($height - $pad) . ' ' . $line . ' ' . ($width - $pad) . ',' . ($height - $pad);
+    [$lx, $ly] = explode(',', end($pts));
+    return (
+        <figure class="sparkline">
+            <svg viewBox={"0 0 {$width} {$height}"} role="img" aria-label={$label !== '' ? $label : "From {$values[0]} to {$values[$n - 1]}"} preserveAspectRatio="none">
+                <polygon points={$area} class="spark-area" />
+                <polyline points={$line} class="spark-line" fill="none" />
+                <circle cx={$lx} cy={$ly} r="3.5" class="spark-dot" />
+            </svg>
+            <figcaption>
+                <span>{shortNum($values[0])}</span>
+                <span class="muted">{$label}</span>
+                <strong>{shortNum($values[$n - 1])}</strong>
+            </figcaption>
+        </figure>
+    );
+}
+
+/** Bars for a list of daily counts (moderators' post volume). */
+function Bars(array $values, int $height = 90, string $label = ''): mixed
+{
+    $max = max(1, max($values));
+    $n = count($values);
+    $w = 8;
+    $gap = 3;
+    $width = $n * ($w + $gap);
+    $bars = [];
+    foreach ($values as $i => $v) {
+        $h = max(1, round($v * ($height - 4) / $max));
+        $bars[] = ['x' => $i * ($w + $gap), 'y' => $height - $h, 'h' => $h, 'v' => $v, 'day' => $n - 1 - $i];
+    }
+    return (
+        <figure class="bars">
+            <svg viewBox={"0 0 {$width} {$height}"} role="img" aria-label={$label}>
+                {array_map(fn($b) => <rect x={$b['x']} y={$b['y']} width={$w} height={$b['h']} rx="2"><title>{$b['v']} posts, {$b['day'] === 0 ? 'today' : $b['day'] . ' days ago'}</title></rect>, $bars)}
+            </svg>
+            <figcaption class="muted">{$label}</figcaption>
+        </figure>
+    );
+}
+
+/** A 7 x 24 heat grid of when someone posts (UTC). */
+function ActivityGrid(array $grid): mixed
+{
+    $max = 1;
+    foreach ($grid as $row) {
+        $max = max($max, max($row));
+    }
+    $days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    return (
+        <div class="heat" role="img" aria-label="Posting activity by weekday and hour, UTC">
+            {array_map(fn($d) => (
+                <div class="heat-row">
+                    <span class="heat-day">{$days[$d]}</span>
+                    {array_map(fn($h) => <span class="heat-cell" style={'--v: ' . round($grid[$d][$h] / $max, 2)} title={$days[$d] . ' ' . str_pad((string) $h, 2, '0', STR_PAD_LEFT) . ':00 — ' . $grid[$d][$h] . ' posts'}></span>, range(0, 23))}
+                </div>
+            ), range(0, 6))}
+            <div class="heat-row heat-axis"><span class="heat-day"></span><span>0h</span><span>6h</span><span>12h</span><span>18h</span><span>23h</span></div>
+        </div>
+    );
+}

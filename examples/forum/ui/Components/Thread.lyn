@@ -1,0 +1,297 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Actions\{closePoll, deleteWholeThread, moderateThread, pulse, setThreadNotify, votePoll};
+use function Forum\Ui\Lib\{percent, plural, shortNum};
+
+/*
+ * Pieces of the thread page and of thread lists.
+ */
+
+/** A list of threads as rows. Static: no JavaScript. */
+function ThreadList(array $threads, string $empty = 'No threads here yet.', bool $showCategory = true): mixed
+{
+    if (count($threads) === 0) {
+        return <EmptyState title={$empty} />;
+    }
+    return (
+        <ol class="thread-list">
+            {array_map(fn($t) => (
+                <li class={'thread-row' . ($t['unread'] !== null && $t['unread'] > 0 ? ' has-unread' : '') . ($t['unread'] === null ? ' is-new' : '') . ($t['pinned'] ? ' is-pinned' : '')}>
+                    <div class="thread-votes" title="Score of the opening post">
+                        <span class={$t['score'] > 0 ? 'score pos' : 'score'}>{$t['score']}</span>
+                        <span class="thread-votes-label">votes</span>
+                    </div>
+                    <div class={'thread-replies' . ($t['solved'] ? ' solved' : ($t['replies'] === 0 ? ' none' : ''))} title={$t['solved'] ? 'Solved' : 'Replies'}>
+                        <span>{$t['solved'] ? '✓ ' : ''}{$t['replies']}</span>
+                        <span class="thread-votes-label">{$t['replies'] === 1 ? 'reply' : 'replies'}</span>
+                    </div>
+                    <div class="thread-main">
+                        <div class="thread-title-line">
+                            {$t['pinned'] ? <span class="pin" title="Pinned">📌</span> : null}
+                            {$t['locked'] ? <span class="lock" title="Locked">🔒</span> : null}
+                            {$t['hasPoll'] ? <span class="poll-mark" title="Has a poll">📊</span> : null}
+                            <a class="thread-title" href={'/t/' . $t['id'] . ($t['unread'] !== null && $t['unread'] > 0 ? '#unread' : '')}>{$t['title']}</a>
+                            {$t['unread'] !== null && $t['unread'] > 0 ? <a class="unread-pill" href={'/t/' . $t['id'] . '#unread'} title="New posts since your last visit">{$t['unread']} new</a> : null}
+                        </div>
+                        <p class="thread-excerpt">{$t['excerpt']}</p>
+                        <div class="thread-meta">
+                            {$showCategory ? <CategoryChip category={$t['category']} /> : null}
+                            {array_map(fn($tag) => <TagChip name={$tag} />, $t['tags'])}
+                            <span class="thread-by">
+                                <UserLink user={$t['author']} size="xs" /> <When ts={$t['createdAt']} />
+                            </span>
+                        </div>
+                    </div>
+                    <div class="thread-side">
+                        <div class="participants" aria-label="Participants">
+                            {array_map(fn($p) => <Avatar name={$p['name']} hue={$p['hue']} size="xs" username={$p['username']} />, $t['participants'])}
+                        </div>
+                        <div class="thread-activity">
+                            <span title="Views">{shortNum($t['views'])} views</span>
+                            <span>last <When ts={$t['lastPostAt']} /></span>
+                        </div>
+                    </div>
+                </li>
+            ), $threads)}
+        </ol>
+    );
+}
+
+/** Sort and filter tabs above a thread list. */
+function FeedTabs(string $base, string $sort, string $filter, bool $signedIn): mixed
+{
+    $sep = str_contains($base, '?') ? '&' : '?';
+    $tabs = [['hot', 'Hot'], ['active', 'Active'], ['new', 'New'], ['top', 'Top']];
+    $filters = [['', 'All'], ['unanswered', 'Unanswered'], ['unsolved', 'Unsolved'], ['solved', 'Solved']];
+    if ($signedIn) {
+        $filters[] = ['following', 'Following'];
+        $filters[] = ['unread', 'Unread'];
+    }
+    return (
+        <div class="feed-tabs">
+            <nav class="tabs" aria-label="Sort">
+                {array_map(fn($t) => <a class={$sort === $t[0] ? 'tab on' : 'tab'} aria-current={$sort === $t[0] ? 'true' : null} href={$base . $sep . 'sort=' . $t[0] . ($filter !== '' ? '&filter=' . $filter : '')}>{$t[1]}</a>, $tabs)}
+            </nav>
+            <nav class="filters" aria-label="Filter">
+                {array_map(fn($f) => <a class={$filter === $f[0] ? 'chip on' : 'chip'} href={$base . $sep . 'sort=' . $sort . ($f[0] !== '' ? '&filter=' . $f[0] : '')}>{$f[1]}</a>, $filters)}
+            </nav>
+        </div>
+    );
+}
+
+function PollWidget(array $initial, bool $signedIn, bool $canClose): mixed
+{
+    $poll = state($initial);
+    $choice = state($initial['myVotes']);
+    $showResults = state(count($initial['myVotes']) > 0 || $initial['closed']);
+    $busy = state(false);
+    $error = state('');
+    $total = array_sum(array_column($poll['options'], 'votes'));
+    $leader = max(array_merge([0], array_column($poll['options'], 'votes')));
+
+    return (
+        <section class="poll" aria-labelledby="poll-q">
+            <div class="poll-head">
+                <h2 id="poll-q" class="poll-q">📊 {$poll['question']}</h2>
+                <span class="muted">{$poll['voters']} {$poll['voters'] === 1 ? 'voter' : 'voters'}{$poll['multiple'] ? ' · several choices allowed' : ''}{$poll['closed'] ? ' · closed' : ''}</span>
+            </div>
+            {$showResults ? (
+                <ul class="poll-results">
+                    {array_map(fn($o) => (
+                        <li class={($o['votes'] === $leader && $leader > 0 ? 'leader' : '') . (in_array($o['id'], $poll['myVotes']) ? ' mine' : '')}>
+                            <div class="poll-bar" style={'--w: ' . percent($o['votes'], $total) . '%'}></div>
+                            <span class="poll-label">{in_array($o['id'], $poll['myVotes']) ? '✓ ' : ''}{$o['label']}</span>
+                            <span class="poll-pct">{percent($o['votes'], $total)}% · {$o['votes']}</span>
+                        </li>
+                    ), $poll['options'])}
+                </ul>
+            ) : (
+                <div class="poll-options" role={$poll['multiple'] ? 'group' : 'radiogroup'}>
+                    {array_map(fn($o) => (
+                        <label class={in_array($o['id'], $choice) ? 'poll-option on' : 'poll-option'}>
+                            <input type={$poll['multiple'] ? 'checkbox' : 'radio'} name="poll-choice" checked={in_array($o['id'], $choice)} disabled={!$signedIn}
+                                onChange={() => {
+                                    if ($poll['multiple']) {
+                                        $choice = in_array($o['id'], $choice) ? array_values(array_filter($choice, fn($c) => $c !== $o['id'])) : array_merge($choice, [$o['id']]);
+                                    } else {
+                                        $choice = [$o['id']];
+                                    }
+                                }} />
+                            {$o['label']}
+                        </label>
+                    ), $poll['options'])}
+                </div>
+            )}
+            {$error !== '' ? <div class="flash flash-danger">{$error}</div> : null}
+            <div class="poll-actions">
+                {!$showResults && $signedIn ? (
+                    <button type="button" class="btn btn-primary btn-sm" disabled={$busy || count($choice) === 0} onClick={() => {
+                        $busy = true;
+                        $error = '';
+                        try {
+                            $poll = votePoll($poll['id'], $choice);
+                            $showResults = true;
+                        } catch (\Throwable $ex) {
+                            $error = $ex->getMessage();
+                        }
+                        $busy = false;
+                    }}>Vote</button>
+                ) : null}
+                {!$signedIn && !$showResults ? <a class="btn btn-sm" href="/login">Sign in to vote</a> : null}
+                <button type="button" class="link-btn" onClick={() => $showResults = !$showResults}>{$showResults ? ($poll['closed'] ? '' : 'Change my vote') : 'Show results'}</button>
+                {$canClose ? (
+                    <button type="button" class="link-btn" onClick={() => {
+                        $poll = closePoll($poll['id'], !$poll['closed']);
+                        $showResults = true;
+                    }}>{$poll['closed'] ? 'Reopen poll' : 'Close poll'}</button>
+                ) : null}
+            </div>
+        </section>
+    );
+}
+
+/** The thread's header controls: notification level for everyone, moderation for staff, editing for the author. */
+function ThreadTools(int $threadId, string $title, array $tags, string $subscription, bool $signedIn, bool $staff, bool $isAuthor, bool $pinned, bool $locked, int $categoryId, array $categories, bool $canDelete): mixed
+{
+    $level = state($subscription);
+    $panel = state('');
+    $newTitle = state($title);
+    $newTags = state(implode(', ', $tags));
+    $moveTo = state($categoryId);
+    $error = state('');
+    $busy = state(false);
+    $canEdit = $staff || ($isAuthor && !$locked);
+
+    if (!$signedIn) {
+        return null;
+    }
+    return (
+        <div class="thread-tools">
+            <label class="notify-level">
+                <span class="sr-only">Notifications for this thread</span>
+                <select class="input input-sm" value={$level} onChange={(e) => {
+                    $prev = $level;
+                    $level = e.target.value;
+                    try {
+                        $level = setThreadNotify($threadId, $level);
+                    } catch (\Throwable $ex) {
+                        $level = $prev;
+                        $error = $ex->getMessage();
+                    }
+                }}>
+                    <option value="watching">🔔 Watching: every post</option>
+                    <option value="tracking">👁 Tracking: unread count</option>
+                    <option value="normal">Normal: mentions and replies</option>
+                    <option value="muted">🔕 Muted: nothing</option>
+                </select>
+            </label>
+            {$canEdit ? <button type="button" class="btn btn-sm" onClick={() => $panel = $panel === 'edit' ? '' : 'edit'}>Edit title &amp; tags</button> : null}
+            {$staff ? (
+                <>
+                    <button type="button" class="btn btn-sm" disabled={$busy} onClick={() => { $busy = true; navigate(moderateThread($threadId, ['pinned' => !$pinned])); }}>{$pinned ? 'Unpin' : '📌 Pin'}</button>
+                    <button type="button" class="btn btn-sm" disabled={$busy} onClick={() => { $busy = true; navigate(moderateThread($threadId, ['locked' => !$locked])); }}>{$locked ? '🔓 Unlock' : '🔒 Lock'}</button>
+                    <button type="button" class="btn btn-sm" onClick={() => $panel = $panel === 'move' ? '' : 'move'}>Move</button>
+                </>
+            ) : null}
+            {$canDelete ? (
+                <button type="button" class="btn btn-sm btn-danger" onClick={() => {
+                    $reason = $staff ? prompt('Reason for deleting the thread (sent to the author):', '') : '';
+                    if ($reason !== null && confirm('Delete this thread?')) {
+                        try {
+                            navigate(deleteWholeThread($threadId, strval($reason)));
+                        } catch (\Throwable $ex) {
+                            $error = $ex->getMessage();
+                        }
+                    }
+                }}>Delete</button>
+            ) : null}
+
+            {$error !== '' ? <div class="flash flash-danger">{$error}</div> : null}
+
+            {$panel === 'edit' ? (
+                <form class="panel tools-panel" onSubmit={(e) => {
+                    e.preventDefault();
+                    $busy = true;
+                    try {
+                        navigate(moderateThread($threadId, ['title' => $newTitle, 'tags' => explode(',', $newTags)]));
+                        $panel = '';
+                    } catch (\Throwable $ex) {
+                        $error = $ex->getMessage();
+                    }
+                    $busy = false;
+                }}>
+                    <label>Title <input class="input" value={$newTitle} onInput={(e) => $newTitle = e.target.value} /></label>
+                    <label>Tags, comma separated <input class="input" value={$newTags} onInput={(e) => $newTags = e.target.value} /></label>
+                    <div class="edit-row">
+                        <button type="button" class="btn btn-ghost btn-sm" onClick={() => $panel = ''}>Cancel</button>
+                        <button type="submit" class="btn btn-primary btn-sm" disabled={$busy}>Save</button>
+                    </div>
+                </form>
+            ) : null}
+
+            {$panel === 'move' ? (
+                <div class="panel tools-panel">
+                    <label>Move to
+                        <select class="input" value={strval($moveTo)} onChange={(e) => $moveTo = intval(e.target.value)}>
+                            {array_map(fn($c) => <option value={$c['id']}>{$c['label']}</option>, $categories)}
+                        </select>
+                    </label>
+                    <div class="edit-row">
+                        <button type="button" class="btn btn-ghost btn-sm" onClick={() => $panel = ''}>Cancel</button>
+                        <button type="button" class="btn btn-primary btn-sm" disabled={$busy || $moveTo === $categoryId} onClick={() => { $busy = true; navigate(moderateThread($threadId, ['categoryId' => $moveTo])); }}>Move thread</button>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+/**
+ * Shows when new replies arrive while you read. Lyn has no "on mount" hook (feedback1.md, item 3), so live
+ * updates start when the reader turns them on.
+ */
+function LiveBanner(int $threadId, int $lastNumber, int $lastPage, int $currentPage): mixed
+{
+    $live = state(false);
+    $timer = state(0);
+    $seen = state($lastNumber);
+    $fresh = state(0);
+    $authors = state([]);
+    $checked = state(0);
+    $error = state('');
+
+    return (
+        <div class={$fresh > 0 ? 'live-banner has-new' : 'live-banner'} aria-live="polite">
+            <button type="button" class={$live ? 'live-toggle on' : 'live-toggle'} aria-pressed={$live ? 'true' : 'false'}
+                onClick={() => {
+                    $live = !$live;
+                    clearInterval($timer);
+                    if ($live) {
+                        $timer = setInterval(function () {
+                            try {
+                                $p = pulse($threadId, $seen);
+                                $fresh = $p['count'];
+                                $authors = $p['authors'];
+                                $checked = $p['checkedAt'];
+                                $error = '';
+                            } catch (\Throwable $ex) {
+                                $error = 'Live updates paused: ' . $ex->getMessage();
+                            }
+                        }, 8000);
+                    }
+                }}>
+                <span class="live-dot" aria-hidden="true"></span>{$live ? 'Live' : 'Go live'}
+            </button>
+            <span class="live-text">
+                {$fresh > 0 ? plural($fresh, 'new reply', 'new replies') . ' from ' . implode(', ', array_slice($authors, 0, 3)) . (count($authors) > 3 ? ' and others' : '') : ($live ? 'Watching for new replies every 8 seconds…' : 'Turn on to see new replies as they are posted.')}
+            </span>
+            {$fresh > 0 ? (
+                <a class="btn btn-primary btn-sm" href={'/t/' . $threadId . '?page=' . max($lastPage, intval(ceil(($seen + 1) / 15))) . '#p' . ($seen + 1)}
+                    onClick={() => { $fresh = 0; }}>Show</a>
+            ) : null}
+            {$error !== '' ? <span class="live-error">{$error}</span> : null}
+        </div>
+    );
+}

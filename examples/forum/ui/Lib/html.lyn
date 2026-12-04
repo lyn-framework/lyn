@@ -1,0 +1,14 @@
+<?php
+
+namespace Forum\Ui\Lib;
+
+use Lyn\Runtime\RawHtml;
+
+/**
+ * Marks HTML as safe to print unescaped. Only for HTML that renderMarkdown() (or code here) produced: never for
+ * anything a user typed. Lyn has no public API for this yet; see feedback1.md, item 1.
+ */
+function trusted(string $html): RawHtml
+{
+    return new RawHtml($html);
+}

@@ -1,0 +1,21 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\NotificationCenter;
+use function Forum\Ui\Data\notificationList;
+use function Forum\Ui\Lib\pageUser;
+
+function Notifications(): mixed
+{
+    $user = pageUser();
+    Page::title('Notifications · Agora');
+    return (
+        <div class="content-narrow">
+            <div class="page-head"><h1>Notifications</h1></div>
+            <NotificationCenter initial={notificationList((int) $user['id'], 'all', 60)} now={time()} />
+        </div>
+    );
+}

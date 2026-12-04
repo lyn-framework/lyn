@@ -1,0 +1,284 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Actions\{loadNotifications, readNotifications, searchSuggest, unreadNow};
+use function Forum\Ui\Lib\{ago, initials, qs, signOut};
+
+/*
+ * The header on every page. It lives in the root layout, so with SPA navigation its islands keep their state
+ * from page to page. The bell and the inbox link share context('unread'): marking notifications read in the
+ * bell, on the notifications page or by opening a message updates both.
+ */
+
+function SiteHeader(?array $viewer): mixed
+{
+    return (
+        <header class="site-header">
+            <div class="header-inner">
+                <a class="logo" href="/" aria-label="Agora home">
+                    <span class="logo-mark" aria-hidden="true">
+                        <svg viewBox="0 0 64 64" width="28" height="28"><rect width="64" height="64" rx="14" fill="currentColor"/><path d="M14 20a6 6 0 0 1 6-6h24a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6H30l-10 8v-8a6 6 0 0 1-6-6z" fill="#fff"/></svg>
+                    </span>
+                    <span class="logo-text">Agora</span>
+                </a>
+                <nav class="main-nav" aria-label="Sections">
+                    <a href="/">Latest</a>
+                    <a href="/categories">Categories</a>
+                    <a href="/tags">Tags</a>
+                    <a href="/leaderboard">Leaderboard</a>
+                </nav>
+                <SearchBox />
+                <div class="header-actions">
+                    {$viewer !== null ? (
+                        <>
+                            <a class="btn btn-primary btn-sm new-thread-btn" href="/new">+ New thread</a>
+                            <InboxLink />
+                            <NotificationBell />
+                            <UserMenu viewer={$viewer} />
+                        </>
+                    ) : (
+                        <>
+                            <a class="btn btn-ghost btn-sm" href="/login">Sign in</a>
+                            <a class="btn btn-primary btn-sm" href="/signup">Join Agora</a>
+                        </>
+                    )}
+                </div>
+            </div>
+        </header>
+    );
+}
+
+function SearchBox(): mixed
+{
+    $q = state('');
+    $open = state(false);
+    $res = state(['threads' => [], 'users' => [], 'tags' => []]);
+    $active = state(-1);
+    $timer = state(0);
+    $loading = state(false);
+    $links = array_merge(
+        array_map(fn($t) => '/t/' . $t['id'], $res['threads']),
+        array_map(fn($u) => '/u/' . strtolower($u['username']), $res['users']),
+        array_map(fn($t) => '/tag/' . $t['name'], $res['tags'])
+    );
+    $nThreads = count($res['threads']);
+    $nUsers = count($res['users']);
+
+    return (
+        <form class="search" role="search" action="/search" method="get" onSubmit={(e) => {
+            e.preventDefault();
+            $open = false;
+            navigate($active >= 0 && $active < count($links) ? $links[$active] : '/search?q=' . encodeURIComponent($q));
+        }}>
+            <label class="sr-only" for="site-search">Search the forum</label>
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input id="site-search" name="q" type="search" autocomplete="off" placeholder="Search… try author:tomas is:solved"
+                role="combobox" aria-expanded={$open && count($links) > 0 ? 'true' : 'false'} aria-controls="search-typeahead"
+                aria-activedescendant={$active >= 0 ? 'ta-' . $active : ''}
+                value={$q}
+                onInput={(e) => {
+                    $q = e.target.value;
+                    $open = true;
+                    $active = -1;
+                    clearTimeout($timer);
+                    if (mb_strlen(trim($q)) < 2) {
+                        $res = ['threads' => [], 'users' => [], 'tags' => []];
+                        $loading = false;
+                    } else {
+                        $loading = true;
+                        $term = trim($q);
+                        $timer = setTimeout(function () use ($term) {
+                            $found = searchSuggest($term);
+                            if ($term === trim($q)) {
+                                $res = $found;
+                                $loading = false;
+                            }
+                        }, 180);
+                    }
+                }}
+                onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        $open = true;
+                        $active = min(count($links) - 1, $active + 1);
+                    } elseif (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        $active = max(-1, $active - 1);
+                    } elseif (e.key === 'Escape') {
+                        $open = false;
+                        $active = -1;
+                    }
+                }}
+                onFocus={() => $open = true}
+                onBlur={() => { setTimeout(function () { $open = false; }, 160); }} />
+            {$open && mb_strlen(trim($q)) >= 2 ? (
+                <div class="typeahead" id="search-typeahead" role="listbox">
+                    {$loading && count($links) === 0 ? <div class="ta-empty">Searching…</div> : null}
+                    {!$loading && count($links) === 0 ? <div class="ta-empty">No quick matches. Press Enter for a full search.</div> : null}
+                    {$nThreads > 0 ? <div class="ta-group">Threads</div> : null}
+                    {array_map(fn($i) => (
+                        <a id={'ta-' . $i} role="option" aria-selected={$active === $i ? 'true' : 'false'} class={$active === $i ? 'ta-item active' : 'ta-item'} href={'/t/' . $res['threads'][$i]['id']}>
+                            <span class="ta-title">{array_map(fn($p) => <span class={$p['m'] ? 'hl' : ''}>{$p['t']}</span>, $res['threads'][$i]['parts'])}</span>
+                            <span class="ta-meta">{$res['threads'][$i]['solved'] ? '✓ solved · ' : ''}{$res['threads'][$i]['replies']} replies</span>
+                        </a>
+                    ), array_keys($res['threads']))}
+                    {$nUsers > 0 ? <div class="ta-group">People</div> : null}
+                    {array_map(fn($i) => (
+                        <a id={'ta-' . ($nThreads + $i)} role="option" aria-selected={$active === $nThreads + $i ? 'true' : 'false'} class={$active === $nThreads + $i ? 'ta-item active' : 'ta-item'} href={'/u/' . strtolower($res['users'][$i]['username'])}>
+                            <span class="avatar avatar-xs" style={'--h: ' . $res['users'][$i]['hue']}>{initials($res['users'][$i]['name'])}</span>
+                            <span class="ta-title">{$res['users'][$i]['name']}</span>
+                            <span class="ta-meta">@{$res['users'][$i]['username']}</span>
+                        </a>
+                    ), array_keys($res['users']))}
+                    {count($res['tags']) > 0 ? <div class="ta-group">Tags</div> : null}
+                    {array_map(fn($i) => (
+                        <a id={'ta-' . ($nThreads + $nUsers + $i)} role="option" aria-selected={$active === $nThreads + $nUsers + $i ? 'true' : 'false'} class={$active === $nThreads + $nUsers + $i ? 'ta-item active' : 'ta-item'} href={'/tag/' . $res['tags'][$i]['name']}>
+                            <span class="tag">#{$res['tags'][$i]['name']}</span>
+                            <span class="ta-meta">{$res['tags'][$i]['count']} threads</span>
+                        </a>
+                    ), array_keys($res['tags']))}
+                    <a class="ta-all" href={'/search?q=' . qs($q)}>All results for “{$q}” →</a>
+                </div>
+            ) : null}
+        </form>
+    );
+}
+
+/** One line describing a notification. Plain PHP that also runs in the browser. */
+function notifText(array $n): string
+{
+    $who = $n['actor'] !== null ? $n['actor']['name'] : 'Agora';
+    return match ($n['type']) {
+        'reply' => $who . ' replied to your thread',
+        'reply_post' => $who . ' replied to your post',
+        'quote' => $who . ' quoted you',
+        'mention' => $who . ' mentioned you',
+        'watching' => $who . ' posted in a thread you watch',
+        'reaction' => $who . ' reacted ' . $n['detail'] . ' to your post',
+        'accepted' => $who . ' accepted your answer ✅',
+        'badge' => 'You earned the badge ' . $n['detail'],
+        'trust' => $n['detail'],
+        'mod' => $n['detail'],
+        default => $n['detail'],
+    };
+}
+
+function notifIcon(string $type): string
+{
+    return match ($type) {
+        'reply', 'reply_post', 'watching' => '↩',
+        'quote' => '❝',
+        'mention' => '@',
+        'reaction' => '♥',
+        'accepted' => '✓',
+        'badge' => '★',
+        'trust' => '▲',
+        'mod' => '⚑',
+        default => '•',
+    };
+}
+
+function NotificationBell(): mixed
+{
+    $unread = context('unread', ['notifications' => 0, 'messages' => 0]);
+    $open = state(false);
+    $items = state([]);
+    $loading = state(false);
+    $now = state(0);
+
+    return (
+        <div class="menu-wrap">
+            <button type="button" class="icon-btn" aria-haspopup="true" aria-expanded={$open ? 'true' : 'false'}
+                aria-label={$unread['notifications'] > 0 ? $unread['notifications'] . ' unread notifications' : 'Notifications'}
+                onClick={() => {
+                    $open = !$open;
+                    if ($open) {
+                        $loading = true;
+                        $now = time();
+                        $items = loadNotifications('all', 8);
+                        $unread = unreadNow();
+                        $loading = false;
+                    }
+                }}>
+                <span aria-hidden="true">🔔</span>
+                {$unread['notifications'] > 0 ? <span class="count-pill">{$unread['notifications'] > 99 ? '99+' : $unread['notifications']}</span> : null}
+            </button>
+            {$open ? <div class="menu-backdrop" onClick={() => $open = false}></div> : null}
+            {$open ? (
+                <div class="menu notif-menu" role="menu">
+                    <div class="menu-head">
+                        <strong>Notifications</strong>
+                        <button type="button" class="link-btn" disabled={$unread['notifications'] === 0} onClick={() => {
+                            $unread = readNotifications([]);
+                            $items = array_map(fn($n) => array_merge($n, ['read' => true]), $items);
+                        }}>Mark all read</button>
+                    </div>
+                    {$loading && count($items) === 0 ? <div class="menu-empty">Loading…</div> : null}
+                    {!$loading && count($items) === 0 ? <div class="menu-empty">Nothing yet. Replies, mentions and badges show up here.</div> : null}
+                    {array_map(fn($n) => (
+                        <a class={$n['read'] ? 'notif' : 'notif unread'} href={$n['href']} role="menuitem" onClick={(e) => {
+                            e.preventDefault();
+                            $open = false;
+                            if (!$n['read']) {
+                                $unread = readNotifications([$n['id']]);
+                            }
+                            navigate($n['href']);
+                        }}>
+                            <span class={'notif-icon notif-' . $n['type']} aria-hidden="true">{notifIcon($n['type'])}</span>
+                            <span class="notif-body">
+                                <span class="notif-text">{notifText($n)}</span>
+                                {$n['title'] !== '' ? <span class="notif-title">{$n['title']}</span> : null}
+                                <span class="notif-time">{ago($n['createdAt'], $now)}</span>
+                            </span>
+                        </a>
+                    ), $items)}
+                    <a class="menu-foot" href="/notifications" onClick={() => $open = false}>See all notifications →</a>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+function InboxLink(): mixed
+{
+    $unread = context('unread', ['notifications' => 0, 'messages' => 0]);
+    return (
+        <a class="icon-btn" href="/messages" aria-label={$unread['messages'] > 0 ? $unread['messages'] . ' unread messages' : 'Messages'}>
+            <span aria-hidden="true">✉️</span>
+            {$unread['messages'] > 0 ? <span class="count-pill">{$unread['messages']}</span> : null}
+        </a>
+    );
+}
+
+function UserMenu(array $viewer): mixed
+{
+    $open = state(false);
+    $busy = state(false);
+    $staff = $viewer['role'] === 'admin' || $viewer['role'] === 'moderator';
+    $profile = '/u/' . strtolower($viewer['username']);
+
+    return (
+        <div class="menu-wrap">
+            <button type="button" class="avatar-btn" aria-haspopup="true" aria-expanded={$open ? 'true' : 'false'} aria-label="Your account" onClick={() => $open = !$open}>
+                <span class="avatar avatar-sm" style={'--h: ' . $viewer['hue']}>{initials($viewer['name'])}</span>
+            </button>
+            {$open ? <div class="menu-backdrop" onClick={() => $open = false}></div> : null}
+            {$open ? (
+                <div class="menu user-menu" role="menu">
+                    <div class="menu-head menu-user">
+                        <strong>{$viewer['name']}</strong>
+                        <span class="muted">@{$viewer['username']} · {$viewer['reputation']} rep</span>
+                    </div>
+                    <a role="menuitem" href={$profile} onClick={() => $open = false}>Profile</a>
+                    <a role="menuitem" href="/bookmarks" onClick={() => $open = false}>Bookmarks</a>
+                    <a role="menuitem" href="/messages" onClick={() => $open = false}>Messages</a>
+                    <a role="menuitem" href="/?filter=following" onClick={() => $open = false}>Following</a>
+                    <a role="menuitem" href="/settings" onClick={() => $open = false}>Settings</a>
+                    {$staff ? <a role="menuitem" class="menu-mod" href="/mod" onClick={() => $open = false}>Moderation</a> : null}
+                    <button type="button" role="menuitem" class="menu-signout" disabled={$busy} onClick={() => { $busy = true; $open = false; location.assign(signOut()); $busy = false; }}>Sign out</button>
+                </div>
+            ) : null}
+        </div>
+    );
+}

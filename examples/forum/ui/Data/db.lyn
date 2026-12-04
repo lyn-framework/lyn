@@ -1,0 +1,403 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+/*
+ * Agora's database: one SQLite file (data/forum.sqlite under the app, or $FORUM_DATA_DIR), created and seeded on
+ * first use. WAL mode lets readers and one writer work at once; every write that touches several tables goes
+ * through tx(), which takes the write lock up front (BEGIN IMMEDIATE) so two requests can't interleave.
+ *
+ * Search uses an FTS5 table, search_index, kept in step by the functions that write threads and posts.
+ */
+
+const SCHEMA_VERSION = 3;
+
+final class Db
+{
+    public static ?\PDO $pdo = null;
+    public static int $txDepth = 0;
+}
+
+function dataDir(): string
+{
+    $dir = getenv('FORUM_DATA_DIR') ?: dirname(__DIR__, 2) . '/data';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0775, true);
+    }
+    return $dir;
+}
+
+function db(): \PDO
+{
+    if (Db::$pdo !== null) {
+        return Db::$pdo;
+    }
+    $file = dataDir() . '/forum.sqlite';
+    $pdo = new \PDO('sqlite:' . $file, null, null, [
+        \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+        \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+    ]);
+    $pdo->exec('PRAGMA journal_mode = WAL');
+    $pdo->exec('PRAGMA foreign_keys = ON');
+    $pdo->exec('PRAGMA busy_timeout = 5000');
+    $pdo->exec('PRAGMA synchronous = NORMAL');
+    Db::$pdo = $pdo;
+    migrate($pdo);
+    return Db::$pdo;
+}
+
+/** @return list<array<string, mixed>> */
+function rows(string $sql, array $params = []): array
+{
+    $st = db()->prepare($sql);
+    $st->execute($params);
+    return $st->fetchAll();
+}
+
+/** @return array<string, mixed>|null */
+function row(string $sql, array $params = []): ?array
+{
+    $st = db()->prepare($sql);
+    $st->execute($params);
+    $r = $st->fetch();
+    return $r === false ? null : $r;
+}
+
+function val(string $sql, array $params = []): mixed
+{
+    $st = db()->prepare($sql);
+    $st->execute($params);
+    $v = $st->fetchColumn();
+    return $v === false ? null : $v;
+}
+
+/** Runs a statement; returns the last insert id for INSERTs, else the affected row count. */
+function run(string $sql, array $params = []): int
+{
+    $st = db()->prepare($sql);
+    $st->execute($params);
+    return str_starts_with(ltrim(strtoupper($sql)), 'INSERT') ? (int) db()->lastInsertId() : $st->rowCount();
+}
+
+/** Runs $fn in one transaction (nested calls join the outer one). */
+function tx(callable $fn): mixed
+{
+    $pdo = db();
+    if (Db::$txDepth > 0) {
+        Db::$txDepth++;
+        try {
+            return $fn();
+        } finally {
+            Db::$txDepth--;
+        }
+    }
+    $pdo->exec('BEGIN IMMEDIATE');
+    Db::$txDepth = 1;
+    try {
+        $result = $fn();
+        $pdo->exec('COMMIT');
+        return $result;
+    } catch (\Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    } finally {
+        Db::$txDepth = 0;
+    }
+}
+
+/** "?, ?, ?" for an IN list. */
+function marks(array $values): string
+{
+    return implode(', ', array_fill(0, max(1, count($values)), '?'));
+}
+
+function now(): int
+{
+    return time();
+}
+
+function migrate(\PDO $pdo): void
+{
+    $version = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+    if ($version === SCHEMA_VERSION) {
+        return;
+    }
+    if ($version !== 0) {
+        // Demo data only: rebuild rather than carry migrations.
+        $pdo = null;
+        Db::$pdo = null;
+        $file = dataDir() . '/forum.sqlite';
+        foreach ([$file, $file . '-wal', $file . '-shm'] as $f) {
+            @unlink($f);
+        }
+        db();
+        return;
+    }
+    $pdo->exec('BEGIN IMMEDIATE');
+    // Another request may have created it while we waited for the lock.
+    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() === SCHEMA_VERSION) {
+        $pdo->exec('COMMIT');
+        return;
+    }
+    $pdo->exec(schemaSql());
+    $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
+    $pdo->exec('COMMIT');
+    Db::$txDepth = 0;
+    seedForum();
+}
+
+function schemaSql(): string
+{
+    return <<<'SQL'
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        display_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'moderator', 'member')),
+        reputation INTEGER NOT NULL DEFAULT 1,
+        trust_level INTEGER NOT NULL DEFAULT 0,
+        bio TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        hue INTEGER NOT NULL DEFAULT 200,
+        post_count INTEGER NOT NULL DEFAULT 0,
+        thread_count INTEGER NOT NULL DEFAULT 0,
+        solution_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        suspended_until INTEGER NOT NULL DEFAULT 0,
+        suspend_reason TEXT NOT NULL DEFAULT '',
+        email_digest INTEGER NOT NULL DEFAULT 1,
+        notify_mentions INTEGER NOT NULL DEFAULT 1,
+        notify_reactions INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE categories (
+        id INTEGER PRIMARY KEY,
+        parent_id INTEGER REFERENCES categories(id),
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#4f46e5',
+        position INTEGER NOT NULL DEFAULT 0,
+        min_trust_to_post INTEGER NOT NULL DEFAULT 0,
+        staff_only INTEGER NOT NULL DEFAULT 0,
+        qa INTEGER NOT NULL DEFAULT 0,
+        thread_count INTEGER NOT NULL DEFAULT 0,
+        post_count INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE threads (
+        id INTEGER PRIMARY KEY,
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_post_at INTEGER NOT NULL,
+        last_post_user_id INTEGER NOT NULL REFERENCES users(id),
+        last_post_id INTEGER NOT NULL DEFAULT 0,
+        first_post_id INTEGER NOT NULL DEFAULT 0,
+        reply_count INTEGER NOT NULL DEFAULT 0,
+        view_count INTEGER NOT NULL DEFAULT 0,
+        score INTEGER NOT NULL DEFAULT 0,
+        hot REAL NOT NULL DEFAULT 0,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        locked INTEGER NOT NULL DEFAULT 0,
+        solved_post_id INTEGER,
+        deleted_at INTEGER
+    );
+    CREATE INDEX threads_category ON threads (category_id, deleted_at, last_post_at);
+    CREATE INDEX threads_hot ON threads (deleted_at, hot);
+    CREATE INDEX threads_user ON threads (user_id);
+
+    CREATE TABLE posts (
+        id INTEGER PRIMARY KEY,
+        thread_id INTEGER NOT NULL REFERENCES threads(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        reply_to_id INTEGER REFERENCES posts(id),
+        number INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        html TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        edited_at INTEGER,
+        edit_count INTEGER NOT NULL DEFAULT 0,
+        score INTEGER NOT NULL DEFAULT 0,
+        hidden_reason TEXT,
+        deleted_at INTEGER,
+        deleted_by INTEGER REFERENCES users(id)
+    );
+    CREATE INDEX posts_thread ON posts (thread_id, number);
+    CREATE INDEX posts_user ON posts (user_id, created_at);
+
+    CREATE TABLE post_revisions (
+        id INTEGER PRIMARY KEY,
+        post_id INTEGER NOT NULL REFERENCES posts(id),
+        editor_id INTEGER NOT NULL REFERENCES users(id),
+        body TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX revisions_post ON post_revisions (post_id, id);
+
+    CREATE TABLE votes (
+        post_id INTEGER NOT NULL REFERENCES posts(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        value INTEGER NOT NULL CHECK (value IN (-1, 1)),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (post_id, user_id)
+    );
+
+    CREATE TABLE reactions (
+        post_id INTEGER NOT NULL REFERENCES posts(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        emoji TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (post_id, user_id, emoji)
+    );
+
+    CREATE TABLE tags (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE thread_tags (
+        thread_id INTEGER NOT NULL REFERENCES threads(id),
+        tag_id INTEGER NOT NULL REFERENCES tags(id),
+        PRIMARY KEY (thread_id, tag_id)
+    );
+    CREATE INDEX thread_tags_tag ON thread_tags (tag_id);
+
+    CREATE TABLE polls (
+        id INTEGER PRIMARY KEY,
+        thread_id INTEGER NOT NULL UNIQUE REFERENCES threads(id),
+        question TEXT NOT NULL,
+        multiple INTEGER NOT NULL DEFAULT 0,
+        closes_at INTEGER,
+        closed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE poll_options (
+        id INTEGER PRIMARY KEY,
+        poll_id INTEGER NOT NULL REFERENCES polls(id),
+        label TEXT NOT NULL,
+        position INTEGER NOT NULL
+    );
+    CREATE TABLE poll_votes (
+        poll_id INTEGER NOT NULL REFERENCES polls(id),
+        option_id INTEGER NOT NULL REFERENCES poll_options(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        PRIMARY KEY (option_id, user_id)
+    );
+
+    CREATE TABLE bookmarks (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        post_id INTEGER NOT NULL REFERENCES posts(id),
+        note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, post_id)
+    );
+
+    CREATE TABLE subscriptions (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        thread_id INTEGER NOT NULL REFERENCES threads(id),
+        level TEXT NOT NULL CHECK (level IN ('watching', 'tracking', 'muted')),
+        PRIMARY KEY (user_id, thread_id)
+    );
+
+    CREATE TABLE thread_reads (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        thread_id INTEGER NOT NULL REFERENCES threads(id),
+        last_number INTEGER NOT NULL,
+        PRIMARY KEY (user_id, thread_id)
+    );
+
+    CREATE TABLE thread_views (
+        thread_id INTEGER NOT NULL REFERENCES threads(id),
+        viewer TEXT NOT NULL,
+        PRIMARY KEY (thread_id, viewer)
+    );
+
+    CREATE TABLE notifications (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        type TEXT NOT NULL,
+        actor_id INTEGER REFERENCES users(id),
+        thread_id INTEGER REFERENCES threads(id),
+        post_id INTEGER REFERENCES posts(id),
+        detail TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        read_at INTEGER
+    );
+    CREATE INDEX notifications_user ON notifications (user_id, read_at, id);
+
+    CREATE TABLE reputation_events (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        delta INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        post_id INTEGER REFERENCES posts(id),
+        actor_id INTEGER REFERENCES users(id),
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX rep_user ON reputation_events (user_id, created_at);
+
+    CREATE TABLE user_badges (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        badge TEXT NOT NULL,
+        awarded_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, badge)
+    );
+
+    CREATE TABLE reports (
+        id INTEGER PRIMARY KEY,
+        post_id INTEGER NOT NULL REFERENCES posts(id),
+        reporter_id INTEGER REFERENCES users(id),
+        reason TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'actioned', 'dismissed')),
+        resolved_by INTEGER REFERENCES users(id),
+        resolved_at INTEGER,
+        resolution TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX reports_status ON reports (status, created_at);
+
+    CREATE TABLE mod_log (
+        id INTEGER PRIMARY KEY,
+        actor_id INTEGER REFERENCES users(id),
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id INTEGER NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE conversations (
+        id INTEGER PRIMARY KEY,
+        subject TEXT NOT NULL,
+        created_by INTEGER NOT NULL REFERENCES users(id),
+        created_at INTEGER NOT NULL,
+        last_message_at INTEGER NOT NULL
+    );
+    CREATE TABLE conversation_members (
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        last_read_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (conversation_id, user_id)
+    );
+    CREATE TABLE messages (
+        id INTEGER PRIMARY KEY,
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        body TEXT NOT NULL,
+        html TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX messages_conversation ON messages (conversation_id, id);
+
+    CREATE VIRTUAL TABLE search_index USING fts5(
+        title, body, author UNINDEXED, kind UNINDEXED, post_id UNINDEXED, thread_id UNINDEXED,
+        tokenize = 'porter unicode61 remove_diacritics 2'
+    );
+    SQL;
+}

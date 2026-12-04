@@ -1,0 +1,266 @@
+<?php
+
+namespace Forum\Ui\Lib;
+
+/*
+ * Agora's Markdown: a safe subset rendered on the server. Every character of the input is escaped first; only
+ * the constructs below produce tags, and links only accept http(s), mailto and same-site paths.
+ *
+ *   # Heading (h1-h3 become h3-h5)      **bold**  *italic*  ~~strike~~  `code`  ||spoiler||
+ *   ```lang fenced code```              > quote          - list / 1. list     --- rule
+ *   | table | rows |                     [text](https://url)  bare URLs       @username  :emoji:
+ *   [quote=username#123] ... [/quote]   (a quote of post 123, nestable)
+ */
+
+const EMOJI = [
+    ':+1:' => '👍', ':thumbsup:' => '👍', ':-1:' => '👎', ':heart:' => '❤️', ':smile:' => '😄', ':laughing:' => '😆',
+    ':tada:' => '🎉', ':rocket:' => '🚀', ':eyes:' => '👀', ':thinking:' => '🤔', ':fire:' => '🔥', ':100:' => '💯',
+    ':warning:' => '⚠️', ':bulb:' => '💡', ':check:' => '✅', ':x:' => '❌', ':wave:' => '👋', ':pray:' => '🙏',
+    ':bug:' => '🐛', ':sparkles:' => '✨', ':coffee:' => '☕', ':shrug:' => '🤷', ':sweat_smile:' => '😅', ':clap:' => '👏',
+];
+
+function renderMarkdown(string $text): string
+{
+    $text = str_replace(["\r\n", "\r"], "\n", $text);
+    return renderBlocks(explode("\n", $text), 0);
+}
+
+/** @param list<string> $lines */
+function renderBlocks(array $lines, int $depth): string
+{
+    $out = [];
+    $para = [];
+    $flush = function () use (&$para, &$out): void {
+        if ($para !== []) {
+            $out[] = '<p>' . implode('<br>', array_map(fn($l) => renderInline($l), $para)) . '</p>';
+            $para = [];
+        }
+    };
+
+    $n = count($lines);
+    for ($i = 0; $i < $n; $i++) {
+        $line = $lines[$i];
+        $trim = trim($line);
+
+        // Fenced code
+        if (preg_match('/^```\s*([\w+#.-]*)\s*$/', $trim, $m)) {
+            $flush();
+            $code = [];
+            for ($i++; $i < $n && trim($lines[$i]) !== '```'; $i++) {
+                $code[] = $lines[$i];
+            }
+            $lang = $m[1] !== '' ? ' class="lang-' . e($m[1]) . '" data-lang="' . e($m[1]) . '"' : '';
+            $out[] = '<pre><code' . $lang . '>' . e(implode("\n", $code)) . '</code></pre>';
+            continue;
+        }
+
+        // [quote=user#123] ... [/quote], nested quotes balanced
+        if ($depth < 4 && preg_match('/^\[quote(?:=([A-Za-z0-9_]{1,30})(?:#(\d+))?)?\]$/i', $trim, $m)) {
+            $flush();
+            $inner = [];
+            $level = 1;
+            for ($i++; $i < $n; $i++) {
+                $t = trim($lines[$i]);
+                if (preg_match('/^\[quote(=[^\]]*)?\]$/i', $t)) {
+                    $level++;
+                } elseif (strcasecmp($t, '[/quote]') === 0 && --$level === 0) {
+                    break;
+                }
+                $inner[] = $lines[$i];
+            }
+            $who = $m[1] ?? '';
+            $postId = (int) ($m[2] ?? 0);
+            $cite = '';
+            if ($who !== '') {
+                $cite = '<cite class="quote-cite"><a href="/u/' . e(strtolower($who)) . '">@' . e($who) . '</a>'
+                    . ($postId > 0 ? ' <a class="quote-jump" href="/p/' . $postId . '" title="Jump to the quoted post">said ↑</a>' : ' said')
+                    . '</cite>';
+            }
+            $out[] = '<blockquote class="post-quote"' . ($postId > 0 ? ' data-post="' . $postId . '"' : '') . '>' . $cite
+                . renderBlocks($inner, $depth + 1) . '</blockquote>';
+            continue;
+        }
+
+        if ($trim === '') {
+            $flush();
+            continue;
+        }
+
+        // Heading
+        if (preg_match('/^(#{1,3})\s+(.+)$/', $trim, $m)) {
+            $flush();
+            $level = strlen($m[1]) + 2;
+            $out[] = "<h{$level}>" . renderInline($m[2]) . "</h{$level}>";
+            continue;
+        }
+
+        // Rule
+        if (preg_match('/^(-{3,}|\*{3,})$/', $trim)) {
+            $flush();
+            $out[] = '<hr>';
+            continue;
+        }
+
+        // Blockquote
+        if (str_starts_with($trim, '>')) {
+            $flush();
+            $inner = [];
+            for (; $i < $n && str_starts_with(trim($lines[$i]), '>'); $i++) {
+                $inner[] = preg_replace('/^\s*>\s?/', '', $lines[$i]);
+            }
+            $i--;
+            $out[] = '<blockquote>' . ($depth < 4 ? renderBlocks($inner, $depth + 1) : e(implode(' ', $inner))) . '</blockquote>';
+            continue;
+        }
+
+        // Lists
+        if (preg_match('/^([-*+]|\d+[.)])\s+/', $trim, $m)) {
+            $flush();
+            $ordered = ctype_digit($m[1][0]);
+            $items = [];
+            for (; $i < $n && preg_match('/^\s*([-*+]|\d+[.)])\s+(.*)$/', $lines[$i], $lm); $i++) {
+                $item = $lm[2];
+                $checkbox = '';
+                if (preg_match('/^\[( |x|X)\]\s+(.*)$/', $item, $cm)) {
+                    $checkbox = '<input type="checkbox" disabled' . ($cm[1] !== ' ' ? ' checked' : '') . '> ';
+                    $item = $cm[2];
+                }
+                $items[] = '<li>' . $checkbox . renderInline($item) . '</li>';
+            }
+            $i--;
+            $tag = $ordered ? 'ol' : 'ul';
+            $start = $ordered && (int) $m[1] > 1 ? ' start="' . (int) $m[1] . '"' : '';
+            $out[] = "<{$tag}{$start}>" . implode('', $items) . "</{$tag}>";
+            continue;
+        }
+
+        // Table: header row, separator row, body rows
+        if (str_starts_with($trim, '|') && $i + 1 < $n && preg_match('/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/', trim($lines[$i + 1]))) {
+            $flush();
+            $aligns = array_map(
+                fn($c) => str_starts_with(trim($c), ':') && str_ends_with(trim($c), ':') ? 'center' : (str_ends_with(trim($c), ':') ? 'right' : ''),
+                tableCells($lines[$i + 1])
+            );
+            $head = tableCells($line);
+            $html = '<div class="md-table"><table><thead><tr>';
+            foreach ($head as $k => $c) {
+                $html .= '<th' . (($aligns[$k] ?? '') !== '' ? ' style="text-align:' . $aligns[$k] . '"' : '') . '>' . renderInline($c) . '</th>';
+            }
+            $html .= '</tr></thead><tbody>';
+            for ($i += 2; $i < $n && str_starts_with(trim($lines[$i]), '|'); $i++) {
+                $html .= '<tr>';
+                foreach (tableCells($lines[$i]) as $k => $c) {
+                    $html .= '<td' . (($aligns[$k] ?? '') !== '' ? ' style="text-align:' . $aligns[$k] . '"' : '') . '>' . renderInline($c) . '</td>';
+                }
+                $html .= '</tr>';
+            }
+            $i--;
+            $out[] = $html . '</tbody></table></div>';
+            continue;
+        }
+
+        $para[] = $trim;
+    }
+    $flush();
+    return implode("\n", $out);
+}
+
+/** @return list<string> */
+function tableCells(string $line): array
+{
+    $line = trim($line);
+    $line = preg_replace('/^\||\|$/', '', $line);
+    return array_map('trim', explode('|', $line));
+}
+
+function renderInline(string $text): string
+{
+    // Pull out code spans first so nothing inside them is formatted.
+    $slots = [];
+    $text = preg_replace_callback('/`([^`\n]+)`/', function ($m) use (&$slots) {
+        $slots[] = '<code>' . e($m[1]) . '</code>';
+        return "\x01" . (count($slots) - 1) . "\x02";
+    }, $text);
+
+    // Links [text](url) before escaping so the URL survives intact; text is rendered recursively.
+    $text = preg_replace_callback('/\[([^\]\n]{1,200})\]\(([^)\s]{1,500})\)/', function ($m) use (&$slots) {
+        $url = safeUrl($m[2]);
+        if ($url === null) {
+            return $m[0];
+        }
+        $external = !str_starts_with($url, '/');
+        $slots[] = '<a href="' . e($url) . '"' . ($external ? ' rel="nofollow ugc noopener" target="_blank"' : '') . '>' . renderInline($m[1]) . '</a>';
+        return "\x01" . (count($slots) - 1) . "\x02";
+    }, $text);
+
+    // Bare URLs
+    $text = preg_replace_callback('~\bhttps?://[^\s<>"\x01\x02]+[^\s<>"\x01\x02.,;:!?)\]]~i', function ($m) use (&$slots) {
+        $label = strlen($m[0]) > 60 ? substr($m[0], 0, 57) . '…' : $m[0];
+        $slots[] = '<a href="' . e($m[0]) . '" rel="nofollow ugc noopener" target="_blank">' . e($label) . '</a>';
+        return "\x01" . (count($slots) - 1) . "\x02";
+    }, $text);
+
+    $text = e($text);
+
+    $text = preg_replace('/\*\*(.+?)\*\*/s', '<strong>$1</strong>', $text);
+    $text = preg_replace('/(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/s', '<em>$1</em>', $text);
+    $text = preg_replace('/(?<![\w])_(?!\s)(.+?)(?<!\s)_(?![\w])/s', '<em>$1</em>', $text);
+    $text = preg_replace('/~~(.+?)~~/s', '<del>$1</del>', $text);
+    $text = preg_replace('/\|\|(.+?)\|\|/s', '<span class="spoiler" tabindex="0" title="Spoiler: click to reveal">$1</span>', $text);
+    $text = preg_replace('/(^|[^\w@\/])@([A-Za-z0-9_]{2,30})\b/', '$1<a class="mention" href="/u/$2">@$2</a>', $text);
+    $text = strtr($text, EMOJI);
+
+    return preg_replace_callback("/\x01(\d+)\x02/", fn($m) => $slots[(int) $m[1]], $text);
+}
+
+function safeUrl(string $url): ?string
+{
+    $url = html_entity_decode($url, ENT_QUOTES);
+    if (preg_match('~^(https?://|mailto:)~i', $url)) {
+        return $url;
+    }
+    if (str_starts_with($url, '/') && !str_starts_with($url, '//')) {
+        return $url;
+    }
+    return null;
+}
+
+function e(string $s): string
+{
+    return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+/**
+ * What a post body refers to, for notifications and the spam check.
+ * @return array{mentions: list<string>, quotes: list<int>, links: int, codeBlocks: int}
+ */
+function analyzeMarkdown(string $text): array
+{
+    $noCode = preg_replace('/```.*?```/s', '', $text);
+    $noCode = preg_replace('/`[^`\n]+`/', '', $noCode);
+    preg_match_all('/(?:^|[^\w@\/])@([A-Za-z0-9_]{2,30})\b/', $noCode, $m);
+    preg_match_all('/\[quote=[A-Za-z0-9_]+#(\d+)\]/i', $text, $q);
+    preg_match_all('~https?://~i', $noCode, $l);
+    return [
+        'mentions' => array_values(array_unique(array_map('strtolower', $m[1]))),
+        'quotes' => array_values(array_unique(array_map('intval', $q[1]))),
+        'links' => count($l[0]),
+        'codeBlocks' => substr_count($text, '```') >> 1,
+    ];
+}
+
+/** Plain text for the search index and for excerpts. */
+function plainText(string $markdown): string
+{
+    $t = preg_replace('/\[quote[^\]]*\].*?\[\/quote\]/is', ' ', $markdown);
+    $t = preg_replace('/```[\w+#.-]*\n?/', ' ', $t);
+    $t = preg_replace('/\[([^\]]+)\]\([^)]+\)/', '$1', $t);
+    $t = preg_replace('/[*~`#>|]+/', ' ', $t);
+    return trim(preg_replace('/\s+/', ' ', $t));
+}
+
+function excerpt(string $markdown, int $length = 180): string
+{
+    $t = strtr(plainText($markdown), EMOJI);
+    return mb_strlen($t) > $length ? rtrim(mb_substr($t, 0, $length - 1)) . '…' : $t;
+}

@@ -1,0 +1,84 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Data\{categoryTree, forumStats, leaderboard, onlineUsers, trendingTags};
+use function Forum\Ui\Lib\shortNum;
+
+/** The right-hand column of the feed pages: numbers, trending tags, top people this week, who is online. */
+function ForumSidebar(?array $viewer, array $trending = []): mixed
+{
+    $stats = forumStats();
+    $tags = $trending !== [] ? $trending : trendingTags($viewer, 12);
+    $top = leaderboard('week', 5);
+    $online = onlineUsers();
+
+    return (
+        <aside class="sidebar" aria-label="Forum overview">
+            {$viewer === null ? (
+                <section class="side-card side-cta">
+                    <h2>New here?</h2>
+                    <p>Agora is a community for people who build for the web. Ask questions, share projects, earn reputation.</p>
+                    <a class="btn btn-primary" href="/signup">Create an account</a>
+                </section>
+            ) : null}
+            <section class="side-card">
+                <h2>Forum</h2>
+                <div class="stat-grid">
+                    <Stat label="threads" value={shortNum($stats['threads'])} />
+                    <Stat label="posts" value={shortNum($stats['posts'])} />
+                    <Stat label="members" value={shortNum($stats['users'])} />
+                    <Stat label="solved" value={shortNum($stats['solved'])} />
+                </div>
+                <p class="muted small">{$stats['postsToday']} posts in the last 24 hours.{$stats['newest'] !== null ? ' Newest member: ' : ''}{$stats['newest'] !== null ? <a href={'/u/' . strtolower($stats['newest']['username'])}>{$stats['newest']['name']}</a> : null}</p>
+            </section>
+            <section class="side-card">
+                <h2>Trending tags</h2>
+                <div class="tag-cloud">
+                    {array_map(fn($t) => <a class="tag" href={'/tag/' . rawurlencode($t['name'])} title={$t['count'] . ' threads, ' . $t['recent'] . ' in the last two weeks'}>#{$t['name']} <span class="tag-count">{$t['count']}</span></a>, $tags)}
+                </div>
+            </section>
+            <section class="side-card">
+                <h2>Top this week <a class="side-more" href="/leaderboard">all →</a></h2>
+                <ol class="mini-board">
+                    {array_map(fn($u) => (
+                        <li>
+                            <UserLink user={$u} size="xs" />
+                            <span class="gain">+{$u['gained']}</span>
+                        </li>
+                    ), $top)}
+                </ol>
+            </section>
+            <section class="side-card">
+                <h2>Online now <span class="muted">({count($online)})</span></h2>
+                <div class="online">
+                    {array_map(fn($u) => <Avatar name={$u['name']} hue={$u['hue']} size="sm" username={$u['username']} />, $online)}
+                </div>
+            </section>
+        </aside>
+    );
+}
+
+/** Category cards for /categories and the home page's header strip. */
+function CategoryGrid(array $tree): mixed
+{
+    return (
+        <div class="category-grid">
+            {array_map(fn($c) => (
+                <section class="category-card" style={'--c: ' . $c['color']}>
+                    <h2><a href={'/c/' . $c['slug']}>{$c['name']}</a>{$c['staffOnly'] ? <span class="role role-mod">staff</span> : null}</h2>
+                    <p>{$c['description']}</p>
+                    {count($c['children']) > 0 ? (
+                        <ul class="subcats">
+                            {array_map(fn($s) => <li><a href={'/c/' . $s['slug']} style={'--c: ' . $s['color']}><span class="cat-dot"></span>{$s['name']}</a> <span class="muted">{$s['threadCount']}</span></li>, $c['children'])}
+                        </ul>
+                    ) : null}
+                    <div class="category-foot">
+                        <span>{shortNum($c['threadCount'])} threads · {shortNum($c['postCount'])} posts</span>
+                        {$c['latest'] !== null ? <a class="latest" href={'/t/' . $c['latest']['id']}>Latest: {$c['latest']['title']}</a> : null}
+                    </div>
+                </section>
+            ), $tree)}
+        </div>
+    );
+}

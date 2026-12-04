@@ -1,0 +1,52 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\{Avatar, RoleBadge, TrustBadge};
+use function Forum\Ui\Data\leaderboard as leaderboardData;
+use function Forum\Ui\Lib\shortNum;
+
+function Leaderboard(string $period = 'week'): mixed
+{
+    $period = in_array($period, ['week', 'month', 'all'], true) ? $period : 'week';
+    $rows = leaderboardData($period, 50);
+    Page::title('Leaderboard · Agora');
+    $podium = array_slice($rows, 0, 3);
+    return (
+        <div class="content-narrow">
+            <div class="page-head">
+                <h1>Leaderboard</h1>
+                <nav class="tabs small" aria-label="Period">
+                    {array_map(fn($p) => <a class={$period === $p[0] ? 'tab on' : 'tab'} href={'/leaderboard?period=' . $p[0]}>{$p[1]}</a>, [['week', 'This week'], ['month', 'This month'], ['all', 'All time']])}
+                </nav>
+            </div>
+            <div class="podium">
+                {array_map(fn($i) => (
+                    <a class={'podium-step step-' . ($i + 1)} href={'/u/' . strtolower($podium[$i]['username'])}>
+                        <span class="podium-medal">{['🥇', '🥈', '🥉'][$i]}</span>
+                        <Avatar name={$podium[$i]['name']} hue={$podium[$i]['hue']} size="lg" />
+                        <strong>{$podium[$i]['name']}</strong>
+                        <span class="gain">+{shortNum($podium[$i]['gained'])}</span>
+                    </a>
+                ), array_keys($podium))}
+            </div>
+            <table class="table board">
+                <thead><tr><th class="num">#</th><th>Member</th><th>Trust</th><th class="num">{$period === 'all' ? 'Reputation' : 'Gained'}</th><th class="num">Posts</th><th class="num">Solutions</th></tr></thead>
+                <tbody>
+                    {array_map(fn($i) => (
+                        <tr>
+                            <td class="num">{$i + 1}</td>
+                            <td><a class="user-link" href={'/u/' . strtolower($rows[$i]['username'])}><Avatar name={$rows[$i]['name']} hue={$rows[$i]['hue']} size="sm" /> {$rows[$i]['name']}</a> <RoleBadge role={$rows[$i]['role']} /></td>
+                            <td><TrustBadge trust={$rows[$i]['trust']} /></td>
+                            <td class="num pos">+{shortNum($rows[$i]['gained'])}</td>
+                            <td class="num">{$rows[$i]['postCount']}</td>
+                            <td class="num">{$rows[$i]['solutionCount']}</td>
+                        </tr>
+                    ), array_keys($rows))}
+                </tbody>
+            </table>
+        </div>
+    );
+}

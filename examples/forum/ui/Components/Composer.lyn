@@ -1,0 +1,420 @@
+<?php
+
+namespace Forum\Ui\Components;
+
+use function Forum\Ui\Actions\{mentionSuggestions, previewMarkdown, replyToThread, similarTo, startThread};
+use function Forum\Ui\Lib\initials;
+
+/*
+ * The editors: the reply box under a thread and the new-thread form. Both have a Markdown toolbar, a preview
+ * rendered by the server's own Markdown code, @mention autocomplete, Ctrl/Cmd+Enter to send, and a draft saved
+ * to localStorage on every keystroke (offered back when the box is focused again).
+ *
+ * The text helpers below are plain PHP that Lyn also compiles to JavaScript, so the toolbar works on the text
+ * without a server round trip. Offsets are the textarea's (UTF-16), which is also what the browser's substr()
+ * uses.
+ */
+
+/** Wraps the selected text (or a placeholder) in $before/$after. */
+function wrapSel(string $text, int $start, int $end, string $before, string $after, string $placeholder): string
+{
+    $sel = substr($text, $start, $end - $start);
+    return substr($text, 0, $start) . $before . ($sel !== '' ? $sel : $placeholder) . $after . substr($text, $end);
+}
+
+/** Starts every selected line (or the current line) with $prefix, e.g. "> " or "- ". */
+function prefixLines(string $text, int $start, int $end, string $prefix): string
+{
+    $lineStart = $start;
+    while ($lineStart > 0 && substr($text, $lineStart - 1, 1) !== "\n") {
+        $lineStart = $lineStart - 1;
+    }
+    $block = substr($text, $lineStart, max(0, $end - $lineStart));
+    $lines = explode("\n", $block === '' ? '' : $block);
+    return substr($text, 0, $lineStart) . implode("\n", array_map(fn($l) => $prefix . $l, $lines)) . substr($text, max($end, $lineStart));
+}
+
+/** The partial @name being typed just before the caret, or '-' when the caret isn't in a mention. */
+function mentionToken(string $text, int $caret): string
+{
+    $parts = explode('@', substr($text, 0, $caret));
+    $n = count($parts);
+    if ($n < 2) {
+        return '-';
+    }
+    $tok = $parts[$n - 1];
+    $prev = substr($parts[$n - 2], -1);
+    $okPrev = $parts[$n - 2] === '' || $prev === ' ' || $prev === "\n" || $prev === '(';
+    return $okPrev && strlen($tok) <= 20 && !str_contains($tok, ' ') && !str_contains($tok, "\n") ? $tok : '-';
+}
+
+/** Replaces the partial mention before the caret with @username. */
+function completeMention(string $text, int $caret, string $username): string
+{
+    $tok = mentionToken($text, $caret);
+    $at = $caret - strlen($tok) - 1;
+    return substr($text, 0, $at) . '@' . $username . ' ' . substr($text, $caret);
+}
+
+function Composer(int $threadId, bool $signedIn, bool $locked, bool $staff, bool $suspended, int $trust, string $title): mixed
+{
+    $body = context('draft', '');
+    $replyTo = context('replyTo', ['id' => 0, 'number' => 0, 'username' => '']);
+    $tab = state('write');
+    $busy = state(false);
+    $error = state('');
+    $mentions = state([]);
+    $mentionAt = state(-1);
+    $mentionTimer = state(0);
+    $restorable = state('');
+    $draftKey = 'agora:draft:' . $threadId;
+    $length = mb_strlen($body);
+
+    if (!$signedIn) {
+        return (
+            <div class="composer composer-guest" id="reply">
+                <p><strong>Join the conversation.</strong> <a href={'/login?next=/t/' . $threadId}>Sign in</a> or <a href="/signup">create an account</a> to reply.</p>
+            </div>
+        );
+    }
+    if ($locked && !$staff) {
+        return <div class="composer composer-locked" id="reply">🔒 This thread is locked. New replies are closed.</div>;
+    }
+    if ($suspended) {
+        return <div class="composer composer-locked" id="reply">Your account is suspended, so you can’t reply right now.</div>;
+    }
+
+    return (
+        <form class="composer" id="reply" onSubmit={(e) => {
+            e.preventDefault();
+            $busy = true;
+            $error = '';
+            try {
+                $r = replyToThread($threadId, $body, $replyTo['id']);
+                localStorage.removeItem($draftKey);
+                $body = '';
+                $replyTo = ['id' => 0, 'number' => 0, 'username' => ''];
+                $tab = 'write';
+                navigate($r['url']);
+            } catch (\Throwable $ex) {
+                $error = $ex->getMessage();
+            }
+            $busy = false;
+        }}>
+            <div class="composer-head">
+                <h2 class="composer-title">Reply to “{$title}”</h2>
+                {$replyTo['id'] > 0 ? (
+                    <span class="replying-to">↩ replying to @{$replyTo['username']} #{$replyTo['number']}
+                        <button type="button" class="link-btn" aria-label="Reply to the thread instead" onClick={() => $replyTo = ['id' => 0, 'number' => 0, 'username' => '']}>✕</button>
+                    </span>
+                ) : null}
+            </div>
+
+            {$restorable !== '' ? (
+                <div class="flash flash-info">
+                    You have an unsent draft here.
+                    <button type="button" class="link-btn" onClick={() => { $body = $restorable; $restorable = ''; }}>Restore it</button>
+                    <button type="button" class="link-btn" onClick={() => { localStorage.removeItem($draftKey); $restorable = ''; }}>Discard</button>
+                </div>
+            ) : null}
+
+            <div class="editor">
+                <div class="editor-tabs" role="tablist">
+                    <button type="button" role="tab" aria-selected={$tab === 'write' ? 'true' : 'false'} class={$tab === 'write' ? 'tab on' : 'tab'} onClick={() => $tab = 'write'}>Write</button>
+                    <button type="button" role="tab" aria-selected={$tab === 'preview' ? 'true' : 'false'} class={$tab === 'preview' ? 'tab on' : 'tab'} onClick={() => {
+                        $tab = 'preview';
+                        $pv = document.getElementById('composer-preview');
+                        $pv->innerHTML = '<p class="muted">Rendering…</p>';
+                        $pv->innerHTML = previewMarkdown($body);
+                    }}>Preview</button>
+                    <div class="toolbar" role="toolbar" aria-label="Formatting" hidden={$tab !== 'write'}>
+                        <button type="button" title="Bold (wraps the selection)" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '**', '**', 'bold text'); }}><b>B</b></button>
+                        <button type="button" title="Italic" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '*', '*', 'italic text'); }}><i>I</i></button>
+                        <button type="button" title="Strikethrough" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '~~', '~~', 'struck'); }}><s>S</s></button>
+                        <button type="button" title="Inline code" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '`', '`', 'code'); }}>{'</>'}</button>
+                        <button type="button" title="Code block" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, "\n```php\n", "\n```\n", '// code'); }}>{'{ }'}</button>
+                        <button type="button" title="Link" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '[', '](https://)', 'link text'); }}>🔗</button>
+                        <button type="button" title="Quote the selected lines" onClick={() => { $ta = document.getElementById('composer-body'); $body = prefixLines($body, $ta->selectionStart, $ta->selectionEnd, '> '); }}>❝</button>
+                        <button type="button" title="Bulleted list" onClick={() => { $ta = document.getElementById('composer-body'); $body = prefixLines($body, $ta->selectionStart, $ta->selectionEnd, '- '); }}>•</button>
+                        <button type="button" title="Spoiler" onClick={() => { $ta = document.getElementById('composer-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '||', '||', 'hidden text'); }}>▒</button>
+                    </div>
+                </div>
+
+                <div class="editor-surface" hidden={$tab !== 'write'}>
+                    <label class="sr-only" for="composer-body">Your reply</label>
+                    <textarea id="composer-body" class="editor-textarea" rows="7" placeholder="Write a reply… Markdown works. @ to mention, Ctrl+Enter to send."
+                        value={$body}
+                        onFocus={() => {
+                            if ($body === '' && $restorable === '') {
+                                $saved = localStorage.getItem($draftKey);
+                                if ($saved !== null && $saved !== '') {
+                                    $restorable = $saved;
+                                }
+                            }
+                        }}
+                        onInput={(e) => {
+                            $body = e.target.value;
+                            localStorage.setItem($draftKey, $body);
+                            $tok = mentionToken($body, e.target.selectionStart);
+                            clearTimeout($mentionTimer);
+                            if ($tok === '-') {
+                                $mentions = [];
+                            } else {
+                                $mentionTimer = setTimeout(function () use ($tok) {
+                                    $mentions = mentionSuggestions($tok);
+                                    $mentionAt = 0;
+                                }, 150);
+                            }
+                        }}
+                        onKeyDown={(e) => {
+                            if (count($mentions) > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                                e.preventDefault();
+                                $mentionAt = e.key === 'ArrowDown' ? min(count($mentions) - 1, $mentionAt + 1) : max(0, $mentionAt - 1);
+                            } elseif (count($mentions) > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                                e.preventDefault();
+                                $body = completeMention($body, e.target.selectionStart, $mentions[$mentionAt]['username']);
+                                $mentions = [];
+                            } elseif (count($mentions) > 0 && e.key === 'Escape') {
+                                $mentions = [];
+                            } elseif ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                document.getElementById('composer-submit').click();
+                            }
+                        }}></textarea>
+                    {count($mentions) > 0 ? (
+                        <ul class="mention-list" role="listbox" aria-label="People">
+                            {array_map(fn($i) => (
+                                <li role="option" aria-selected={$i === $mentionAt ? 'true' : 'false'} class={$i === $mentionAt ? 'active' : ''}
+                                    onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        $ta = document.getElementById('composer-body');
+                                        $body = completeMention($body, $ta->selectionStart, $mentions[$i]['username']);
+                                        $mentions = [];
+                                    }}>
+                                    <span class="avatar avatar-xs" style={'--h: ' . $mentions[$i]['hue']}>{initials($mentions[$i]['name'])}</span>
+                                    <strong>@{$mentions[$i]['username']}</strong> <span class="muted">{$mentions[$i]['name']}</span>
+                                </li>
+                            ), array_keys($mentions))}
+                        </ul>
+                    ) : null}
+                </div>
+                <div id="composer-preview" class="editor-preview md" hidden={$tab !== 'preview'} aria-live="polite"></div>
+            </div>
+
+            {$error !== '' ? <div class="flash flash-danger" role="alert">{$error}</div> : null}
+
+            <div class="composer-foot">
+                <span class={$length > 19000 ? 'counter warn' : 'counter'}>{$length} / 20000</span>
+                {$trust === 0 ? <span class="hint">New members wait 30 s between posts and can add 2 links.</span> : null}
+                <span class="spacer"></span>
+                {$body !== '' ? <button type="button" class="btn btn-ghost btn-sm" onClick={() => { if (confirm('Discard this reply?')) { $body = ''; localStorage.removeItem($draftKey); $replyTo = ['id' => 0, 'number' => 0, 'username' => '']; } }}>Discard</button> : null}
+                <button id="composer-submit" type="submit" class="btn btn-primary" disabled={$busy || mb_strlen(trim($body)) < 8}>{$busy ? 'Posting…' : 'Post reply'}</button>
+            </div>
+        </form>
+    );
+}
+
+/** The new-thread form. Poll option inputs are written out one by one: see feedback1.md, item 8. */
+function NewThreadForm(array $categories, int $initialCategory, int $trust, array $knownTags): mixed
+{
+    $title = state('');
+    $categoryId = state($initialCategory);
+    $tags = state([]);
+    $tagInput = state('');
+    $body = state('');
+    $tab = state('write');
+    $similar = state([]);
+    $simTimer = state(0);
+    $pollOn = state(false);
+    $pollQ = state('');
+    $opts = state(['', '', '', '', '', '']);
+    $optCount = state(2);
+    $pollMultiple = state(false);
+    $pollDays = state(0);
+    $error = state('');
+    $busy = state(false);
+    $restorable = state(false);
+    $tagMatches = array_slice(array_values(array_filter($knownTags, fn($t) => $tagInput !== '' && str_starts_with($t, strtolower(trim($tagInput))) && !in_array($t, $tags))), 0, 6);
+    $selected = array_values(array_filter($categories, fn($c) => $c['id'] === $categoryId));
+    $isQa = count($selected) > 0 && $selected[0]['qa'];
+    $titleLen = mb_strlen(trim($title));
+
+    return (
+        <form class="new-thread" onSubmit={(e) => {
+            e.preventDefault();
+            $busy = true;
+            $error = '';
+            try {
+                $url = startThread($categoryId, $title, $body, $tags, ['enabled' => $pollOn, 'question' => $pollQ, 'options' => array_slice($opts, 0, $optCount), 'multiple' => $pollMultiple, 'days' => $pollDays]);
+                localStorage.removeItem('agora:draft:new');
+                navigate($url);
+            } catch (\Throwable $ex) {
+                $error = $ex->getMessage();
+                $busy = false;
+            }
+        }}>
+            {$restorable ? (
+                <div class="flash flash-info">
+                    You have an unsent thread draft.
+                    <button type="button" class="link-btn" onClick={() => {
+                        $d = json_decode(strval(localStorage.getItem('agora:draft:new')), true);
+                        $title = $d['title'] ?? '';
+                        $body = $d['body'] ?? '';
+                        $restorable = false;
+                    }}>Restore it</button>
+                    <button type="button" class="link-btn" onClick={() => { localStorage.removeItem('agora:draft:new'); $restorable = false; }}>Discard</button>
+                </div>
+            ) : null}
+
+            <div class="field">
+                <label for="nt-title">Title</label>
+                <input id="nt-title" class="input input-lg" maxlength="120" placeholder="What is your question or topic? Be specific." value={$title}
+                    onFocus={() => {
+                        if ($title === '' && $body === '') {
+                            $saved = localStorage.getItem('agora:draft:new');
+                            $restorable = $saved !== null && $saved !== '';
+                        }
+                    }}
+                    onInput={(e) => {
+                        $title = e.target.value;
+                        localStorage.setItem('agora:draft:new', json_encode(['title' => $title, 'body' => $body]));
+                        clearTimeout($simTimer);
+                        $typed = $title;
+                        $simTimer = setTimeout(function () use ($typed) {
+                            $found = similarTo($typed);
+                            if ($typed === $title) {
+                                $similar = $found;
+                            }
+                        }, 350);
+                    }} />
+                <div class="field-foot">
+                    <span class={$titleLen > 0 && $titleLen < 10 ? 'hint warn' : 'hint'}>{$titleLen > 0 && $titleLen < 10 ? 'At least 10 characters' : 'A good title is a question someone would search for.'}</span>
+                    <span class="counter">{$titleLen} / 120</span>
+                </div>
+                {count($similar) > 0 ? (
+                    <div class="similar">
+                        <div class="similar-head">Similar threads. Your answer may already be here:</div>
+                        <ul>
+                            {array_map(fn($s) => (
+                                <li><a href={'/t/' . $s['id']} target="_blank">{$s['title']}</a> <span class="muted">{$s['replies']} replies{$s['solved'] ? ' · ✓ solved' : ''}</span></li>
+                            ), $similar)}
+                        </ul>
+                    </div>
+                ) : null}
+            </div>
+
+            <div class="field-row">
+                <div class="field">
+                    <label for="nt-cat">Category</label>
+                    <select id="nt-cat" class="input" value={strval($categoryId)} onChange={(e) => $categoryId = intval(e.target.value)}>
+                        <option value="0">Choose a category…</option>
+                        {array_map(fn($c) => <option value={$c['id']} disabled={!$c['allowed']}>{$c['label']}{$c['allowed'] ? '' : ' (trust level ' . $c['minTrust'] . ')'}</option>, $categories)}
+                    </select>
+                    {$isQa ? <div class="hint">Question category: you can mark the reply that solves it.</div> : null}
+                </div>
+                <div class="field">
+                    <label for="nt-tags">Tags <span class="muted">(up to 5)</span></label>
+                    <div class="tag-input">
+                        {array_map(fn($t) => (
+                            <span class="tag tag-removable">#{$t}<button type="button" aria-label={'Remove tag ' . $t} onClick={() => $tags = array_values(array_filter($tags, fn($x) => $x !== $t))}>×</button></span>
+                        ), $tags)}
+                        <input id="nt-tags" placeholder={count($tags) < 5 ? 'type, then Enter' : ''} disabled={count($tags) >= 5} value={$tagInput}
+                            onInput={(e) => $tagInput = e.target.value}
+                            onKeyDown={(e) => {
+                                $clean = strtolower(trim(str_replace([',', '#', ' '], ['', '', '-'], $tagInput)));
+                                if ((e.key === 'Enter' || e.key === ',') && $clean !== '') {
+                                    e.preventDefault();
+                                    if (!in_array($clean, $tags) && count($tags) < 5) {
+                                        $tags[] = $clean;
+                                    }
+                                    $tagInput = '';
+                                } elseif (e.key === 'Backspace' && $tagInput === '' && count($tags) > 0) {
+                                    array_pop($tags);
+                                }
+                            }} />
+                    </div>
+                    {count($tagMatches) > 0 ? (
+                        <div class="tag-suggest">
+                            {array_map(fn($t) => <button type="button" class="tag" onClick={() => { $tags[] = $t; $tagInput = ''; }}>#{$t}</button>, $tagMatches)}
+                        </div>
+                    ) : null}
+                </div>
+            </div>
+
+            <div class="editor">
+                <div class="editor-tabs" role="tablist">
+                    <button type="button" role="tab" aria-selected={$tab === 'write' ? 'true' : 'false'} class={$tab === 'write' ? 'tab on' : 'tab'} onClick={() => $tab = 'write'}>Write</button>
+                    <button type="button" role="tab" aria-selected={$tab === 'preview' ? 'true' : 'false'} class={$tab === 'preview' ? 'tab on' : 'tab'} onClick={() => {
+                        $tab = 'preview';
+                        $pv = document.getElementById('nt-preview');
+                        $pv->innerHTML = previewMarkdown($body);
+                    }}>Preview</button>
+                    <div class="toolbar" role="toolbar" aria-label="Formatting" hidden={$tab !== 'write'}>
+                        <button type="button" title="Bold" onClick={() => { $ta = document.getElementById('nt-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '**', '**', 'bold text'); }}><b>B</b></button>
+                        <button type="button" title="Italic" onClick={() => { $ta = document.getElementById('nt-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '*', '*', 'italic text'); }}><i>I</i></button>
+                        <button type="button" title="Inline code" onClick={() => { $ta = document.getElementById('nt-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '`', '`', 'code'); }}>{'</>'}</button>
+                        <button type="button" title="Code block" onClick={() => { $ta = document.getElementById('nt-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, "\n```\n", "\n```\n", 'code'); }}>{'{ }'}</button>
+                        <button type="button" title="Link" onClick={() => { $ta = document.getElementById('nt-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, '[', '](https://)', 'link text'); }}>🔗</button>
+                        <button type="button" title="Quote" onClick={() => { $ta = document.getElementById('nt-body'); $body = prefixLines($body, $ta->selectionStart, $ta->selectionEnd, '> '); }}>❝</button>
+                        <button type="button" title="List" onClick={() => { $ta = document.getElementById('nt-body'); $body = prefixLines($body, $ta->selectionStart, $ta->selectionEnd, '- '); }}>•</button>
+                        <button type="button" title="Table" onClick={() => { $ta = document.getElementById('nt-body'); $body = wrapSel($body, $ta->selectionStart, $ta->selectionEnd, "\n| Column | Column |\n| --- | --- |\n| ", " | |\n", 'cell'); }}>▦</button>
+                    </div>
+                </div>
+                <div class="editor-surface" hidden={$tab !== 'write'}>
+                    <label class="sr-only" for="nt-body">Body</label>
+                    <textarea id="nt-body" class="editor-textarea" rows="12" placeholder="Describe it. What did you try? What happened? What did you expect? Code blocks help a lot."
+                        value={$body}
+                        onInput={(e) => {
+                            $body = e.target.value;
+                            localStorage.setItem('agora:draft:new', json_encode(['title' => $title, 'body' => $body]));
+                        }}
+                        onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                document.getElementById('nt-submit').click();
+                            }
+                        }}></textarea>
+                </div>
+                <div id="nt-preview" class="editor-preview md" hidden={$tab !== 'preview'}></div>
+            </div>
+
+            <div class="poll-builder">
+                <label class="check">
+                    <input type="checkbox" checked={$pollOn} disabled={$trust < 1} onChange={(e) => $pollOn = e.target.checked} />
+                    Add a poll {$trust < 1 ? <span class="muted">(unlocks at trust level 1)</span> : null}
+                </label>
+                <div class="poll-fields" hidden={!$pollOn}>
+                    <input class="input" placeholder="Poll question" value={$pollQ} onInput={(e) => $pollQ = e.target.value} />
+                    <input class="input" placeholder="Option 1" value={$opts[0]} onInput={(e) => $opts[0] = e.target.value} />
+                    <input class="input" placeholder="Option 2" value={$opts[1]} onInput={(e) => $opts[1] = e.target.value} />
+                    <input class="input" placeholder="Option 3" hidden={$optCount < 3} value={$opts[2]} onInput={(e) => $opts[2] = e.target.value} />
+                    <input class="input" placeholder="Option 4" hidden={$optCount < 4} value={$opts[3]} onInput={(e) => $opts[3] = e.target.value} />
+                    <input class="input" placeholder="Option 5" hidden={$optCount < 5} value={$opts[4]} onInput={(e) => $opts[4] = e.target.value} />
+                    <input class="input" placeholder="Option 6" hidden={$optCount < 6} value={$opts[5]} onInput={(e) => $opts[5] = e.target.value} />
+                    <div class="poll-builder-row">
+                        <button type="button" class="btn btn-sm" disabled={$optCount >= 6} onClick={() => $optCount = $optCount + 1}>+ Option</button>
+                        <button type="button" class="btn btn-sm btn-ghost" disabled={$optCount <= 2} onClick={() => { $opts[$optCount - 1] = ''; $optCount = $optCount - 1; }}>− Option</button>
+                        <label class="check"><input type="checkbox" checked={$pollMultiple} onChange={(e) => $pollMultiple = e.target.checked} /> Allow several choices</label>
+                        <label>Closes
+                            <select class="input input-sm" value={strval($pollDays)} onChange={(e) => $pollDays = intval(e.target.value)}>
+                                <option value="0">never</option>
+                                <option value="1">in 1 day</option>
+                                <option value="3">in 3 days</option>
+                                <option value="7">in a week</option>
+                                <option value="30">in a month</option>
+                            </select>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            {$error !== '' ? <div class="flash flash-danger" role="alert">{$error}</div> : null}
+
+            <div class="composer-foot">
+                <span class="hint">Markdown works. Ctrl+Enter to post.</span>
+                <span class="spacer"></span>
+                <button id="nt-submit" type="submit" class="btn btn-primary" disabled={$busy || $titleLen < 10 || $categoryId === 0 || mb_strlen(trim($body)) < 8}>{$busy ? 'Posting…' : 'Start thread'}</button>
+            </div>
+        </form>
+    );
+}

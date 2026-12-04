@@ -1,0 +1,141 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+/*
+ * Notifications. Types: reply (to your thread), reply_post (to your post), quote, mention, watching (new post
+ * in a watched thread), reaction, accepted, badge, trust, mod. A user gets at most one notification per post,
+ * the most specific one, and nothing for their own actions or for threads they muted. Reactions on the same post
+ * collapse into one unread notification.
+ */
+
+const NOTIFY_PRIORITY = ['mention' => 5, 'quote' => 4, 'reply_post' => 3, 'reply' => 2, 'watching' => 1];
+
+function notify(int $userId, string $type, ?int $actorId, ?int $threadId, ?int $postId, string $detail = ''): void
+{
+    if ($actorId !== null && $actorId === $userId) {
+        return;
+    }
+    run('INSERT INTO notifications (user_id, type, actor_id, thread_id, post_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [$userId, $type, $actorId, $threadId, $postId, $detail, now()]);
+}
+
+/**
+ * Fans out the notifications for a new post: everyone it mentions, quotes or replies to, the thread's author,
+ * and the thread's watchers, each once with the most specific reason.
+ * @param array{mentions: list<string>, quotes: list<int>} $refs
+ */
+function notifyNewPost(array $post, array $thread, array $refs, ?int $at = null): void
+{
+    $authorId = (int) $post['user_id'];
+    $targets = [];
+    $want = function (int $uid, string $type) use (&$targets): void {
+        if (!isset($targets[$uid]) || NOTIFY_PRIORITY[$type] > NOTIFY_PRIORITY[$targets[$uid]]) {
+            $targets[$uid] = $type;
+        }
+    };
+
+    if ($refs['mentions'] !== []) {
+        foreach (rows('SELECT id, notify_mentions FROM users WHERE username IN (' . marks($refs['mentions']) . ')', $refs['mentions']) as $u) {
+            if ((int) $u['notify_mentions'] === 1) {
+                $want((int) $u['id'], 'mention');
+            }
+        }
+    }
+    if ($refs['quotes'] !== []) {
+        foreach (rows('SELECT user_id FROM posts WHERE id IN (' . marks($refs['quotes']) . ')', $refs['quotes']) as $p) {
+            $want((int) $p['user_id'], 'quote');
+        }
+    }
+    if ($post['reply_to_id'] !== null) {
+        $parent = row('SELECT user_id FROM posts WHERE id = ?', [$post['reply_to_id']]);
+        if ($parent !== null) {
+            $want((int) $parent['user_id'], 'reply_post');
+        }
+    }
+    if ((int) $post['number'] > 1) {
+        $want((int) $thread['user_id'], 'reply');
+    }
+    foreach (rows("SELECT user_id FROM subscriptions WHERE thread_id = ? AND level = 'watching'", [$thread['id']]) as $s) {
+        $want((int) $s['user_id'], 'watching');
+    }
+
+    $muted = array_map('intval', array_column(rows("SELECT user_id FROM subscriptions WHERE thread_id = ? AND level = 'muted'", [$thread['id']]), 'user_id'));
+    foreach ($targets as $uid => $type) {
+        // A mention still gets through a mute: someone asked for you by name.
+        if ($uid === $authorId || (in_array($uid, $muted, true) && $type !== 'mention')) {
+            continue;
+        }
+        run('INSERT INTO notifications (user_id, type, actor_id, thread_id, post_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            [$uid, $type, $authorId, $thread['id'], $post['id'], $at ?? now()]);
+    }
+}
+
+function notifyReaction(int $postOwner, int $actorId, int $threadId, int $postId, string $emoji): void
+{
+    if ($postOwner === $actorId) {
+        return;
+    }
+    $owner = row('SELECT notify_reactions FROM users WHERE id = ?', [$postOwner]);
+    if ($owner === null || (int) $owner['notify_reactions'] !== 1) {
+        return;
+    }
+    $existing = row("SELECT id, detail FROM notifications WHERE user_id = ? AND type = 'reaction' AND post_id = ? AND read_at IS NULL", [$postOwner, $postId]);
+    if ($existing !== null) {
+        $emojis = array_values(array_unique(array_merge(explode(' ', $existing['detail']), [$emoji])));
+        run('UPDATE notifications SET actor_id = ?, detail = ?, created_at = ? WHERE id = ?', [$actorId, implode(' ', $emojis), now(), $existing['id']]);
+        return;
+    }
+    notify($postOwner, 'reaction', $actorId, $threadId, $postId, $emoji);
+}
+
+/** @return array{notifications: int, messages: int} */
+function unreadCounts(int $userId): array
+{
+    return [
+        'notifications' => (int) val('SELECT COUNT(*) FROM notifications WHERE user_id = ? AND read_at IS NULL', [$userId]),
+        'messages' => (int) val(
+            'SELECT COUNT(*) FROM conversation_members cm JOIN messages m ON m.conversation_id = cm.conversation_id
+             WHERE cm.user_id = ? AND m.id > cm.last_read_id AND m.user_id != ?',
+            [$userId, $userId]
+        ),
+    ];
+}
+
+function notificationList(int $userId, string $filter = 'all', int $limit = 60): array
+{
+    $where = match ($filter) {
+        'unread' => 'AND n.read_at IS NULL',
+        'replies' => "AND n.type IN ('reply', 'reply_post', 'quote', 'watching')",
+        'mentions' => "AND n.type = 'mention'",
+        'other' => "AND n.type IN ('reaction', 'accepted', 'badge', 'trust', 'mod')",
+        default => '',
+    };
+    return array_map(fn($n) => [
+        'id' => (int) $n['id'],
+        'type' => $n['type'],
+        'actor' => $n['actor_username'] !== null ? ['username' => $n['actor_username'], 'name' => $n['actor_name'], 'hue' => (int) $n['actor_hue']] : null,
+        'threadId' => $n['thread_id'] !== null ? (int) $n['thread_id'] : null,
+        'postId' => $n['post_id'] !== null ? (int) $n['post_id'] : null,
+        'title' => $n['title'] ?? '',
+        'detail' => $n['type'] === 'badge' ? (BADGES[$n['detail']][3] ?? '🏅') . ' ' . (BADGES[$n['detail']][0] ?? $n['detail']) : $n['detail'],
+        'createdAt' => (int) $n['created_at'],
+        'read' => $n['read_at'] !== null,
+        'href' => $n['post_id'] !== null ? '/p/' . $n['post_id'] : ($n['thread_id'] !== null ? '/t/' . $n['thread_id'] : ($n['type'] === 'badge' || $n['type'] === 'trust' ? '/u/' . strtolower((string) val('SELECT username FROM users WHERE id = ?', [$userId])) . '?tab=badges' : '/notifications')),
+    ], rows(
+        "SELECT n.*, a.username AS actor_username, a.display_name AS actor_name, a.hue AS actor_hue, t.title
+         FROM notifications n LEFT JOIN users a ON a.id = n.actor_id LEFT JOIN threads t ON t.id = n.thread_id
+         WHERE n.user_id = ? {$where} ORDER BY n.id DESC LIMIT ?",
+        [$userId, $limit]
+    ));
+}
+
+function markNotificationsRead(int $userId, array $ids = []): void
+{
+    if ($ids === []) {
+        run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL', [now(), $userId]);
+        return;
+    }
+    $ids = array_map('intval', $ids);
+    run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (' . marks($ids) . ')', array_merge([now(), $userId], $ids));
+}

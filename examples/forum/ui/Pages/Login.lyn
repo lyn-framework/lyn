@@ -1,0 +1,17 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\LoginForm;
+use function Forum\Ui\Lib\{currentUser, safeNext};
+
+function Login(string $next = '/'): mixed
+{
+    if (currentUser() !== null) {
+        Page::redirect(safeNext($next));
+    }
+    Page::title('Sign in · Agora');
+    return <div class="auth-page"><LoginForm next={safeNext($next)} /></div>;
+}

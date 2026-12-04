@@ -1,0 +1,17 @@
+<?php
+
+namespace Forum\Ui\Pages;
+
+use Lyn\Page;
+
+use function Forum\Ui\Components\SignupForm;
+use function Forum\Ui\Lib\currentUser;
+
+function Signup(): mixed
+{
+    if (currentUser() !== null) {
+        Page::redirect('/');
+    }
+    Page::title('Join · Agora');
+    return <div class="auth-page"><SignupForm /></div>;
+}

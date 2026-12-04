@@ -1,0 +1,328 @@
+<?php
+
+namespace Forum\Ui\Data;
+
+use Lyn\Runtime\RpcError;
+
+/*
+ * Members, reputation, trust levels and badges.
+ *
+ * Reputation comes from reputation_events (one row per change) so a profile can chart it. Votes are capped at
+ * REP_DAILY_CAP gained per day, like Stack Exchange. Trust levels unlock features and are recomputed whenever
+ * the inputs change:
+ *
+ *   0 New      default             1 post per 30 s, 2 links per post, no polls, no messages, no down-votes
+ *   1 Basic    3 posts             can flag, send messages, create polls
+ *   2 Member   15 posts, 50 rep    can down-vote
+ *   3 Regular  50 posts, 250 rep   flags from Regulars hide a post at once
+ *   4 Leader   moderators, admins
+ */
+
+const REP_DAILY_CAP = 200;
+
+const BADGES = [
+    'first-post' => ['First Post', 'Wrote a first reply or thread', 'bronze', '✍️'],
+    'conversationalist' => ['Conversationalist', 'Wrote 25 posts', 'silver', '💬'],
+    'nice-answer' => ['Nice Answer', 'A post scored 3 or more', 'bronze', '👍'],
+    'great-answer' => ['Great Answer', 'A post scored 10 or more', 'gold', '🏆'],
+    'solver' => ['Solver', 'A reply was accepted as the solution', 'silver', '✅'],
+    'popular' => ['Popular Thread', 'Started a thread with 50 views', 'bronze', '🔥'],
+    'pollster' => ['Pollster', 'Started a thread with a poll', 'bronze', '📊'],
+    'appreciated' => ['Appreciated', 'Received 10 reactions', 'bronze', '❤️'],
+    'regular' => ['Regular', 'Reached trust level 3', 'gold', '⭐'],
+    'welcome' => ['Welcome', 'Joined Agora', 'bronze', '👋'],
+];
+
+function fail(string $message, int $status = 422): never
+{
+    throw new RpcError($message, $status);
+}
+
+function userById(int $id): ?array
+{
+    return row('SELECT * FROM users WHERE id = ?', [$id]);
+}
+
+function userByName(string $username): ?array
+{
+    return row('SELECT * FROM users WHERE username = ?', [$username]);
+}
+
+/** What other members may see of a user (no email, no hash). */
+function publicUser(array $u): array
+{
+    return [
+        'id' => (int) $u['id'],
+        'username' => $u['username'],
+        'name' => $u['display_name'],
+        'role' => $u['role'],
+        'reputation' => (int) $u['reputation'],
+        'trust' => (int) $u['trust_level'],
+        'hue' => (int) $u['hue'],
+        'bio' => $u['bio'],
+        'location' => $u['location'],
+        'postCount' => (int) $u['post_count'],
+        'threadCount' => (int) $u['thread_count'],
+        'solutionCount' => (int) $u['solution_count'],
+        'createdAt' => (int) $u['created_at'],
+        'lastSeenAt' => (int) $u['last_seen_at'],
+        'suspendedUntil' => (int) $u['suspended_until'],
+    ];
+}
+
+function isStaff(?array $u): bool
+{
+    return $u !== null && in_array($u['role'], ['admin', 'moderator'], true);
+}
+
+function isSuspended(array $u): bool
+{
+    return (int) $u['suspended_until'] > now();
+}
+
+function validUsername(string $username): bool
+{
+    return (bool) preg_match('/^[A-Za-z][A-Za-z0-9_]{2,19}$/', $username);
+}
+
+function createUser(string $username, string $displayName, string $email, string $password, string $role = 'member', ?int $createdAt = null, ?string $hash = null): int
+{
+    $username = trim($username);
+    $displayName = trim($displayName) !== '' ? trim($displayName) : $username;
+    $email = trim($email);
+    if (!validUsername($username)) {
+        fail('Usernames are 3 to 20 letters, digits or _, starting with a letter.');
+    }
+    if (in_array(strtolower($username), ['admin', 'system', 'agora', 'moderator', 'everyone', 'here'], true)) {
+        fail('That username is reserved.');
+    }
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        fail('Enter a valid email address.');
+    }
+    if ($hash === null && strlen($password) < 8) {
+        fail('Passwords need at least 8 characters.');
+    }
+    if (mb_strlen($displayName) > 40) {
+        fail('Display names are at most 40 characters.');
+    }
+    if (val('SELECT 1 FROM users WHERE username = ?', [$username])) {
+        fail('That username is taken.');
+    }
+    if (val('SELECT 1 FROM users WHERE email = ?', [$email])) {
+        fail('An account with that email already exists.');
+    }
+    $at = $createdAt ?? now();
+    $id = run(
+        'INSERT INTO users (username, display_name, email, password_hash, role, hue, created_at, last_seen_at, trust_level)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [$username, $displayName, $email, $hash ?? password_hash($password, PASSWORD_DEFAULT), $role, crc32($username) % 360, $at, $at, $role === 'member' ? 0 : 4]
+    );
+    run('INSERT INTO user_badges (user_id, badge, awarded_at) VALUES (?, ?, ?)', [$id, 'welcome', $at]);
+    return $id;
+}
+
+/** The user for a login (username or email) and password, or null. Constant-ish time for unknown users. */
+function verifyLogin(string $login, string $password): ?array
+{
+    $u = row('SELECT * FROM users WHERE username = ? OR email = ?', [trim($login), trim($login)]);
+    if ($u === null) {
+        password_verify($password, '$2y$10$abcdefghijklmnopqrstuuJ0r8m6r0F0b6x0s0Yb6rQe0rQe0rQe');
+        return null;
+    }
+    if (!password_verify($password, $u['password_hash'])) {
+        return null;
+    }
+    if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
+        run('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($password, PASSWORD_DEFAULT), $u['id']]);
+    }
+    return $u;
+}
+
+function touchUser(array $u): void
+{
+    if (now() - (int) $u['last_seen_at'] > 60) {
+        run('UPDATE users SET last_seen_at = ? WHERE id = ?', [now(), $u['id']]);
+    }
+}
+
+/**
+ * Changes a user's reputation and records why. Vote-based gains stop at REP_DAILY_CAP per day; the event is
+ * still recorded with delta 0 so the history explains the cap.
+ */
+function addReputation(int $userId, int $delta, string $reason, ?int $postId = null, ?int $actorId = null, ?int $at = null): void
+{
+    $at ??= now();
+    if ($delta > 0 && str_starts_with($reason, 'upvote')) {
+        $today = (int) val(
+            "SELECT COALESCE(SUM(delta), 0) FROM reputation_events WHERE user_id = ? AND reason LIKE 'upvote%' AND created_at >= ?",
+            [$userId, $at - ($at % 86400)]
+        );
+        $delta = max(0, min($delta, REP_DAILY_CAP - $today));
+    }
+    run('INSERT INTO reputation_events (user_id, delta, reason, post_id, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [$userId, $delta, $reason, $postId, $actorId, $at]);
+    if ($delta !== 0) {
+        run('UPDATE users SET reputation = MAX(1, reputation + ?) WHERE id = ?', [$delta, $userId]);
+    }
+}
+
+function refreshTrust(int $userId): int
+{
+    $u = userById($userId);
+    if ($u === null) {
+        return 0;
+    }
+    $posts = (int) $u['post_count'];
+    $rep = (int) $u['reputation'];
+    $level = isStaff($u) ? 4 : ($posts >= 50 && $rep >= 250 ? 3 : ($posts >= 15 && $rep >= 50 ? 2 : ($posts >= 3 ? 1 : 0)));
+    if ($level !== (int) $u['trust_level']) {
+        run('UPDATE users SET trust_level = ? WHERE id = ?', [$level, $userId]);
+        if ($level > (int) $u['trust_level']) {
+            notify($userId, 'trust', null, null, null, 'You reached trust level ' . $level . '. New abilities are unlocked.');
+        }
+    }
+    return $level;
+}
+
+/** Checks every badge rule for a user and awards what is newly earned. @return list<string> */
+function awardBadges(int $userId): array
+{
+    $has = array_column(rows('SELECT badge FROM user_badges WHERE user_id = ?', [$userId]), 'badge');
+    $u = userById($userId);
+    if ($u === null) {
+        return [];
+    }
+    $checks = [
+        'first-post' => fn() => (int) $u['post_count'] >= 1,
+        'conversationalist' => fn() => (int) $u['post_count'] >= 25,
+        'nice-answer' => fn() => (bool) val('SELECT 1 FROM posts WHERE user_id = ? AND score >= 3 AND deleted_at IS NULL', [$userId]),
+        'great-answer' => fn() => (bool) val('SELECT 1 FROM posts WHERE user_id = ? AND score >= 10 AND deleted_at IS NULL', [$userId]),
+        'solver' => fn() => (int) $u['solution_count'] >= 1,
+        'popular' => fn() => (bool) val('SELECT 1 FROM threads WHERE user_id = ? AND view_count >= 50 AND deleted_at IS NULL', [$userId]),
+        'pollster' => fn() => (bool) val('SELECT 1 FROM polls p JOIN threads t ON t.id = p.thread_id WHERE t.user_id = ?', [$userId]),
+        'appreciated' => fn() => (int) val('SELECT COUNT(*) FROM reactions r JOIN posts p ON p.id = r.post_id WHERE p.user_id = ? AND r.user_id != ?', [$userId, $userId]) >= 10,
+        'regular' => fn() => (int) $u['trust_level'] >= 3 && !isStaff($u),
+    ];
+    $new = [];
+    foreach ($checks as $badge => $check) {
+        if (!in_array($badge, $has, true) && $check()) {
+            run('INSERT OR IGNORE INTO user_badges (user_id, badge, awarded_at) VALUES (?, ?, ?)', [$userId, $badge, now()]);
+            notify($userId, 'badge', null, null, null, $badge);
+            $new[] = $badge;
+        }
+    }
+    return $new;
+}
+
+/** After anything that changes a user's counts or reputation. */
+function settleUser(int $userId): void
+{
+    refreshTrust($userId);
+    awardBadges($userId);
+}
+
+/** @return list<array{badge: string, name: string, description: string, tier: string, icon: string, awardedAt: int}> */
+function userBadges(int $userId): array
+{
+    return array_map(fn($r) => [
+        'badge' => $r['badge'],
+        'name' => BADGES[$r['badge']][0] ?? $r['badge'],
+        'description' => BADGES[$r['badge']][1] ?? '',
+        'tier' => BADGES[$r['badge']][2] ?? 'bronze',
+        'icon' => BADGES[$r['badge']][3] ?? '🏅',
+        'awardedAt' => (int) $r['awarded_at'],
+    ], rows('SELECT * FROM user_badges WHERE user_id = ? ORDER BY awarded_at DESC', [$userId]));
+}
+
+/** Reputation at the end of each of the last $days days, for the profile chart. @return list<int> */
+function reputationSeries(int $userId, int $days = 60): array
+{
+    $start = now() - $days * 86400;
+    $before = (int) val('SELECT COALESCE(SUM(delta), 0) FROM reputation_events WHERE user_id = ? AND created_at < ?', [$userId, $start]);
+    $byDay = [];
+    foreach (rows('SELECT (created_at - ?) / 86400 AS d, SUM(delta) AS s FROM reputation_events WHERE user_id = ? AND created_at >= ? GROUP BY d', [$start, $userId, $start]) as $r) {
+        $byDay[(int) $r['d']] = (int) $r['s'];
+    }
+    $series = [];
+    $total = 1 + $before;
+    for ($d = 0; $d < $days; $d++) {
+        $total += $byDay[$d] ?? 0;
+        $series[] = max(1, $total);
+    }
+    return $series;
+}
+
+/** @return list<array{reason: string, delta: int, createdAt: int, threadId: ?int, title: ?string, postId: ?int}> */
+function reputationHistory(int $userId, int $limit = 15): array
+{
+    return array_map(fn($r) => [
+        'reason' => $r['reason'],
+        'delta' => (int) $r['delta'],
+        'createdAt' => (int) $r['created_at'],
+        'postId' => $r['post_id'] !== null ? (int) $r['post_id'] : null,
+        'threadId' => $r['thread_id'] !== null ? (int) $r['thread_id'] : null,
+        'title' => $r['title'],
+    ], rows(
+        'SELECT e.*, p.thread_id, t.title FROM reputation_events e
+         LEFT JOIN posts p ON p.id = e.post_id LEFT JOIN threads t ON t.id = p.thread_id
+         WHERE e.user_id = ? ORDER BY e.created_at DESC, e.id DESC LIMIT ?',
+        [$userId, $limit]
+    ));
+}
+
+/** Most reputation gained in a period: 'week', 'month' or 'all'. */
+function leaderboard(string $period = 'week', int $limit = 25): array
+{
+    if ($period === 'all') {
+        $list = rows('SELECT *, reputation AS gained FROM users ORDER BY reputation DESC, id LIMIT ?', [$limit]);
+    } else {
+        $since = now() - ($period === 'month' ? 30 : 7) * 86400;
+        $list = rows(
+            'SELECT u.*, SUM(e.delta) AS gained FROM reputation_events e JOIN users u ON u.id = e.user_id
+             WHERE e.created_at >= ? GROUP BY u.id HAVING gained > 0 ORDER BY gained DESC, u.id LIMIT ?',
+            [$since, $limit]
+        );
+    }
+    return array_map(fn($u) => publicUser($u) + ['gained' => (int) $u['gained']], $list);
+}
+
+function onlineUsers(): array
+{
+    return array_map('Forum\Ui\Data\publicUser', rows('SELECT * FROM users WHERE last_seen_at >= ? ORDER BY last_seen_at DESC LIMIT 30', [now() - 900]));
+}
+
+/** For @mention autocomplete: usernames starting with $prefix, most active first. */
+function suggestUsers(string $prefix, int $limit = 6): array
+{
+    $prefix = preg_replace('/[^A-Za-z0-9_]/', '', $prefix);
+    return array_map(
+        fn($u) => ['username' => $u['username'], 'name' => $u['display_name'], 'hue' => (int) $u['hue']],
+        rows("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' OR display_name LIKE ? ORDER BY post_count DESC LIMIT ?", [$prefix . '%', $prefix . '%', $limit])
+    );
+}
+
+function updateProfile(int $userId, string $displayName, string $bio, string $location, int $hue, bool $notifyMentions, bool $notifyReactions): array
+{
+    $displayName = trim($displayName);
+    if ($displayName === '' || mb_strlen($displayName) > 40) {
+        fail('Display names are 1 to 40 characters.');
+    }
+    if (mb_strlen($bio) > 600) {
+        fail('Bios are at most 600 characters.');
+    }
+    run('UPDATE users SET display_name = ?, bio = ?, location = ?, hue = ?, notify_mentions = ?, notify_reactions = ? WHERE id = ?',
+        [$displayName, trim($bio), mb_substr(trim($location), 0, 60), (($hue % 360) + 360) % 360, (int) $notifyMentions, (int) $notifyReactions, $userId]);
+    return publicUser(userById($userId));
+}
+
+function changePassword(int $userId, string $current, string $new): void
+{
+    $u = userById($userId);
+    if ($u === null || !password_verify($current, $u['password_hash'])) {
+        fail('Your current password is not right.');
+    }
+    if (strlen($new) < 8) {
+        fail('Passwords need at least 8 characters.');
+    }
+    run('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($new, PASSWORD_DEFAULT), $userId]);
+}

@@ -1,0 +1,201 @@
+<?php
+
+namespace Forum\Ui\Actions;
+
+use Lyn\Runtime\RpcError;
+
+use function Forum\Ui\Data\{castPollVote, createPost, createThread, deletePost, deleteThread, editPost, flagPost, postLocation,
+    postRevisions, quickSuggest, restorePost, screenPost, setPollClosed, setPostHidden, setSubscription, similarThreads,
+    suggestUsers, threadPulse, threadRow, toggleBookmark, toggleReaction, toggleSolution, updateThread, visibleCategoryIds, votePost,
+    row, isStaff};
+use function Forum\Ui\Lib\{currentUser, renderMarkdown, requireUser};
+
+/*
+ * Server functions for threads and posts. Event handlers call these; each one is a public URL, so each checks
+ * the session (requireUser) and leaves the permission rules to the data layer. Reviewers: this file and the
+ * other files in Actions/ are the forum's whole browser-facing surface.
+ */
+
+/** Where a post lives, as a URL with an anchor. */
+function postUrl(int $postId): string
+{
+    $loc = postLocation($postId) ?? throw new RpcError('Post not found.', 404);
+    return '/t/' . $loc['threadId'] . '?page=' . $loc['page'] . '#p' . $loc['number'];
+}
+
+/** @return array{url: string, held: bool} */
+function replyToThread(int $threadId, string $body, int $replyToId = 0): array
+{
+    $user = requireUser();
+    $res = createPost($user, $threadId, trim($body), $replyToId > 0 ? $replyToId : null);
+    $held = screenPost($res['postId']);
+    return ['url' => '/t/' . $threadId . '?page=' . $res['page'] . '#p' . $res['number'], 'held' => $held];
+}
+
+/** @param array{enabled?: bool, question?: string, options?: list<string>, multiple?: bool, days?: int} $poll */
+function startThread(int $categoryId, string $title, string $body, array $tags, array $poll): string
+{
+    $user = requireUser();
+    $res = createThread($user, $categoryId, $title, trim($body), $tags, !empty($poll['enabled']) ? $poll : null);
+    screenPost($res['postId']);
+    return '/t/' . $res['threadId'];
+}
+
+function previewMarkdown(string $body): string
+{
+    requireUser();
+    if (mb_strlen($body) > 20000) {
+        throw new RpcError('Too long to preview.', 413);
+    }
+    return trim($body) === '' ? '<p class="muted">Nothing to preview yet.</p>' : renderMarkdown($body);
+}
+
+/** @return array{html: string, editCount: int} */
+function saveEdit(int $postId, string $body, string $reason = ''): array
+{
+    return editPost(requireUser(), $postId, $body, $reason);
+}
+
+function removePost(int $postId, string $reason = ''): array
+{
+    $res = deletePost(requireUser(), $postId, $reason);
+    return ['redirect' => $res['redirect'] ?? ''];
+}
+
+function undeletePost(int $postId): bool
+{
+    restorePost(requireUser(), $postId);
+    return true;
+}
+
+/** @return array{score: int, myVote: int} */
+function castVote(int $postId, int $value): array
+{
+    return votePost(requireUser(), $postId, $value);
+}
+
+function react(int $postId, string $emoji): array
+{
+    return toggleReaction(requireUser(), $postId, $emoji);
+}
+
+function bookmark(int $postId): bool
+{
+    return toggleBookmark(requireUser(), $postId);
+}
+
+function acceptAnswer(int $postId): string
+{
+    toggleSolution(requireUser(), $postId);
+    return postUrl($postId);
+}
+
+function flag(int $postId, string $reason, string $detail = ''): array
+{
+    return flagPost(requireUser(), $postId, $reason, $detail);
+}
+
+function setHidden(int $postId, bool $hidden, string $reason = ''): bool
+{
+    setPostHidden(requireUser(), $postId, $hidden, $reason);
+    return $hidden;
+}
+
+/** A post's edit history, for anyone who can see the post. */
+function revisionsOf(int $postId): array
+{
+    $viewer = currentUser();
+    $p = row('SELECT p.hidden_reason, p.deleted_at, p.user_id, t.category_id FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = ?', [$postId])
+        ?? throw new RpcError('Post not found.', 404);
+    $own = $viewer !== null && (int) $viewer['id'] === (int) $p['user_id'];
+    if (!in_array((int) $p['category_id'], visibleCategoryIds($viewer), true) || (($p['hidden_reason'] !== null || $p['deleted_at'] !== null) && !$own && !isStaff($viewer))) {
+        throw new RpcError('Post not found.', 404);
+    }
+    return array_map(fn($r) => $r + ['when' => gmdate('M j, Y H:i', $r['createdAt']) . ' UTC'], postRevisions($postId));
+}
+
+function mentionSuggestions(string $prefix): array
+{
+    requireUser();
+    return suggestUsers($prefix, 6);
+}
+
+function votePoll(int $pollId, array $optionIds): array
+{
+    return castPollVote(requireUser(), $pollId, $optionIds);
+}
+
+function closePoll(int $pollId, bool $closed): array
+{
+    return setPollClosed(requireUser(), $pollId, $closed);
+}
+
+function setThreadNotify(int $threadId, string $level): string
+{
+    return setSubscription(requireUser(), $threadId, $level);
+}
+
+/** Pin, lock, move, retitle, retag. Returns the URL to reload. */
+function moderateThread(int $threadId, array $changes): string
+{
+    $allowed = array_intersect_key($changes, array_flip(['pinned', 'locked', 'categoryId', 'title', 'tags']));
+    updateThread(requireUser(), $threadId, $allowed);
+    return '/t/' . $threadId;
+}
+
+function deleteWholeThread(int $threadId, string $reason = ''): string
+{
+    $user = requireUser();
+    $t = threadRow($threadId) ?? throw new RpcError('Thread not found.', 404);
+    if (!isStaff($user) && ((int) $t['user_id'] !== (int) $user['id'] || (int) $t['reply_count'] > 0)) {
+        throw new RpcError('Only moderators can delete a thread with replies.', 403);
+    }
+    deleteThread($user, $threadId, $reason);
+    return '/';
+}
+
+/** New posts since $afterNumber, for the live banner. Readable by anyone who can see the thread. */
+function pulse(int $threadId, int $afterNumber): array
+{
+    $t = threadRow($threadId) ?? throw new RpcError('Thread not found.', 404);
+    if ($t['deleted_at'] !== null || !in_array((int) $t['category_id'], visibleCategoryIds(currentUser()), true)) {
+        throw new RpcError('Thread not found.', 404);
+    }
+    return threadPulse($threadId, $afterNumber);
+}
+
+function similarTo(string $title): array
+{
+    return mb_strlen(trim($title)) < 8 ? [] : similarThreads($title, visibleCategoryIds(currentUser()));
+}
+
+/**
+ * Typeahead results for the header search. Highlighted titles come back as parts (text, matched) because
+ * reactive markup can't show HTML (feedback1.md, item 2).
+ */
+function searchSuggest(string $q): array
+{
+    $res = quickSuggest($q, visibleCategoryIds(currentUser()));
+    $res['threads'] = array_map(fn($t) => $t + ['parts' => markParts(html_entity_decode(strip_tags(str_replace(['<mark>', '</mark>'], ["\x01", "\x02"], $t['titleHtml'])), ENT_QUOTES))], $res['threads']);
+    return $res;
+}
+
+/** "a \x01b\x02 c" -> [['t' => 'a ', 'm' => false], ['t' => 'b', 'm' => true], ['t' => ' c', 'm' => false]] */
+function markParts(string $s): array
+{
+    $parts = [];
+    foreach (explode("\x01", $s) as $i => $chunk) {
+        if ($i === 0) {
+            if ($chunk !== '') {
+                $parts[] = ['t' => $chunk, 'm' => false];
+            }
+            continue;
+        }
+        [$hit, $rest] = array_pad(explode("\x02", $chunk, 2), 2, '');
+        $parts[] = ['t' => $hit, 'm' => true];
+        if ($rest !== '') {
+            $parts[] = ['t' => $rest, 'm' => false];
+        }
+    }
+    return $parts;
+}
