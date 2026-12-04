@@ -79,7 +79,7 @@ In your own project:
 
 ```bash
 composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
-composer require lyn/lyn:^0.2
+composer require lyn/lyn:^0.3
 ```
 
 ## Documentation

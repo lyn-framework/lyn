@@ -19,7 +19,7 @@ Lyn isn't on Packagist yet, so tell Composer where it is first:
 ```bash
 mkdir hello && cd hello
 composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
-composer require lyn/lyn:^0.2
+composer require lyn/lyn:^0.3
 ```
 
 Then add a `lyn.json` that says where your components are and which namespace that folder has:
