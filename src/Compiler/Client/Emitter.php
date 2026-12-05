@@ -51,6 +51,15 @@ final class Emitter
     /** @var array<string, true> */
     private array $derivedActive = [];
 
+    /**
+     * The keyed lists whose rows are being compiled, innermost last: what a row reads from outside itself (the
+     * JavaScript of each value), and whether it can show something else for the same values (a random number,
+     * the time, markup, a function from a .lyn file), in which case the browser patches every row each time.
+     *
+     * @var list<array{scope: Scope, deps: array<string, true>, pure: bool}>
+     */
+    private array $rowReads = [];
+
     private int $tmpCounter = 0;
 
     public function __construct(
@@ -567,8 +576,10 @@ final class Emitter
             case 'call':
                 return $this->call($n, $scope, $awaited);
             case 'mcall':
+                $this->rowImpure();
                 return $this->methodCall($n, $scope, $opt);
             case 'ccall':
+                $this->rowImpure();
                 [$callee] = $this->expr($n['callee'], $scope);
                 if ($n['callee']['k'] === 'lambda') {
                     $callee = '(' . $callee . ')';
@@ -590,12 +601,14 @@ final class Emitter
                     'array' => ["__pe.php.toArray({$js})", 'arr'],
                 };
             case 'incdec':
+                $this->rowImpure();
                 $target = $this->target($n['x'], $scope, $n['op'] === '++' ? 'increment' : 'decrement');
                 $js = $n['prefix'] ? $n['op'] . $target : $target . $n['op'];
                 return [$stmt ? $js : '(' . $js . ')', 'num'];
             case 'bin':
                 return $this->binary($n, $scope);
             case 'assign':
+                $this->rowImpure();
                 return $this->assign($n, $scope, $stmt);
             case 'tern':
                 $c = $this->cond($n['c'], $scope);
@@ -635,6 +648,7 @@ final class Emitter
                 if (!isset($map[$n['id']])) {
                     throw new CompileError('Internal error: unknown JSX placeholder', $n['p']);
                 }
+                $this->rowImpure(); // markup in a row: its elements and components are patched every time
                 return [$this->jsxElement($map[$n['id']], $scope), 'any'];
             case 'throwexpr':
                 return ['__pe.php.raise(' . $this->throwValue($n['x'], $scope) . ')', 'any'];
@@ -700,6 +714,9 @@ final class Emitter
         }
         $hit = $scope->lookup($name);
         if ($hit !== null) {
+            if ($this->rowReads !== [] && $this->rowReads[count($this->rowReads) - 1]['scope']->declaredAbove($name)) {
+                $this->rowRead($hit['js']);
+            }
             return [$hit['js'], 'any'];
         }
         $c = $this->component;
@@ -707,6 +724,7 @@ final class Emitter
             throw new CompileError("Undefined variable \${$name}", $pos);
         }
         if (isset($c->states[$name])) {
+            $this->rowRead('s.' . $name);
             return ['s.' . $name, 'any'];
         }
         if (isset($c->derived[$name])) {
@@ -732,9 +750,29 @@ final class Emitter
             if ($top >= 0) {
                 $this->captureStack[$top][$name] = true;
             }
+            $this->rowRead('p.' . $name);
             return ['p.' . $name, 'any'];
         }
         throw new CompileError("Undefined variable \${$name} in {$this->componentLabel()}", $pos);
+    }
+
+    /** Notes that the row being compiled reads $js, a value from outside it (see $rowReads). */
+    private function rowRead(string $js): void
+    {
+        if ($this->rowReads !== [] && $this->mode() !== 'handler') {
+            $this->rowReads[count($this->rowReads) - 1]['deps'][$js] = true;
+        }
+    }
+
+    /** Notes that the rows being compiled can show something else for the same values (see $rowReads). */
+    private function rowImpure(): void
+    {
+        if ($this->mode() === 'handler') {
+            return;
+        }
+        foreach (array_keys($this->rowReads) as $i) {
+            $this->rowReads[$i]['pure'] = false;
+        }
     }
 
     /** @return array{0: string, 1: string} */
@@ -1384,6 +1422,7 @@ final class Emitter
             }
             $this->env->requireHelper($symbol, $n['p']);
             $this->usedHelpers[$symbol->key()] = true;
+            $this->rowImpure(); // (it may read the time or a random number)
             return [ClientEnv::fnRef($symbol->fqn) . '(' . $this->plainArgs($n['args'], $scope, "{$symbol->shortName()}()") . ')', 'any'];
         }
 
@@ -1405,6 +1444,9 @@ final class Emitter
 
         $builtin = $qualified ? null : Builtins::get($lower);
         if ($builtin !== null) {
+            if ($builtin[4] || in_array($lower, Builtins::IMPURE, true)) {
+                $this->rowImpure();
+            }
             if ($lower === 'array_map' && $this->mode() === 'render') {
                 $listJs = $this->tryKeyedList($n, $scope);
                 if ($listJs !== null) {
@@ -1735,18 +1777,24 @@ final class Emitter
         $events = [];
         $handlers = [];
         $dummyKey = 'null';
-        $tree = $this->buildTemplateTree(
-            $node,
-            [],
-            $parts,
-            $values,
-            $dummyKey,
-            $rowScope,
-            $events,
-            $handlers,
-            $paramJs,
-            $param['php'] ? $param['name'] : null,
-        );
+        $this->rowImpure(); // a list inside a row: the outer rows are patched every time
+        $this->rowReads[] = ['scope' => $rowScope, 'deps' => [], 'pure' => true];
+        try {
+            $tree = $this->buildTemplateTree(
+                $node,
+                [],
+                $parts,
+                $values,
+                $dummyKey,
+                $rowScope,
+                $events,
+                $handlers,
+                $paramJs,
+                $param['php'] ? $param['name'] : null,
+            );
+        } finally {
+            $reads = array_pop($this->rowReads);
+        }
 
         $tplData = ['tree' => $tree, 'parts' => $parts];
         if ($events !== []) {
@@ -1765,8 +1813,10 @@ final class Emitter
             $fillJs = "({$paramJs},__lv,__lo)=>{" . implode(';', $assigns) . '}';
         }
         $handlersJs = $handlers === [] ? 'null' : '[' . implode(',', $handlers) . ']';
+        // What the rows read from outside: a row whose item and these values are unchanged keeps its nodes
+        $depsJs = $reads['pure'] && $values !== [] ? ',()=>[' . implode(',', array_keys($reads['deps'])) . ']' : '';
 
-        return '__pe.l(' . self::json($src) . ",{$arrJs},({$paramJs})=>({$keyJs}),{$fillJs},{$handlersJs})";
+        return '__pe.l(' . self::json($src) . ",{$arrJs},({$paramJs})=>({$keyJs}),{$fillJs},{$handlersJs}{$depsJs})";
     }
 
     /**

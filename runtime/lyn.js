@@ -535,6 +535,24 @@
   /** The object a state proxy wraps (anything else as it is): read it without the proxy's bookkeeping. */
   const raw = (v) => (v !== null && typeof v === 'object' && allProxies.get(v)) || v;
 
+  // When state objects last changed, so a list can keep the rows whose item didn't (see blocks.js): each change
+  // ticks the clock and stamps the object written and the ones it was reached through (raw object => tick)
+  let clock = 0;
+  const stamps = new WeakMap();
+  const parentOf = new WeakMap(); // raw object => the raw object it was last read from
+  function stamp(obj) {
+    clock++;
+    for (let o = obj; o !== undefined && stamps.get(o) !== clock; o = parentOf.get(o)) stamps.set(o, clock);
+  }
+  /** The clock's tick, and whether obj (a state object or its proxy) changed after the given tick. */
+  const writes = {
+    now: () => clock,
+    since: (obj, tick) => {
+      const at = stamps.get(obj);
+      return at !== undefined ? at > tick : allProxies.has(obj) && stamps.get(allProxies.get(obj)) > tick;
+    }
+  };
+
   // A PHP array is a list or a map; JSON gives the browser an Array for a list (and for []), so the first
   // non-numeric key turns it into an object, as PHP's $a['name'] = ... on a list would keep both
   const INDEX = /^(0|[1-9][0-9]*)$/;
@@ -556,6 +574,7 @@
           const value = t[key];
           if (value === null || typeof value !== 'object') return value;
           if (Array.isArray(value) && typeof key === 'string') parents.set(value, { obj: t, key });
+          parentOf.set(value, t);
           return wrap(value);
         },
         set(t, key, value) {
@@ -566,6 +585,7 @@
             const parent = parents.get(t);
             if (parent) {
               parent.obj[parent.key] = map;
+              stamp(parent.obj);
               onChange();
               return true;
             }
@@ -576,12 +596,14 @@
           }
           if (t[key] === rawValue && key !== 'length') return true;
           t[key] = rawValue;
+          stamp(t);
           onChange();
           return true;
         },
         deleteProperty(t, key) {
           if (!Object.prototype.hasOwnProperty.call(t, key)) return true;
           const ok = Reflect.deleteProperty(t, key);
+          stamp(t);
           onChange();
           return ok;
         }
@@ -819,7 +841,7 @@
      */
     extend(name, factory) {
       if (modules[name]) return;
-      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
+      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
     },
     // Shows another page of the app: a normal page load, done in place by the nav module on 'spa' pages
     navigate(href, options) {

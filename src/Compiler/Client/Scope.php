@@ -42,6 +42,20 @@ final class Scope
         return null;
     }
 
+    /** Whether $name is declared in a scope above this one (not in this one or a child of it). */
+    public function declaredAbove(string $name): bool
+    {
+        if (isset($this->vars[$name])) {
+            return false;
+        }
+        for ($s = $this->parent; $s !== null; $s = $s->parent) {
+            if (isset($s->vars[$name])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** JS identifier for a PHP $variable: keeping the $ avoids clashes with JS reserved words and globals. */
     public static function phpVar(string $name): string
     {

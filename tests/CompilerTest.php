@@ -19,6 +19,7 @@ final class CompilerTest
         $this->testBrowserValuesInHandlers();
         $this->testLocalArraysHandedOverWithoutCopy();
         $this->testFixedMarkupBecomesTemplates();
+        $this->testListRowsListWhatTheyRead();
         $this->testReactiveStateAndEventsCompilation();
         $this->testStaticComponentProducesZeroJs();
         $this->testReactiveBlockAndArrayHelpers();
@@ -230,6 +231,48 @@ PHP;
         Assert::contains('\"events\":[[[1,0],\"click\"]]}",s.rows,($r)=>($r["id"]),', $js, 'Keyed list separates row values from delegated handlers');
         Assert::contains('__pe.t("{\"tree\":[\"tr\",{},[\"td\",{\"class\":\"id\"},0],[\"td\",{},0]]', $js, 'A non-keyed element of fixed shape is built once and cloned');
         Assert::contains('__pe.h("li", null, __pe.h("input"', $js, 'Form fields stay out of templates, so the first render keeps what the user typed');
+    }
+
+    /**
+     * A keyed list tells the browser what its rows read from outside themselves, so a row whose item and those
+     * values are unchanged keeps its nodes; a row that can show something else for the same values has no list.
+     */
+    private function testListRowsListWhatTheyRead(): void
+    {
+        $src = <<<'PHP'
+<?php
+function fmt(string $s): string { return '<' . $s . '>'; }
+
+function Rows(string $unit): mixed {
+    $rows = state([]);
+    $sel = state(0);
+    $picked = state([]);
+    $prefix = state('#');
+    $label = strtoupper($prefix);
+    return <div>
+        <ul class="a">{array_map(fn($r) => <li key={$r['id']} class={$r['id'] === $sel ? 'on' : ''} onClick={() => $picked[] = $r['id']}>{$r['n']}</li>, $rows)}</ul>
+        <ul class="b">{array_map(fn($r) => <li key={$r['id']}>{$label}{$unit}{count($rows)}{in_array($r['id'], $picked) ? 'y' : 'n'}</li>, $rows)}</ul>
+        <ul class="c">{array_map(fn($r) => <li key={$r['id']}>{implode(',', array_map(fn($t) => strtoupper($t), $r['tags']))}</li>, $rows)}</ul>
+        <ul class="d">{array_map(fn($r) => <li key={$r['id']}><b>row</b></li>, $rows)}</ul>
+        <ul class="e">{array_map(fn($r) => <li key={$r['id']}>{fmt($r['n'])}</li>, $rows)}</ul>
+        <ul class="f">{array_map(fn($r) => <li key={$r['id']}>{mt_rand(1, 6)}</li>, $rows)}</ul>
+        <ul class="g">{array_map(fn($r) => <li key={$r['id']}>{$r['on'] ? <b>{$r['n']}</b> : ''}</li>, $rows)}</ul>
+        <ul class="h">{array_map(fn($r) => <li key={$r['id']}>{array_map(fn($t) => <i key={$t}>{$t}{$r['n']}</i>, $r['tags'])}</li>, $rows)}</ul>
+    </div>;
+}
+PHP;
+        $js = Lyn::compileSource($src)->jsCode;
+        Assert::contains(<<<'JS'
+            ($r,__lv,__lo)=>{__lv[__lo]=(__pe.php.same($r["id"], s.sel) ? "on" : "");__lv[__lo+1]=$r["n"]},[(s, p, e, $r) => {
+            JS, $js, "A row's class reads \$sel");
+        Assert::matches('/s\.picked = __pe\.php\.append\(s\.picked, __pe\.php\.copy\(\$r\["id"\]\)\);\s*\}\],\(\)=>\[s\.sel\]\)/', $js, "Its handler's reads are not the row's");
+        Assert::contains(',null,()=>[s.prefix,p.unit,s.rows,s.picked])', $js, 'A derived value is read through the state it comes from, then a prop, the list itself and another array');
+        Assert::contains('$r["tags"]))},null,()=>[])', $js, "A closure's own parameter is not read from outside");
+        Assert::contains('s.rows,($r)=>($r["id"]),null,null)', $js, 'A row without values has nothing to keep');
+        Assert::contains('__pe.fn.fmt($r["n"])},null)', $js, 'A function from a .lyn file can read the time or a random number: its rows are patched every time');
+        Assert::contains('__pe.php.rand(1, 6)},null)', $js, 'So can rand()');
+        Assert::contains('__pe.h("b", null, $r["n"]) : "")},null)', $js, 'Markup in a row is patched every time');
+        Assert::contains('($t,__lv,__lo)=>{__lv[__lo]=$t;__lv[__lo+1]=$r["n"]},null,()=>[$r])},null)', $js, "A list inside a row reads the outer row's item from outside, and the outer rows are patched every time");
     }
 
     private function testReactiveStateAndEventsCompilation(): void

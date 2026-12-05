@@ -133,6 +133,9 @@ final class Builtins
         'mt_rand' => 'rand',
     ];
 
+    /** Functions that can return something else for the same arguments. */
+    public const IMPURE = ['rand', 'mt_rand', 'random_int', 'time'];
+
     /** PHP constants usable in browser code, with their JS value. */
     public const CONSTANTS = [
         'PHP_EOL' => '"\n"',

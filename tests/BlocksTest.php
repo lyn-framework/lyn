@@ -142,6 +142,36 @@ function BlocksStale(): mixed
     </div>;
 }
 
+function blocksFmt(string $s): string
+{
+    return '<' . $s . '>';
+}
+
+function BlocksKeep(string $unit): mixed
+{
+    $rows = state([['id' => 1, 'n' => 'a', 'tags' => ['x']], ['id' => 2, 'n' => 'b', 'tags' => []], ['id' => 3, 'n' => 'c', 'tags' => ['y', 'z']]]);
+    $sel = state(0);
+    $picked = state([]);
+    $prefix = state('#');
+    $nums = state([1, 2, 3]);
+    $label = strtoupper($prefix);
+    return <div>
+        <ul class="sel">{array_map(fn($r) => <li key={$r['id']} class={$r['id'] === $sel ? 'on' : ''}>{$r['n']}</li>, $rows)}</ul>
+        <ul class="deep">{array_map(fn($r) => <li key={$r['id']}>{$r['n']}:{implode(',', $r['tags'])}</li>, $rows)}</ul>
+        <ul class="count">{array_map(fn($r) => <li key={$r['id']}>{$r['n']}/{count($rows)}</li>, $rows)}</ul>
+        <ul class="picked">{array_map(fn($r) => <li key={$r['id']}>{in_array($r['id'], $picked) ? 'yes' : 'no'}</li>, $rows)}</ul>
+        <ul class="label">{array_map(fn($r) => <li key={$r['id']}>{$label}{$r['n']}{$unit}</li>, $rows)}</ul>
+        <ul class="helper">{array_map(fn($r) => <li key={$r['id']}>{blocksFmt($r['n'])}</li>, $rows)}</ul>
+        <ul class="nums">{array_map(fn($n) => <li key={$n}>{$n * 10}</li>, $nums)}</ul>
+    </div>;
+}
+
+function BlocksKeepShared(): mixed
+{
+    $items = context('items', [['id' => 1, 'n' => 'p'], ['id' => 2, 'n' => 'q']]);
+    return <ul class="shared">{array_map(fn($r) => <li key={$r['id']}>{$r['n']}</li>, $items)}</ul>;
+}
+
 function BlocksSvg(): mixed
 {
     $points = state([['id' => 1, 'x' => 10, 'c' => 'hot'], ['id' => 2, 'x' => 20, 'c' => '']]);
@@ -201,6 +231,8 @@ PHP;
             'long lists' => ['component' => 'BlocksBig', 'js' => self::BIG],
             'elements' => ['component' => 'BlocksMarkup', 'js' => self::MARKUP],
             'svg' => ['component' => 'BlocksSvg', 'js' => self::SVG],
+            'rows kept' => ['component' => 'BlocksKeep', 'props' => ['unit' => 'kg'], 'js' => self::KEEP],
+            'rows kept, shared state' => ['component' => 'BlocksKeepShared', 'js' => self::KEEP_SHARED],
             'stale server html' => [
                 'component' => 'BlocksStale',
                 // The page was rendered for other values than the state it carries (a page cached before a change)
@@ -662,6 +694,90 @@ PHP;
         S.on = true;
         await settle();
         assert.strictEqual($('div[class="card"]').querySelector('button'), null);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    // A list keeps the nodes of a row whose item is unchanged, as long as nothing else the rows read changed: each
+    // change below must still show in every row it touches, and leave the others' nodes alone
+    private const KEEP = <<<'JS'
+        const texts = (ul) => $('ul[class="' + ul + '"]').children.map((li) => li.textContent);
+        const nodes = (ul) => $('ul[class="' + ul + '"]').children.map((li) => li.firstChild);
+        assert.deepStrictEqual(texts('label'), ['#akg', '#bkg', '#ckg']);
+        const deep = nodes('deep');
+        const helper = nodes('helper');
+
+        // A value every row reads
+        S.sel = 2;
+        await settle();
+        assert.deepStrictEqual($('ul[class="sel"]').children.map((li) => li.getAttribute('class')), [null, 'on', null]);
+        S.sel = 3;
+        await settle();
+        assert.deepStrictEqual($('ul[class="sel"]').children.map((li) => li.getAttribute('class')), [null, null, 'on']);
+
+        // Inside an item: its own row changes, and only it
+        S.rows[0].tags.push('w');
+        await settle();
+        assert.deepStrictEqual(texts('deep'), ['a:x,w', 'b:', 'c:y,z']);
+        S.rows[2].tags[0] = 'Y';
+        await settle();
+        assert.deepStrictEqual(texts('deep'), ['a:x,w', 'b:', 'c:Y,z']);
+        S.rows[1].n = 'B';
+        await settle();
+        assert.deepStrictEqual(texts('deep'), ['a:x,w', 'B:', 'c:Y,z']);
+        assert.deepStrictEqual(texts('sel'), ['a', 'B', 'c']);
+        assert.deepStrictEqual(nodes('deep').slice(0, 1), deep.slice(0, 1), 'the text node of a row is the one it had');
+        assert.deepStrictEqual(texts('helper'), ['<a>', '<B>', '<c>'], 'rows that call a function from a .lyn file are patched every time');
+
+        // The list itself, read by every row: a new item changes them all
+        S.rows.push({ id: 4, n: 'd', tags: [] });
+        await settle();
+        assert.deepStrictEqual(texts('count'), ['a/4', 'B/4', 'c/4', 'd/4']);
+
+        // Another array, changed in place
+        S.picked.push(2);
+        await settle();
+        assert.deepStrictEqual(texts('picked'), ['no', 'yes', 'no', 'no']);
+
+        // A derived value, read through the state it comes from
+        S.prefix = '@';
+        await settle();
+        assert.deepStrictEqual(texts('label'), ['@akg', '@Bkg', '@ckg', '@dkg']);
+
+        // Moved rows keep their nodes and still show their item: two swapped, then all of them moved
+        const before = nodes('deep');
+        S.rows.reverse();
+        await settle();
+        assert.deepStrictEqual(texts('deep'), ['d:', 'c:Y,z', 'B:', 'a:x,w']);
+        assert.deepStrictEqual(nodes('deep'), before.slice().reverse());
+        S.rows.push(S.rows.shift());
+        await settle();
+        assert.deepStrictEqual(texts('deep'), ['c:Y,z', 'B:', 'a:x,w', 'd:']);
+        S.rows[1].tags.push('v');
+        S.rows.unshift(S.rows.pop());
+        await settle();
+        assert.deepStrictEqual(texts('deep'), ['d:', 'c:Y,z', 'B:v', 'a:x,w']);
+        assert.deepStrictEqual(texts('count'), ['d/4', 'c/4', 'B/4', 'a/4']);
+
+        // Items that are plain values
+        S.nums.push(4);
+        await settle();
+        S.nums.reverse();
+        await settle();
+        assert.deepStrictEqual(texts('nums'), ['40', '30', '20', '10']);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    // Shared state reaches the markup through its proxies: a change made through them shows in the row
+    private const KEEP_SHARED = <<<'JS'
+        const texts = () => $('ul[class="shared"]').children.map((li) => li.textContent);
+        S.items[1].n = 'Q';
+        await settle();
+        assert.deepStrictEqual(texts(), ['p', 'Q']);
+        S.items.push({ id: 3, n: 'r' });
+        await settle();
+        S.items[0].n = 'P';
+        await settle();
+        assert.deepStrictEqual(texts(), ['P', 'Q', 'r']);
         assert.strictEqual(errors.length, 0);
         JS;
 

@@ -5,7 +5,7 @@
  * markers. A page brings this module with its components when one of them has such markup (see
  * Lyn\Runtime\BrowserRuntime).
  */
-__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, mount, unmount }) => {
+__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, writes, mount, unmount }) => {
   const VOID_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
     'link', 'meta', 'param', 'source', 'track', 'wbr'
@@ -708,18 +708,46 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   // ---------------------------------------------------------------------------------------------
   // Keyed lists: compiled row templates with flat value diffs and delegated row events
 
-  function ListDesc(src, items, keyFn, fillFn, handlers, ctx) {
+  /** deps: what the rows read from outside themselves, or null when a row can show something else for the same values. */
+  function ListDesc(src, items, keyFn, fillFn, handlers, ctx, deps) {
     this.src = src;
     this.items = items;
     this.keyFn = keyFn;
     this.fillFn = fillFn;
     this.handlers = handlers;
     this.ctx = ctx;
+    this.deps = deps;
   }
 
-  const l = function (src, items, keyFn, fillFn, handlers) {
-    return new ListDesc(src, items, keyFn, fillFn, handlers, activeContext);
+  const l = function (src, items, keyFn, fillFn, handlers, deps) {
+    return new ListDesc(src, items, keyFn, fillFn, handlers, activeContext, deps ? deps() : null);
   };
+
+  /** Whether the values rows read from outside (deps) are the ones of the render at tick `at`, unchanged since. */
+  function sameDeps(prev, next, at) {
+    if (!prev || next === null || prev.length !== next.length) return false; // (none yet: the first render)
+    for (let i = 0; i < next.length; i++) {
+      const v = next[i];
+      if (v !== prev[i] || (v !== null && typeof v === 'object' && writes.since(v, at))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Notes the render of a list, and whether its rows can keep their nodes when their item is the one they show,
+   * unchanged since (see keep()): when nothing else they read changed, and the same code renders them.
+   */
+  function startRender(slot, list) {
+    slot.prevAt = slot.at;
+    slot.at = writes.now();
+    slot.same = sameDeps(slot.deps, list.deps, slot.prevAt);
+    slot.deps = list.deps;
+  }
+
+  /** Whether a row can stay as it is: item is the one it shows (prev), unchanged since the last render. */
+  function keep(slot, item, prev) {
+    return slot.same && item === prev && (item === null || typeof item !== 'object' || !writes.since(item, slot.prevAt));
+  }
 
   function normalizeItems(rawItems) {
     if (Array.isArray(rawItems)) return rawItems;
@@ -1043,6 +1071,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
   function fallbackToVNodes(parent, slot, list, mounts) {
     const vnodes = listToVNodes(list);
+    slot.deps = null;
     const oldVnodes = new Array(slot.els.length);
     for (let i = 0; i < slot.els.length; i++) {
       const v = new VNode('#node', null, null, slot.keys[i], null, null);
@@ -1068,6 +1097,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     slot.tpl = tpl;
     slot.handlers = list.handlers;
     slot.ctx = list.ctx;
+    startRender(slot, list);
     slot.els = [];
     slot.keys = [];
     slot.vals = [];
@@ -1101,6 +1131,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
     slot.handlers = list.handlers;
     slot.ctx = list.ctx;
+    startRender(slot, list);
     if (tpl.eventTypes) ensureDelegated(parent, tpl, slot);
 
     const items = normalizeItems(list.items);
@@ -1142,7 +1173,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         const item = items[s];
         const nk = keyFn(item);
         if (nk === undefined || nk === null || nk !== oldKeys[s]) break;
-        patchRowAt(oldEls[s], s, tpl, item, fillFn, oldVals, tmp, slot, mounts);
+        if (!keep(slot, item, oldItems[s])) patchRowAt(oldEls[s], s, tpl, item, fillFn, oldVals, tmp, slot, mounts);
         oldItems[s] = item;
         s++;
       }
@@ -1150,7 +1181,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         const item = items[eb - 1];
         const nk = keyFn(item);
         if (nk === undefined || nk === null || nk !== oldKeys[ea - 1]) break;
-        patchRowAt(oldEls[ea - 1], ea - 1, tpl, item, fillFn, oldVals, tmp, slot, mounts);
+        if (!keep(slot, item, oldItems[ea - 1])) patchRowAt(oldEls[ea - 1], ea - 1, tpl, item, fillFn, oldVals, tmp, slot, mounts);
         oldItems[ea - 1] = item;
         ea--;
         eb--;
@@ -1171,8 +1202,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
           oldKeys[s] = nkA;
           oldKeys[ea - 1] = nkB;
           swapRowData(oldVals, K, s, ea - 1, slot.holes, slot.rowNodes);
-          patchRowAt(y, s, tpl, itemA, fillFn, oldVals, tmp, slot, mounts);
-          patchRowAt(x, ea - 1, tpl, itemB, fillFn, oldVals, tmp, slot, mounts);
+          if (!keep(slot, itemA, oldItems[ea - 1])) patchRowAt(y, s, tpl, itemA, fillFn, oldVals, tmp, slot, mounts);
+          if (!keep(slot, itemB, oldItems[s])) patchRowAt(x, ea - 1, tpl, itemB, fillFn, oldVals, tmp, slot, mounts);
           oldItems[s] = itemA;
           oldItems[ea - 1] = itemB;
           s++;
@@ -1367,7 +1398,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     for (let i = 0; i < count; i++) {
       if (newToOld[i] !== -1) {
         const j = i + s;
-        patchRowAt(newEls[j], j, tpl, items[j], fillFn, newVals, tmp, slot, mounts);
+        if (!keep(slot, items[j], oldItems[newToOld[i]])) patchRowAt(newEls[j], j, tpl, items[j], fillFn, newVals, tmp, slot, mounts);
       }
     }
 
@@ -1410,6 +1441,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         }
         const parent = slot.end.parentNode;
         const mounts = [];
+        if (slot.fn !== defs[slotId]) {
+          slot.fn = defs[slotId]; // other code (a hot reload): every row is rendered again
+          slot.deps = null;
+        }
         if (res instanceof ListDesc) {
           if (slot.vnodes === undefined && !slot.list) {
             adoptList(parent, slot, res, mounts);
@@ -1438,6 +1473,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
             slot.holes = null;
             slot.rowNodes = null;
             slot.tpl = null;
+            slot.deps = null;
             slot.vnodes = [];
           }
           const vnodes = [];
