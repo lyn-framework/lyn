@@ -196,6 +196,51 @@ function BlocksSvg(): mixed
         <div class="form">{$on ? <svg><foreignObject><input class="field" value={count($points)} /></foreignObject></svg> : null}</div>
     </div>;
 }
+
+function BlocksIfReturn(string $who = 'ann'): mixed
+{
+    $mode = state('list');
+    $items = state(['a', 'b']);
+    $log = state([]);
+    if ($mode === 'none') {
+        return;
+    }
+    if ($mode === 'empty' || $items === []) {
+        return <p class="empty">nothing for {$who}<button onClick={() => $mode = 'list'}>back</button></p>;
+    }
+    if ($mode === 'text') return "just text {$who}";
+    return <section>
+        <ul>{array_map(fn($i) => <li key={$i}><button onClick={() => $log[] = $i}>{$i}</button></li>, $items)}</ul>
+        <p class="log">{implode(',', $log)}</p>
+        <button class="clear" onClick={() => $mode = 'empty'}>clear</button>
+    </section>;
+}
+
+function BlocksIfValues(): mixed
+{
+    $n = state(0);
+    $open = state(false);
+    $label = 'none';
+    if ($n > 5) {
+        $label = 'many';
+        $tone = 'hot';
+    } elseif ($n > 0) {
+        $label = 'some';
+        $tone = 'warm';
+    } else {
+        $tone = 'cold';
+    }
+    $panel = null;
+    if ($open) {
+        $panel = <div class="panel"><b>{$label}</b><button onClick={() => $open = false}>close</button></div>;
+    }
+    return <div>
+        <p class={$tone}>{$label}</p>
+        {$panel}
+        <button class="open" onClick={() => $open = true}>open</button>
+        <button class="inc" onClick={() => $n++}>+</button>
+    </div>;
+}
 PHP;
 
     public function run(): void
@@ -246,6 +291,8 @@ PHP;
             'rows kept' => ['component' => 'BlocksKeep', 'props' => ['unit' => 'kg'], 'js' => self::KEEP],
             'rows kept, copies' => ['component' => 'BlocksKeepCopies', 'js' => self::KEEP_COPIES],
             'rows kept, shared state' => ['component' => 'BlocksKeepShared', 'js' => self::KEEP_SHARED],
+            'if returns' => ['component' => 'BlocksIfReturn', 'js' => self::IF_RETURN],
+            'if values' => ['component' => 'BlocksIfValues', 'js' => self::IF_VALUES],
             'stale server html' => [
                 'component' => 'BlocksStale',
                 // The page was rendered for other values than the state it carries (a page cached before a change)
@@ -866,6 +913,68 @@ PHP;
         S.items[0].n = 'P';
         await settle();
         assert.deepStrictEqual(texts(), ['P', 'Q', 'r']);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    // What a component returns from if/else branches that read state: the browser switches between them
+    private const IF_RETURN = <<<'JS'
+        const root = () => $('[data-pe-id]');
+        const rows = () => $('ul').children.map((li) => li.textContent);
+        assert.deepStrictEqual(rows(), ['a', 'b']);
+        $('ul').querySelectorAll('button')[1].click();
+        await settle();
+        assert.strictEqual($('p[class="log"]').textContent, 'b', 'the handlers of the markup the server sent run');
+        $('button[class="clear"]').click();
+        await settle();
+        assert.strictEqual($('ul'), null);
+        assert.strictEqual($('p[class="empty"]').textContent, 'nothing for annback', 'another return takes over, with the props it reads');
+        $('p[class="empty"]').querySelector('button').click();
+        await settle();
+        assert.deepStrictEqual(rows(), ['a', 'b'], 'and back');
+        assert.strictEqual($('p[class="log"]').textContent, 'b');
+        S.items = [];
+        await settle();
+        assert.ok($('p[class="empty"]'), 'a condition on another state');
+        S.mode = 'text';
+        await settle();
+        assert.ok($('p[class="empty"]'), 'an earlier if decides first');
+        S.items = ['x'];
+        await settle();
+        assert.strictEqual(root().textContent, 'just text ann', 'a return of text');
+        S.mode = 'none';
+        await settle();
+        assert.strictEqual(root().textContent, '', 'a return of nothing');
+        S.mode = 'list';
+        S.items = ['c', 'd'];
+        await settle();
+        assert.deepStrictEqual(rows(), ['c', 'd']);
+        $('ul').querySelectorAll('button')[0].click();
+        await settle();
+        assert.strictEqual($('p[class="log"]').textContent, 'b,c', 'the handlers of markup the browser built run');
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    // Values and markup assigned in the branches of if/else chains that read state
+    private const IF_VALUES = <<<'JS'
+        const p = () => $('p');
+        assert.strictEqual(p().className, 'cold');
+        assert.strictEqual(p().textContent, 'none');
+        assert.strictEqual($('div[class="panel"]'), null);
+        $('button[class="inc"]').click();
+        await settle();
+        assert.deepStrictEqual([p().className, p().textContent], ['warm', 'some'], 'an elseif branch');
+        S.n = 6;
+        await settle();
+        assert.deepStrictEqual([p().className, p().textContent], ['hot', 'many'], 'an if branch');
+        $('button[class="open"]').click();
+        await settle();
+        assert.strictEqual($('div[class="panel"]').textContent, 'manyclose', 'markup assigned in a branch');
+        S.n = 0;
+        await settle();
+        assert.strictEqual($('div[class="panel"]').textContent, 'noneclose', 'the value assigned before the if when no branch assigns it');
+        $('div[class="panel"]').querySelector('button').click();
+        await settle();
+        assert.strictEqual($('div[class="panel"]'), null, 'its handler runs');
         assert.strictEqual(errors.length, 0);
         JS;
 

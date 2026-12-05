@@ -85,7 +85,7 @@ final class PhpEmitter
         $captures = $client->endCapture();
         $id = $state->nextHandlerId++;
         $state->handlers[$id] = $js;
-        return "\$__pe->handler({$id}" . $this->capturesArg($captures) . ')';
+        return "\$__pe->handler({$id}" . self::capturesArg($captures) . ')';
     }
 
     private static function isBareVariable(JsxExprNode $expr): bool
@@ -218,7 +218,7 @@ final class PhpEmitter
         }
 
         if ($elementId !== null) {
-            $attrPairs[] = "'data-pe-e' => \$__pe->element({$elementId}" . $this->capturesArg($captures) . ')';
+            $attrPairs[] = "'data-pe-e' => \$__pe->element({$elementId}" . self::capturesArg($captures) . ')';
         }
         if ($forwarded !== []) {
             $attrPairs[] = "'data-pe-h' => \\Lyn\\Runtime\\Handler::attribute([" . implode(', ', $forwarded) . '])';
@@ -268,10 +268,10 @@ final class PhpEmitter
 
         $client->beginCapture();
         $js = $client->renderExpr($child, new Scope());
-        $captures = $this->capturesArg($client->endCapture());
+        $captures = self::capturesArg($client->endCapture());
 
         // Expressions with markup (lists, conditionals) re-render as a block; plain values as text
-        if ($child->nestedJsx !== []) {
+        if ($child->nestedJsx !== [] || $state->readsMarkup($child)) {
             $bindingId = $state->nextBlockBindingId++;
             $state->blocks[$bindingId] = $js;
             $phpExpr = $this->emitExprNodePhp($child, $state, true);
@@ -285,7 +285,7 @@ final class PhpEmitter
     }
 
     /** @param list<string> $names */
-    private function capturesArg(array $names): string
+    public static function capturesArg(array $names): string
     {
         $names = array_values(array_unique($names));
         if ($names === []) {

@@ -50,9 +50,9 @@ final class AnalyzerTest
             "<?php\nfunction C(int \$n = 0): mixed {\n    \$n = state(\$n);\n    return <p>{\$n}</p>;\n}",
             3, 5, 'State $n has the same name as a parameter of C; rename one of them',
         ],
-        'value set in the else branch of an if on state' => [
-            "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    if (\$n > 1) {\n        \$label = 'many';\n    } elseif (\$n === 1) {\n        \$label = 'one';\n    } else {\n        \$note = 'none';\n    }\n    return <p>{\$note}</p>;\n}",
-            11, 16, '$note depends on state, but it is assigned in more than one place or inside an if/loop',
+        'value set in a loop over state' => [
+            "<?php\nfunction C(): mixed {\n    \$items = state([1]);\n    foreach (\$items as \$i) {\n        \$label = 'many';\n    }\n    if (\$items === []) {\n        \$note = 'none';\n    } else {\n        \$note = \$label;\n    }\n    return <p>{\$note}</p>;\n}",
+            10, 17, '$label depends on state, but it is changed in a loop, with an operator like .= or ++',
         ],
         'a tag naming a plain function' => [
             "<?php\nfunction shout(string \$s): string { return strtoupper(\$s); }\nfunction C(): mixed {\n    return <Shout s=\"hi\" />;\n}",

@@ -2,8 +2,9 @@
 
 - **State is set at the top of a component** (`$x = state(...)`, not inside `if` or loops) and only changes in
   event handlers.
-- **A value computed from state must be one assignment** (`$total = $price * $qty;`) so the browser can recompute
-  it. Building it across several statements or inside `if` is a compile error that suggests `?:` or `match`.
+- **A value computed from state is assigned with `=`**, in one statement (`$total = $price * $qty;`) or in the
+  branches of an `if`/`else` (see [Conditions](components.md#conditions-if)), so the browser can recompute it.
+  Building it in a loop or with `.=` is a compile error.
 - **Markup that re-renders in the browser can't contain components** (for example `<Item />` inside
   `array_map` over state). Use HTML elements there.
 - **A handler received as a prop can only be attached to an element** (`onClick={$onClick}`), outside markup

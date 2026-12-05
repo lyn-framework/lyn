@@ -316,7 +316,7 @@ PHP;
 
         // Where the island's attributes go: the root element, or a wrapper when there isn't exactly one
         $wrapped = '<div data-pe-id="%s" data-pe-comp="%s" style="display:contents">';
-        Assert::contains(sprintf($wrapped, 'pe-1', 'SrtText') . 'count 1.5</div>', $render('SrtText'), 'text');
+        Assert::contains(sprintf($wrapped, 'pe-1', 'SrtText') . '<!--pe:b:0-->count 1.5<!--/pe:b:0--></div>', $render('SrtText'), 'text that depends on state');
         Assert::contains(sprintf($wrapped, 'pe-2', 'SrtBlockRoot') . '<!--pe:b:0--><b>on</b><!--/pe:b:0--></div>', $render('SrtBlockRoot'), 'a block');
         Assert::contains('<input data-pe-id="pe-3" data-pe-comp="SrtVoid" value="x" data-pe-e="0">', $render('SrtVoid'), 'one void element');
         Assert::contains(sprintf($wrapped, 'pe-4', 'SrtVoidPlus') . '<input', $render('SrtVoidPlus'), 'a void element and more');

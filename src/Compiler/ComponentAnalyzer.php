@@ -59,6 +59,8 @@ final class ComponentAnalyzer
                     derived: $analysis['derived'],
                     dependents: $analysis['dependents'],
                     locals: $analysis['locals'],
+                    root: $analysis['root'],
+                    markup: $analysis['markup'],
                 );
             } else {
                 $functions[strtolower($decl['name'])] = [
@@ -613,12 +615,26 @@ final class ComponentAnalyzer
         $scopes = [];
         /** @var array<int, true> $closureLocal indexes of the tokens of such variables */
         $closureLocal = [];
+        /** @var array<int, true> $returnToks indexes of the component's own return keywords (not a closure's) */
+        $returnToks = [];
 
         for ($i = 0; $i < $n; $i++) {
             $t = $toks[$i]['t'];
 
             while ($scopes !== [] && $scopes[count($scopes) - 1]['end'] < $i) {
                 array_pop($scopes);
+            }
+            if ($t === T_RETURN && $scopes === []) {
+                $returnToks[$i] = true;
+            }
+            if ($t === T_FUNCTION && ($toks[$i + 1]['t'] ?? null) === T_STRING) {
+                // A function declared in the body: its variables and returns are its own
+                $k = $i;
+                while ($k < $n && $toks[$k]['t'] !== '{') {
+                    $k++;
+                }
+                $scopes[] = ['end' => $this->matchIn($toks, $k, '{', '}'), 'names' => [], 'except' => []];
+                continue;
             }
             if ($t === T_FN || ($t === T_FUNCTION && in_array($toks[$i + 1]['t'] ?? null, ['(', T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG], true))) {
                 $open = $i + 1;
@@ -830,6 +846,11 @@ final class ComponentAnalyzer
             }
         }
 
+        // The body's statements: if/else chains are followed so that values computed in their branches, and
+        // the markup the component returns from them, can be recomputed in the browser
+        $stmts = $this->parseStatements($toks, 0, $n);
+        $guards = $this->guards($stmts);
+
         // Fixpoint: which variables depend on state, directly or through if/loop conditions
         $reactive = $states;
         // A closure's own $n is not the state $n: a closure with a local named like a state doesn't depend on it
@@ -848,6 +869,15 @@ final class ComponentAnalyzer
             foreach ($blocks as $b => $block) {
                 $tainted[$b] = $refs($block['from'], $block['to']) || ($block['prev'] !== null && ($tainted[$block['prev']] ?? false));
             }
+            $taintedRanges = [];
+            foreach ($guards as $g) {
+                foreach ($g['conds'] as [$cf, $ct]) {
+                    if ($refs($cf, $ct)) {
+                        $taintedRanges[] = [$g['from'], $g['to']];
+                        break;
+                    }
+                }
+            }
             foreach ($assignments as $a) {
                 if (isset($dependent[$a['var']])) {
                     continue;
@@ -855,6 +885,11 @@ final class ComponentAnalyzer
                 $dep = $refs($a['from'], $a['to']);
                 foreach ($a['blocks'] as $b) {
                     if ($tainted[$b] ?? false) {
+                        $dep = true;
+                    }
+                }
+                foreach ($taintedRanges as [$rf, $rt]) {
+                    if ($a['from'] >= $rf && $a['from'] < $rt) {
                         $dep = true;
                     }
                 }
@@ -871,16 +906,36 @@ final class ComponentAnalyzer
             $byVar[$a['var']][] = $a;
         }
 
+        // The code between two tokens (exclusive), trimmed, with its template offset: JSX placeholders are
+        // comments, so the tokens alone would miss markup
+        $span = function (int $after, int $before) use ($toks, $body, $bodyOffset, $n): array {
+            $from = $toks[$after]['p'] + strlen($toks[$after]['v']);
+            $to = $before < $n ? $toks[$before]['p'] : strlen($body);
+            $text = substr($body, $from, max(0, $to - $from));
+            $lead = strlen($text) - strlen(ltrim($text));
+            $text = trim($text);
+            return ['expr' => $text === '' ? 'null' : $text, 'offset' => $bodyOffset + $from + $lead];
+        };
+        $inGuard = function (int $k) use ($guards): bool {
+            foreach ($guards as $g) {
+                if ($k >= $g['from'] && $k < $g['to']) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         $derived = [];
         $dependents = [];
         foreach (array_keys($dependent) as $var) {
             $list = $byVar[$var];
             $a = $list[0];
-            $isParam = in_array($var, $paramNames, true);
-            if (count($list) === 1 && $a['op'] === '=' && $a['depth'] === 0 && !$isParam) {
-                $from = $toks[$a['from']]['p'];
-                $to = $a['to'] < $n ? $toks[$a['to']]['p'] : strlen($body);
-                $derived[$var] = ['expr' => trim(substr($body, $from, $to - $from)), 'offset' => $bodyOffset + $from];
+            if (in_array($var, $paramNames, true)) {
+                $dependents[$var] = true;
+            } elseif (count($list) === 1 && $a['op'] === '=' && $a['depth'] === 0 && !$inGuard($a['from'])) {
+                $derived[$var] = $span($a['from'] - 1, $a['to']);
+            } elseif (($tree = $this->branchValue($var, $list, $stmts, $toks, $closureLocal, $span, $bodyOffset)) !== null) {
+                $derived[$var] = $tree;
             } else {
                 $dependents[$var] = true;
             }
@@ -893,7 +948,370 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals];
+        $root = $this->returnTree($stmts, $toks, $returnToks, $refs, $span, $bodyOffset, $byVar, $locals, $err);
+
+        // Markup in the expressions the browser recomputes is rendered there too: the server renders it without
+        // the markers of markup that stays put (template offsets of the code, relative to the body)
+        $markup = [];
+        foreach ($derived as $tree) {
+            foreach (self::leaves($tree) as $leaf) {
+                $markup[] = [$leaf['offset'] - $bodyOffset, $leaf['offset'] - $bodyOffset + strlen($leaf['expr'])];
+            }
+        }
+
+        return ['states' => $states, 'contexts' => $contexts, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup];
+    }
+
+    /**
+     * The value of $var, assigned in the branches of if/else chains (and possibly before them), as a tree of
+     * conditions: ['cond' => code, 'then' => tree, 'else' => tree] or code ['expr' => ..., 'offset' => ...].
+     * Null when it is assigned any other way (in a loop, with .=, as an array element) or read before its last
+     * assignment, where the browser would need the value it had at that point.
+     *
+     * @param list<array> $list the variable's assignments
+     * @return array<string, mixed>|null
+     */
+    private function branchValue(string $var, array $list, array $stmts, array $toks, array $closureLocal, Closure $span, int $bodyOffset): ?array
+    {
+        $last = 0;
+        $lhs = [];
+        foreach ($list as $a) {
+            $last = max($last, $a['to']);
+            $lhs[$a['p']] = true;
+        }
+        for ($k = 0; $k < $last; $k++) {
+            if ($toks[$k]['t'] === T_VARIABLE && $toks[$k]['v'] === '$' . $var && !isset($closureLocal[$k]) && !isset($lhs[$toks[$k]['p']])) {
+                return null;
+            }
+        }
+
+        $seen = 0;
+        $walk = function (array $stmts, array $cur) use (&$walk, &$seen, $var, $span): array {
+            foreach ($stmts as $s) {
+                if ($s['k'] === 'assign' && $s['var'] === $var) {
+                    $cur = $span($s['expr'][0] - 1, $s['expr'][1]);
+                    $seen++;
+                } elseif ($s['k'] === 'block') {
+                    $cur = $walk($s['body'], $cur);
+                } elseif ($s['k'] === 'if') {
+                    $values = [];
+                    $changed = false;
+                    foreach ($s['branches'] as $b) {
+                        $value = $walk($b['body'], $cur);
+                        $values[] = $value;
+                        $changed = $changed || $value !== $cur;
+                    }
+                    if ($changed) {
+                        $cur = $this->chain($s['branches'], $values, $cur, $span);
+                    }
+                }
+            }
+            return $cur;
+        };
+        $tree = $walk($stmts, ['expr' => 'null', 'offset' => $bodyOffset + $toks[$list[0]['from']]['p']]);
+        return $seen === count($list) ? $tree : null;
+    }
+
+    /**
+     * Folds the branches of an if/elseif/else chain into a tree of conditions.
+     *
+     * @param list<array> $branches
+     * @param list<array> $values the tree of each branch
+     * @param array $fallback the tree when no branch runs (there is no else)
+     */
+    private function chain(array $branches, array $values, array $fallback, Closure $span): array
+    {
+        $tree = $fallback;
+        if ($branches[count($branches) - 1]['cond'] === null) {
+            $tree = array_pop($values);
+        }
+        for ($k = count($values) - 1; $k >= 0; $k--) {
+            [$cf, $ct] = $branches[$k]['cond'];
+            $tree = ['cond' => $span($cf - 1, $ct), 'then' => $values[$k], 'else' => $tree];
+        }
+        return $tree;
+    }
+
+    /**
+     * When the markup the component returns depends on state (an if that reads state returns, or a return
+     * like `$open ? <A/> : <B/>`), what it returns as a tree of conditions (see branchValue), the returns to
+     * wrap on the server, and the locals that are computed after the first return.
+     *
+     * @return array{tree: array, returns: list<array{0: int, 1: int}>, fallsThrough: bool, late: list<string>, at: int}|null
+     */
+    private function returnTree(array $stmts, array $toks, array $returnToks, Closure $refs, Closure $span, int $bodyOffset, array $byVar, array $locals, Closure $err): ?array
+    {
+        if ($returnToks === []) {
+            return null;
+        }
+        $hasReturn = static function (int $from, int $to) use ($returnToks): bool {
+            foreach ($returnToks as $k => $_) {
+                if ($k >= $from && $k < $to) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        $reactive = false;
+        $unfollowed = null;
+        $fallsThrough = false;
+        $size = 0;
+        $end = count($toks);
+        $build = function (array $stmts) use (&$build, &$reactive, &$unfollowed, &$fallsThrough, &$size, $hasReturn, $refs, $span, $end, $bodyOffset): array {
+            if (++$size > 500) {
+                $unfollowed ??= 0; // too many paths to follow
+                return ['expr' => 'null', 'offset' => $bodyOffset];
+            }
+            foreach ($stmts as $idx => $s) {
+                if (!$hasReturn($s['from'], $s['to'])) {
+                    continue;
+                }
+                if ($s['k'] === 'return') {
+                    $reactive = $reactive || $refs($s['expr'][0], $s['expr'][1]);
+                    return $span($s['from'], $s['expr'][1]);
+                }
+                $rest = array_slice($stmts, $idx + 1);
+                if ($s['k'] === 'block') {
+                    return $build(array_merge($s['body'], $rest));
+                }
+                if ($s['k'] === 'if') {
+                    $values = [];
+                    foreach ($s['branches'] as $b) {
+                        $values[] = $build(array_merge($b['body'], $rest));
+                        if ($b['cond'] !== null) {
+                            $reactive = $reactive || $refs($b['cond'][0], $b['cond'][1]);
+                        }
+                    }
+                    $fallback = $s['branches'][count($s['branches']) - 1]['cond'] === null ? [] : $build($rest);
+                    return $this->chain($s['branches'], $values, $fallback, $span);
+                }
+                // A return in a loop, a switch or a try: an error if what the component returns depends on state,
+                // which the rest tells
+                $unfollowed ??= $s['from'];
+            }
+            $fallsThrough = true;
+            return ['expr' => 'null', 'offset' => $bodyOffset];
+        };
+        $tree = $build($stmts);
+        if (!$reactive) {
+            return null;
+        }
+        if ($unfollowed !== null) {
+            throw $err(
+                'The markup this component returns depends on state, so the browser re-renders it, but this return is inside a loop, a switch or a try,'
+                . ' which the browser can\'t follow. Choose what to return with if/else, ?: or match',
+                $toks[$unfollowed]['p'],
+            );
+        }
+
+        $returns = [];
+        $first = PHP_INT_MAX;
+        foreach (array_keys($returnToks) as $k) {
+            $semi = $this->exprEnd($toks, $k + 1, $end);
+            $from = $toks[$k]['p'] + strlen($toks[$k]['v']);
+            $returns[] = [$from, $semi < $end ? $toks[$semi]['p'] : $from];
+            $first = min($first, $toks[$k]['p']);
+        }
+        $late = [];
+        foreach ($byVar as $var => $list) {
+            if (isset($locals[$var]) && min(array_column($list, 'p')) > $first) {
+                $late[] = $var;
+            }
+        }
+        return ['tree' => $tree, 'returns' => $returns, 'fallsThrough' => $fallsThrough, 'late' => $late, 'at' => $first];
+    }
+
+    /** @return list<array{expr: string, offset: int}> the code at the ends of a tree of conditions */
+    public static function leaves(array $tree): array
+    {
+        if (isset($tree['cond'])) {
+            return array_merge([$tree['cond']], self::leaves($tree['then']), self::leaves($tree['else']));
+        }
+        return [$tree];
+    }
+
+    /**
+     * The guarded parts of if/else chains: each branch's tokens with the conditions that decide whether it runs.
+     *
+     * @return list<array{conds: list<array{0: int, 1: int}>, from: int, to: int}>
+     */
+    private function guards(array $stmts): array
+    {
+        $out = [];
+        foreach ($stmts as $s) {
+            if ($s['k'] === 'block') {
+                $out = array_merge($out, $this->guards($s['body']));
+            } elseif ($s['k'] === 'if') {
+                $conds = [];
+                foreach ($s['branches'] as $b) {
+                    if ($b['cond'] !== null) {
+                        $conds[] = $b['cond'];
+                    }
+                    $out[] = ['conds' => $conds, 'from' => $b['from'], 'to' => $b['to']];
+                    $out = array_merge($out, $this->guards($b['body']));
+                }
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * The statements from token $i to $end: if/elseif/else chains with their branches ('if'), returns,
+     * `$x = ...;` ('assign') and blocks, each with its tokens [from, to). Anything else is 'other'.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function parseStatements(array $toks, int $i, int $end): array
+    {
+        $out = [];
+        while ($i < $end) {
+            [$stmt, $i] = $this->parseStatement($toks, $i, $end);
+            if ($stmt !== null) {
+                $out[] = $stmt;
+            }
+        }
+        return $out;
+    }
+
+    /** @return array{0: array<string, mixed>|null, 1: int} the statement at $i and the index after it */
+    private function parseStatement(array $toks, int $i, int $end): array
+    {
+        $t = $toks[$i]['t'];
+        if ($t === ';') {
+            return [null, $i + 1];
+        }
+        if ($t === '{') {
+            $close = min($this->matchIn($toks, $i, '{', '}'), $end);
+            return [['k' => 'block', 'from' => $i, 'to' => $close + 1, 'body' => $this->parseStatements($toks, $i + 1, $close)], $close + 1];
+        }
+        if ($t === T_IF) {
+            $branches = [];
+            $k = $i;
+            while (($toks[$k + 1]['t'] ?? null) === '(') {
+                $close = $this->matchIn($toks, $k + 1, '(', ')');
+                if (($toks[$close + 1]['t'] ?? null) === ':') {
+                    break; // if (...): ... endif;
+                }
+                [$body, $next] = $this->parseBranch($toks, $close + 1, $end);
+                $branches[] = ['cond' => [$k + 2, $close], 'from' => $close + 1, 'to' => $next, 'body' => $body];
+                $after = $toks[$next]['t'] ?? null;
+                if ($after === T_ELSEIF) {
+                    $k = $next;
+                    continue;
+                }
+                if ($after === T_ELSE && ($toks[$next + 1]['t'] ?? null) === T_IF) {
+                    $k = $next + 1;
+                    continue;
+                }
+                if ($after === T_ELSE && ($toks[$next + 1]['t'] ?? null) !== ':') {
+                    [$body, $last] = $this->parseBranch($toks, $next + 1, $end);
+                    $branches[] = ['cond' => null, 'from' => $next + 1, 'to' => $last, 'body' => $body];
+                    $next = $last;
+                }
+                return [['k' => 'if', 'from' => $i, 'to' => $next, 'branches' => $branches], $next];
+            }
+            $next = $this->skipStatement($toks, $i, $end);
+            return [['k' => 'other', 'from' => $i, 'to' => $next], $next];
+        }
+        if ($t === T_RETURN) {
+            $semi = $this->exprEnd($toks, $i + 1, $end);
+            return [['k' => 'return', 'from' => $i, 'to' => $semi + 1, 'expr' => [$i + 1, $semi]], $semi + 1];
+        }
+        if ($t === T_VARIABLE && ($toks[$i + 1]['t'] ?? null) === '=') {
+            $semi = $this->exprEnd($toks, $i + 2, $end);
+            if (($toks[$semi]['t'] ?? null) === ';') {
+                return [['k' => 'assign', 'var' => substr($toks[$i]['v'], 1), 'from' => $i, 'to' => $semi + 1, 'expr' => [$i + 2, $semi]], $semi + 1];
+            }
+        }
+        $next = $this->skipStatement($toks, $i, $end);
+        return [['k' => 'other', 'from' => $i, 'to' => $next], $next];
+    }
+
+    /** @return array{0: list<array<string, mixed>>, 1: int} the statements of a branch at $k ({...} or one statement) and the index after it */
+    private function parseBranch(array $toks, int $k, int $end): array
+    {
+        if (($toks[$k]['t'] ?? null) === '{') {
+            $close = min($this->matchIn($toks, $k, '{', '}'), $end);
+            return [$this->parseStatements($toks, $k + 1, $close), $close + 1];
+        }
+        if ($k >= $end) {
+            return [[], $k];
+        }
+        [$stmt, $next] = $this->parseStatement($toks, $k, $end);
+        return [$stmt !== null ? [$stmt] : [], $next];
+    }
+
+    /** Index after the statement at $i that isn't an if, a return or an assignment. */
+    private function skipStatement(array $toks, int $i, int $end): int
+    {
+        $t = $toks[$i]['t'];
+        $endOf = [T_IF => T_ENDIF, T_FOREACH => T_ENDFOREACH, T_FOR => T_ENDFOR, T_WHILE => T_ENDWHILE, T_SWITCH => T_ENDSWITCH, T_DECLARE => T_ENDDECLARE];
+        if (isset($endOf[$t]) && ($toks[$i + 1]['t'] ?? null) === '(') {
+            $k = $this->matchIn($toks, $i + 1, '(', ')') + 1;
+            if (($toks[$k]['t'] ?? null) === ':') {
+                // Alternative syntax: up to the matching end keyword
+                $depth = 0;
+                for (; $k < $end; $k++) {
+                    if ($toks[$k]['t'] === $t) {
+                        $depth++;
+                    } elseif ($toks[$k]['t'] === $endOf[$t] && $depth-- === 0) {
+                        return min($this->exprEnd($toks, $k, $end) + 1, $end);
+                    }
+                }
+                return $end;
+            }
+            return $this->skipBody($toks, $k, $end);
+        }
+        if ($t === T_DO) {
+            $k = $this->skipBody($toks, $i + 1, $end);
+            return min($this->exprEnd($toks, $k, $end) + 1, $end);
+        }
+        if ($t === T_TRY) {
+            $k = $this->skipBody($toks, $i + 1, $end);
+            while (in_array($toks[$k]['t'] ?? null, [T_CATCH, T_FINALLY], true)) {
+                if ($toks[$k]['t'] === T_CATCH) {
+                    $k = $this->matchIn($toks, $k + 1, '(', ')');
+                }
+                $k = $this->skipBody($toks, $k + 1, $end);
+            }
+            return $k;
+        }
+        if (($t === T_FUNCTION && ($toks[$i + 1]['t'] ?? null) === T_STRING) || in_array($t, [T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM], true)) {
+            $k = $i;
+            while ($k < $end && $toks[$k]['t'] !== '{') {
+                $k++;
+            }
+            return min($this->matchIn($toks, $k, '{', '}') + 1, $end);
+        }
+        return min($this->exprEnd($toks, $i, $end) + 1, $end);
+    }
+
+    private function skipBody(array $toks, int $k, int $end): int
+    {
+        if ($k >= $end) {
+            return $end;
+        }
+        if ($toks[$k]['t'] === '{') {
+            return min($this->matchIn($toks, $k, '{', '}') + 1, $end);
+        }
+        return $this->parseStatement($toks, $k, $end)[1];
+    }
+
+    /** Index of the ';' that ends the expression starting at $from (brackets nest), or $end. */
+    private function exprEnd(array $toks, int $from, int $end): int
+    {
+        $depth = 0;
+        for ($k = $from; $k < $end; $k++) {
+            $t = $toks[$k]['t'];
+            if ($t === '(' || $t === '[' || $t === '{' || $t === T_CURLY_OPEN || $t === T_DOLLAR_OPEN_CURLY_BRACES) {
+                $depth++;
+            } elseif ($t === ')' || $t === ']' || $t === '}') {
+                $depth--;
+            } elseif ($t === ';' && $depth <= 0) {
+                return $k;
+            }
+        }
+        return $end;
     }
 
     /** Index of the token that ends the statement starting at $from (';' or a closing bracket of an enclosing group). */

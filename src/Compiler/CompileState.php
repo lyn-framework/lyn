@@ -71,6 +71,21 @@ final class CompileState
         return false;
     }
 
+    /** Whether the expression reads a value computed from state that holds markup, so it re-renders as a block. */
+    public function readsMarkup(JsxExprNode $expr): bool
+    {
+        $names = $this->component?->markupNames() ?? [];
+        if ($names === []) {
+            return false;
+        }
+        foreach (@token_get_all('<?php ' . $expr->rawExpr) as $tok) {
+            if (is_array($tok) && $tok[0] === T_VARIABLE && isset($names[substr($tok[1], 1)])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whether JSX inside the expression has event handlers, which only the browser can attach. */
     public static function containsEventHandlers(JsxExprNode $expr): bool
     {

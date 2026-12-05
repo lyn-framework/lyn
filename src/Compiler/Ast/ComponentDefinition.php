@@ -9,8 +9,9 @@ final readonly class ComponentDefinition
     /**
      * @param string[] $paramNames
      * @param array<string, string> $states varName => initial PHP expression
-     * @param array<string, array{expr: string, offset: int}> $derived variables computed from state in a single
-     *        top-level assignment: the browser recomputes them from the expression (offset is a template offset)
+     * @param array<string, array<string, mixed>> $derived variables computed from state, in one top-level
+     *        assignment or in the branches of if/else chains: the browser recomputes them from the expression
+     *        ['expr' => code, 'offset' => template offset] or the tree ['cond' => code, 'then' => tree, 'else' => tree]
      * @param array<string, true> $dependents variables that depend on state but can't be recomputed in the browser
      *        (assigned more than once, or inside an if/loop that depends on state)
      * @param array<string, true> $locals every other variable used in the body; the browser receives their
@@ -33,7 +34,35 @@ final readonly class ComponentDefinition
         public array $dependents = [],
         public array $locals = [],
         public array $contexts = [],
+        public ?array $root = null,
+        public array $markup = [],
     ) {
+    }
+
+    /** @return array<string, true> derived variables that hold markup, which re-render as blocks */
+    public function markupNames(): array
+    {
+        $names = [];
+        do {
+            $changed = false;
+            foreach ($this->derived as $name => $tree) {
+                if (isset($names[$name])) {
+                    continue;
+                }
+                foreach (\Lyn\Compiler\ComponentAnalyzer::leaves($tree) as $leaf) {
+                    $holds = str_contains($leaf['expr'], '__PE_JSX_');
+                    foreach ($names as $other => $_) {
+                        $holds = $holds || preg_match('/\$' . preg_quote($other, '/') . '\b/', $leaf['expr']) === 1;
+                    }
+                    if ($holds) {
+                        $names[$name] = true;
+                        $changed = true;
+                        break;
+                    }
+                }
+            }
+        } while ($changed);
+        return $names;
     }
 
     /** @return list<string> state, derived and dependent variable names: markup that reads them updates in the browser */

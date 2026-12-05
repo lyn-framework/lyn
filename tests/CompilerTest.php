@@ -20,6 +20,7 @@ final class CompilerTest
         $this->testLocalArraysHandedOverWithoutCopy();
         $this->testFixedMarkupBecomesTemplates();
         $this->testListRowsListWhatTheyRead();
+        $this->testReactiveIf();
         $this->testReactiveStateAndEventsCompilation();
         $this->testStaticComponentProducesZeroJs();
         $this->testReactiveBlockAndArrayHelpers();
@@ -285,6 +286,88 @@ PHP;
         Assert::contains('__pe.php.rand(1, 6)},null)', $js, 'So can rand()');
         Assert::contains('__pe.h("b", null, $r["n"]) : "")},null)', $js, 'Markup in a row is patched every time');
         Assert::contains('($t,__lv,__lo)=>{__lv[__lo]=$t;__lv[__lo+1]=$r["n"]},null,()=>[$r])},null)', $js, "A list inside a row reads the outer row's item from outside, and the outer rows are patched every time");
+    }
+
+    private function testReactiveIf(): void
+    {
+        $js = static fn (string $src): string => Lyn::compileSource("<?php\n" . $src)->jsCode;
+        $php = static fn (string $src): string => Lyn::compileSource("<?php\n" . $src)->phpCode;
+
+        // Returns chosen by an if on state become one block; the browser gets them as ?:
+        $src = <<<'PHP'
+function A(string $who = 'x'): mixed {
+    $open = state(false);
+    if ($open) {
+        return <p onClick={() => $open = false}>{$who}</p>;
+    } elseif ($who === 'y') return;
+    $n = 1;
+    if ($n > 0) { echo ''; }
+}
+PHP;
+        $out = $php($src);
+        Assert::contains("return \$__pe->reactiveBlock(0, ( \\Lyn\\Runtime\\Html::element('p', [], (\$who))), ['who' => \$who]);", $out);
+        Assert::contains("return \$__pe->reactiveBlock(0, (null), ['who' => \$who]);", $out, 'an empty return');
+        Assert::contains("return \$__pe->reactiveBlock(0, null, ['who' => \$who ?? null]);\n}", $out, 'the end of the body, when it can be reached');
+        Assert::notContains('data-pe-e', $out, 'the browser attaches the handlers of the markup it renders');
+        Assert::contains('0: (s, p) => ((__pe.php.bool(s.open) ? __pe.h("p", { "onClick"', $js($src));
+        Assert::contains(': ((p.who === "y") ? null : null)))', $js($src));
+
+        // A ?: that reads state at the top of a return
+        Assert::contains('blocks: {', $js('function B() { $on = state(true); return $on ? <b>on</b> : <i>off</i>; }'));
+        // Returns that props alone choose stay as they are
+        Assert::notContains('blocks', $js('function C(bool $big = false) { $n = state(0); if ($big) { return <b>{$n}</b>; } return <i>{$n}</i>; }'));
+
+        // Values assigned in the branches of if/else chains, braced or not, nested, with or without a value before
+        $src = <<<'PHP'
+function D(bool $compact = false): mixed {
+    $n = state(0);
+    $label = 'none';
+    if ($n > 5) $label = 'many';
+    elseif ($n > 0) { $label = 'some'; }
+    if ($compact) { if ($n > 2) { $c = "big"; } else { $c = "small"; } } else { $c = "full"; }
+    $panel = null;
+    if ($n > 9) { $panel = <b onClick={() => $n = 0}>{$label}</b>; }
+    return <p class={$c}>{$label}{$panel}</p>;
+}
+PHP;
+        $out = $js($src);
+        Assert::contains('((s.n > 5) ? "many" : ((s.n > 0) ? "some" : "none"))', $out);
+        Assert::contains('(__pe.php.bool(p.compact) ? ((s.n > 2) ? "big" : "small") : "full")', $out);
+        Assert::contains('blocks: {', $out, 'a value holding markup re-renders as a block');
+        Assert::contains("\$panel = \\Lyn\\Runtime\\Html::element('b', [], (\$label));", $php($src), 'and the server renders it as the browser does');
+
+        // Statements around them that the browser doesn't need are passed over
+        $src = <<<'PHP'
+function S(int $start = 0): mixed {
+    $n = state(0);
+    ;
+    {
+        if ($n > 1) { $word = 'big'; } else if ($n > 0) { $word = 'one'; } else { $word = 'none'; }
+    }
+    if ($start > 0): $x = 1; endif;
+    foreach ([1] as $i): foreach ([2] as $j): if ($i): endif; endforeach; endforeach;
+    foreach ([1] as $i) echo '';
+    do { $k = 1; } while (false);
+    try { $t = 1; } catch (\Exception $e) { $t = 2; } finally { $t = 3; }
+    function sInner(): int { return 1; }
+    if ($n > 3) { $start = 1; }
+    if ($n > 5) return <b>{$word}</b>;
+    return <i>{$word}</i>;
+}
+PHP;
+        $out = $js($src);
+        Assert::contains('((s.n > 1) ? "big" : ((s.n > 0) ? "one" : "none"))', $out, 'else if, in a block');
+        Assert::contains('blocks: {', $out);
+        Assert::throws(fn () => $js(str_replace('<i>{$word}</i>', '<i>{$start}</i>', $src)), '$start depends on state', 'a parameter assigned in an if on state');
+        Assert::contains('if ($n) }', $php('function T() { $n = state(0); if ($n) }'), 'an if with nothing after it is left for PHP to report');
+        Assert::contains('foreach ([1] as $i): }', $php('function U() { $n = state(0); foreach ([1] as $i): }'));
+
+        // What can't be followed
+        Assert::throws(fn () => $js('function E() { $n = state(0); foreach ([1] as $i) { return <p>x</p>; } if ($n) { return <b>y</b>; } return null; }'), 'but this return is inside a loop, a switch or a try');
+        Assert::throws(fn () => $js('function F(string $s = "") { $n = state(0); if ($n) { return <b>y</b>; } $up = strtoupper($s); return <i>{$up}</i>; }'), '$up is computed after this return');
+        Assert::throws(fn () => $js('function G() { $n = state(0); $a = "x"; $b = $a; if ($n) { $a = "y"; } return <i>{$a}{$b}</i>; }'), 'or read between two of its assignments');
+        Assert::throws(fn () => $js('function H() { $n = state(0); $a = "x"; if ($n) { $a .= "y"; } return <i>{$a}</i>; }'), 'with an operator like .= or ++');
+        Assert::throws(fn () => $js('function I() { $n = state(0); if ($n) { $a = "y"; } else { $a = "z"; } $a = $a . "!"; return <i>{$a}</i>; }'), 'or read between two of its assignments');
     }
 
     private function testReactiveStateAndEventsCompilation(): void

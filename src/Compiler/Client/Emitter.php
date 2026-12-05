@@ -91,6 +91,25 @@ final class Emitter
         }
     }
 
+    /**
+     * Compiles what a component returns when that depends on state: the tree of its if/else returns (see
+     * ComponentDefinition::$root), re-rendered as one block.
+     *
+     * @param array<string, mixed> $tree
+     */
+    public function renderRoot(array $tree): string
+    {
+        $ast = $this->treeAst($tree);
+        $this->jsxStack[] = $this->env->topNodes;
+        $this->pushFrame('render', false);
+        try {
+            return $this->expr($ast, new Scope())[0];
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
     /** Compiles an event handler attribute into "(s, p, e) => { ... }" (with row param when inside a keyed list). */
     public function handler(JsxExprNode $expr, Scope $scope, string $attrName, ?string $rowParamJs = null, ?string $rowParamName = null): string
     {
@@ -752,8 +771,9 @@ final class Emitter
         }
         if (isset($c->dependents[$name])) {
             throw new CompileError(
-                "\${$name} depends on state, but it is assigned in more than one place or inside an if/loop, so it can't be recomputed in the browser."
-                . " Compute it in one assignment at the top of {$this->componentLabel()} (for example with ?: or match), or inline the expression here",
+                "\${$name} depends on state, but it is changed in a loop, with an operator like .= or ++, or read between two of its assignments,"
+                . " so it can't be recomputed in the browser. Compute it with = in one assignment or in the branches of an if/else"
+                . " at the top of {$this->componentLabel()}, or inline the expression here",
                 $pos,
             );
         }
@@ -829,11 +849,8 @@ final class Emitter
         if (isset($this->derivedActive[$name])) {
             throw new CompileError("\${$name} is defined in terms of itself", $pos);
         }
-        $def = $this->component->derived[$name];
         if (!isset($this->derivedAst[$name])) {
-            $map = $this->env->templateToSource;
-            $base = $def['offset'];
-            $this->derivedAst[$name] = (new Parser($def['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
+            $this->derivedAst[$name] = $this->treeAst($this->component->derived[$name]);
         }
         $this->derivedActive[$name] = true;
         $this->jsxStack[] = $this->env->topNodes;
@@ -845,6 +862,24 @@ final class Emitter
             array_pop($this->jsxStack);
             unset($this->derivedActive[$name]);
         }
+    }
+
+    /**
+     * The AST of code the analyzer found in the body: ['expr' => code, 'offset' => template offset], or a tree
+     * of if/else conditions ['cond' => code, 'then' => tree, 'else' => tree], which becomes nested ?:.
+     *
+     * @param array<string, mixed> $tree
+     * @return array<string, mixed>
+     */
+    private function treeAst(array $tree): array
+    {
+        if (isset($tree['cond'])) {
+            $cond = $this->treeAst($tree['cond']);
+            return ['k' => 'tern', 'c' => $cond, 't' => $this->treeAst($tree['then']), 'f' => $this->treeAst($tree['else']), 'p' => $cond['p']];
+        }
+        $map = $this->env->templateToSource;
+        $base = $tree['offset'];
+        return (new Parser($tree['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
     }
 
     /** @param array<string, mixed> $n */

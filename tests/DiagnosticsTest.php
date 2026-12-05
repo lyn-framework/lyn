@@ -26,8 +26,8 @@ final class DiagnosticsTest
             "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    \$year = 5;\n    return <button onClick={() => \$year = 3}>{\$n}</button>;\n}",
             5, 35, "\$year was computed on the server",
         ],
-        'state-dependent value assigned in an if' => [
-            "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    \$cls = \"a\";\n    if (\$n > 0) { \$cls = \"b\"; }\n    return <p class={\$cls}>{\$n}</p>;\n}",
+        'state-dependent value appended to in an if' => [
+            "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    \$cls = \"a\";\n    if (\$n > 0) { \$cls .= \"b\"; }\n    return <p class={\$cls}>{\$n}</p>;\n}",
             6, 22, "\$cls depends on state",
         ],
         'state changed in the component body' => [

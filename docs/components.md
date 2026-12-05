@@ -64,6 +64,48 @@ What happens to each piece:
 
 Functions used only in server-rendered markup are never sent to the browser and can't be called over HTTP.
 
+## Conditions: `if`
+
+An `if` that reads state works the way it reads. Values assigned in its branches update in the browser, and so
+does the markup the component returns from them:
+
+```php
+function Inbox(string $user): mixed
+{
+    $messages = state(loadMessages($user));
+    $open = state(null);
+
+    $label = 'No messages';
+    if (count($messages) > 9) {
+        $label = 'Lots of messages';
+    } elseif ($messages !== []) {
+        $label = count($messages) . ' messages';
+    }
+
+    if ($open !== null) {
+        return <article><button onClick={() => $open = null}>Back</button><p>{$messages[$open]['body']}</p></article>;
+    }
+    return <section>
+        <h2>{$label}</h2>
+        <ul>{array_map(fn($i, $m) => <li key={$m['id']} onClick={() => $open = $i}>{$m['subject']}</li>, array_keys($messages), $messages)}</ul>
+    </section>;
+}
+```
+
+The browser turns the branches into `?:`: `$label` is recomputed from them, and when `$open` changes, it renders
+the markup of the return that now applies. Markup assigned in a branch (`$panel = <div>...</div>;`) works too.
+
+A few things keep a value from being recomputed. The compiler reports each of them:
+
+- Changing it in a loop, or with `.=` or `++`, instead of assigning it with `=`.
+- Reading it between two of its assignments.
+- A local computed after a return that depends on state, when a later return reads it. The browser has no value
+  for it when it switches to that markup, so compute it before the first `if`.
+- A `return` inside a loop, a `switch` or a `try`, when the returned markup depends on state. Use if/else, `?:`
+  or `match` to choose what to return.
+
+Markup returned this way re-renders in the browser, so it can't contain components (see [Limits](limits.md)).
+
 ## Lists: `key={...}`
 
 A list the browser re-renders (`array_map` or `foreach` over state) is patched in place: rows are matched by

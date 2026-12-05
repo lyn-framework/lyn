@@ -123,6 +123,8 @@ final class FileCompiler
     {
         $state = new CompileState($comp, $env);
         $body = $comp->body;
+        // Offsets from the analyzer refer to the body as it is: mark the code the browser recomputes first
+        $body = $this->markReactiveCode($comp, $state, $body);
 
         // $var = state(...)  →  $var = $__pe->state('var', ...)
         // $var = context('name', ...)  →  $var = $__pe->context('var', 'name', ...)
@@ -133,9 +135,9 @@ final class FileCompiler
             $body = preg_replace($pattern, $replacement, $body, 1) ?? $body;
         }
 
-        $body = preg_replace_callback('/\/\*__PE_JSX_(\d+)__\*\//', function (array $m) use ($nodes, $state): string {
-            $id = (int) $m[1];
-            return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state) : 'null';
+        $body = preg_replace_callback('/\/\*__PE_JSX(B?)_(\d+)__\*\//', function (array $m) use ($nodes, $state): string {
+            $id = (int) $m[2];
+            return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state, $m[1] === 'B') : 'null';
         }, $body) ?? $body;
 
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
@@ -157,6 +159,59 @@ final class FileCompiler
         $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$jsLiteral});";
 
         return [$fnPhp . $registerPhp, $jsCode];
+    }
+
+    /**
+     * Marks the markup of code the browser recomputes (derived values, and what the component returns when that
+     * depends on state) so the server renders it as the browser does: /*__PE_JSXB_i__* / placeholders. When what
+     * the component returns depends on state, each return becomes one reactive block.
+     */
+    private function markReactiveCode(ComponentDefinition $comp, CompileState $state, string $body): string
+    {
+        $client = $state->client;
+        if ($client === null || ($comp->markup === [] && $comp->root === null)) {
+            return $body;
+        }
+        /** @var list<array{0: int, 1: int, 2: string|null, 3: string}> $edits [from, to, wrap prefix or null, wrap suffix] */
+        $edits = [];
+        foreach ($comp->markup as [$from, $to]) {
+            $edits[] = [$from, $to, null, ''];
+        }
+        $root = $comp->root;
+        $fallThrough = '';
+        if ($root !== null) {
+            $id = $state->nextBlockBindingId++;
+            $client->beginCapture();
+            $state->blocks[$id] = $client->renderRoot($root['tree']);
+            $captures = $client->endCapture();
+            foreach ($captures as $name) {
+                if (in_array($name, $root['late'], true)) {
+                    throw new CompileError(
+                        "\${$name} is computed after this return, but the markup the component returns depends on state and reads it:"
+                        . " when the browser switches to that markup, it has no value for \${$name}. Compute \${$name} before the first return",
+                        ($state->env->templateToSource)($comp->bodyStartOffset + $root['at']),
+                    );
+                }
+            }
+            $capturesArg = PhpEmitter::capturesArg($captures);
+            foreach ($root['returns'] as [$from, $to]) {
+                $edits[] = [$from, $to, " \$__pe->reactiveBlock({$id}, (", "){$capturesArg})"];
+            }
+            if ($root['fallsThrough']) {
+                $safe = preg_replace('/ => (\$\w+)/', ' => $1 ?? null', $capturesArg);
+                $fallThrough = "\n    return \$__pe->reactiveBlock({$id}, null{$safe});\n";
+            }
+        }
+        // From the end, so earlier offsets stay valid
+        usort($edits, static fn (array $a, array $b): int => [$b[0], $b[1]] <=> [$a[0], $a[1]]);
+        foreach ($edits as [$from, $to, $prefix, $suffix]) {
+            $code = str_replace('/*__PE_JSX_', '/*__PE_JSXB_', substr($body, $from, $to - $from));
+            if ($prefix !== null) {
+                $code = $prefix . (trim($code) === '' ? 'null' : $code) . $suffix;
+            }
+            $body = substr_replace($body, $code, $from, $to - $from);
+        }
+        return $body . $fallThrough;
     }
 
     /**
