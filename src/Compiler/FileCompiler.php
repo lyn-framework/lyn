@@ -20,6 +20,9 @@ use Lyn\Compiler\Project\Symbol;
  */
 final class FileCompiler
 {
+    /** The path of source compiled without a file (its browser code is named after component.lyn) */
+    private const NO_FILE = '<source>';
+
     public function __construct(
         private readonly ComponentAnalyzer $analyzer = new ComponentAnalyzer(),
         private readonly PhpEmitter $phpEmitter = new PhpEmitter(),
@@ -35,7 +38,7 @@ final class FileCompiler
     public function compile(string $source, ?string $path = null): CompiledFile
     {
         try {
-            $unit = SourceUnit::parse($source, $path ?? '<source>');
+            $unit = SourceUnit::parse($source, $path ?? self::NO_FILE);
             return $this->compileUnit($unit, CompileSession::standalone($unit));
         } catch (CompileError $e) {
             throw $e->withLocation($source, $path);
@@ -161,7 +164,7 @@ final class FileCompiler
             $session = $env->session;
             // The compiled code is named after its file (lyn:///ui/Page.lyn.Page.js); the map points at the files on
             // disk, where breakpoints set in an editor are
-            $url = static fn (string $path): string => 'lyn:///' . ltrim($path === '' ? 'component.lyn' : $session->display($path), '/');
+            $url = static fn (string $path): string => 'lyn:///' . ltrim($path === '' || $path === self::NO_FILE ? 'component.lyn' : $session->display($path), '/');
             $debugJs = SourceMap::debugCode($jsCode, $url($env->unit->path) . '.' . $comp->name . '.js', static function (string $path) use ($env, $session, $url): array {
                 $unit = $path === $env->unit->path ? $env->unit : $session->unit($path);
                 return [SourceMap::fileUrl($path) ?? $url($path), $unit->source];

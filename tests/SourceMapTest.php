@@ -45,6 +45,12 @@ final class SourceMapTest
         Assert::same('file:///x%23y%3F.lyn', SourceMap::fileUrl('/x#y?.lyn'));
         Assert::same(null, SourceMap::fileUrl('<source>'));
         Assert::same(null, SourceMap::fileUrl('ui/Page.lyn'));
+
+        // Code compiled without a file
+        $php = \Lyn\Lyn::compileSource("<?php\nfunction NoFile(): mixed { \$on = state(false); return <b onClick={() => \$on = !\$on}>{\$on ? 1 : 0}</b>; }")->phpCode;
+        Assert::contains('//# sourceURL=lyn:///component.lyn.NoFile.js', $php);
+        $map = self::map(explode("\n__LYN_JS__", $php)[1] ?? '');
+        Assert::same(['lyn:///component.lyn'], $map['sources']);
     }
 
     private function testMappings(): void

@@ -145,6 +145,11 @@ final class CliTest
         Assert::contains('function Clicker(', $out);
         Assert::contains('=== Compiled JS ===', $out);
         Assert::contains('callServer', $out, 'the handler calls the server');
+        Assert::contains('//# sourceURL=lyn:///counter.lyn.Clicker.js', $out, 'its debugging code is named after the file');
+        Assert::notContains('<source>', $out);
+        Assert::true(preg_match('#sourceMappingURL=data:application/json;charset=utf-8;base64,(\S+)#', $out, $m) === 1, $out);
+        $map = json_decode((string) base64_decode($m[1]), true);
+        Assert::same([\Lyn\Compiler\SourceMap::fileUrl((string) realpath("{$dir}/counter.lyn"))], $map['sources'], 'and its source map points at the file');
 
         [$code, $out] = self::lyn('compile', "{$dir}/static.lyn");
         Assert::same(0, $code);

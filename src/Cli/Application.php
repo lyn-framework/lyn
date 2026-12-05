@@ -61,7 +61,8 @@ final class Application
             $compiled = $project->compileFile($file);
         } else {
             try {
-                $compiled = Lyn::compileSource((string) file_get_contents($file));
+                // (with its path: the browser code's source map points at the file)
+                $compiled = Lyn::compileSource((string) file_get_contents($file), realpath($file) ?: $file);
             } catch (CompileError $e) {
                 throw $e->withPath($file);
             }
