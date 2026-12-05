@@ -135,6 +135,7 @@ final class Html
         }, $html);
     }
 
+    /** Children joined (code compiled before markup was folded into strings calls it). */
     public static function fragment(mixed ...$children): RawHtml
     {
         return new RawHtml(self::renderChildren($children));
@@ -163,46 +164,68 @@ final class Html
 
     public static function renderAttributes(array $attrs): string
     {
-        $parts = [];
+        $out = '';
         foreach ($attrs as $name => $value) {
-            if ($value === null || $value === false) {
-                continue;
-            }
+            $out .= self::attribute((string) $name, $value);
+        }
+        return $out;
+    }
 
-            $attrName = self::normalizeAttrName((string) $name);
-
-            if ($attrName === 'style' && is_array($value)) {
-                $styleChunks = [];
+    /**
+     * One attribute as it is written in a tag, with the space before it: ` name="value"`, ` name` for true (or a
+     * boolean attribute such as disabled that is truthy), nothing for null or false. A style or class given as an
+     * array is joined. The compiler writes static markup with this, and calls it for values known only at runtime.
+     */
+    public static function attribute(string $name, mixed $value): string
+    {
+        if ($value === null || $value === false) {
+            return '';
+        }
+        $name = self::normalizeAttrName($name);
+        if (is_array($value)) {
+            if ($name === 'style') {
+                $chunks = [];
                 foreach ($value as $prop => $propVal) {
-                    if ($propVal === null || $propVal === false) {
-                        continue;
+                    if ($propVal !== null && $propVal !== false) {
+                        $chunks[] = $prop . ':' . $propVal;
                     }
-                    $styleChunks[] = $prop . ':' . $propVal;
                 }
-                $value = implode(';', $styleChunks);
-            } elseif ($attrName === 'class' && is_array($value)) {
+                $value = implode(';', $chunks);
+            } elseif ($name === 'class') {
                 $classes = [];
                 foreach ($value as $k => $v) {
-                    if (is_int($k)) {
-                        if ($v) {
-                            $classes[] = (string) $v;
-                        }
-                    } elseif ($v) {
-                        $classes[] = (string) $k;
+                    if ($v) {
+                        $classes[] = is_int($k) ? (string) $v : (string) $k;
                     }
                 }
                 $value = implode(' ', $classes);
             }
-
-            if ($value === true || (isset(self::BOOLEAN_ATTRS[strtolower($attrName)]) && $value)) {
-                $parts[] = $attrName;
-                continue;
-            }
-
-            $parts[] = $attrName . '="' . htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
         }
+        if ($value === true || (isset(self::BOOLEAN_ATTRS[strtolower($name)]) && $value)) {
+            return ' ' . $name;
+        }
+        return ' ' . $name . '="' . htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
+    }
 
-        return $parts === [] ? '' : ' ' . implode(' ', $parts);
+    /**
+     * A value between tags as HTML: text escaped, markup as it is, lists joined, nothing for null and booleans
+     * (as renderChildren() renders each child).
+     */
+    public static function child(mixed $value): string
+    {
+        if (is_string($value)) {
+            return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        }
+        if ($value instanceof RawHtml) {
+            return $value->html;
+        }
+        if (is_int($value)) {
+            return (string) $value;
+        }
+        if (is_array($value)) {
+            return self::renderChildren($value);
+        }
+        return $value === null || is_bool($value) ? '' : self::text($value);
     }
 
     private static function normalizeAttrName(string $name): string

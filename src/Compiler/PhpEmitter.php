@@ -11,6 +11,7 @@ use Lyn\Compiler\Ast\JsxTextNode;
 use Lyn\Compiler\Client\ClientEnv;
 use Lyn\Compiler\Client\Scope;
 use Lyn\Compiler\Project\Symbol;
+use Lyn\Runtime\Html;
 
 /**
  * Emits the PHP that renders JSX on the server, and registers the browser bindings (events, reactive text,
@@ -18,18 +19,66 @@ use Lyn\Compiler\Project\Symbol;
  */
 final class PhpEmitter
 {
+    private const RAW_HTML = '\\Lyn\\Runtime\\RawHtml';
+
+    private const HTML = '\\Lyn\\Runtime\\Html';
+
+    /** Kinds of markup parts (see markupParts()) */
+    private const STATIC = true;
+
+    private const DYNAMIC = false;
+
+    /** The PHP of an expression that renders $node: a RawHtml. */
     public function emitJsxNode(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock = false): string
     {
-        if ($node->isFragment) {
-            $childrenPhp = $this->emitChildren($node->children, $state, $insideReactiveBlock);
-            return '\\Lyn\\Runtime\\Html::fragment(' . implode(', ', $childrenPhp) . ')';
-        }
-
         if ($node->isComponent) {
             return $this->emitComponentCall($node, $state, $insideReactiveBlock);
         }
+        return 'new ' . self::RAW_HTML . '(' . self::concat($this->markupParts($node, $state, $insideReactiveBlock)) . ')';
+    }
 
-        return $this->emitHtmlElement($node, $state, $insideReactiveBlock);
+    /**
+     * The HTML of $node in parts, in the order they are written: static HTML, rendered here once
+     * ([self::STATIC, html]), and PHP expressions that give the rest as strings ([self::DYNAMIC, php]). Nested
+     * elements add their parts to their parent's, so a tree of markup renders as one string concatenation.
+     *
+     * @return list<array{0: bool, 1: string}>
+     */
+    private function markupParts(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): array
+    {
+        if ($node->isFragment) {
+            return $this->childParts($node->children, $state, $insideReactiveBlock);
+        }
+        if ($node->isComponent) {
+            return [[self::DYNAMIC, $this->emitComponentCall($node, $state, $insideReactiveBlock) . '->html']];
+        }
+        return $this->elementParts($node, $state, $insideReactiveBlock);
+    }
+
+    /**
+     * PHP that joins $parts into one string: adjacent static parts are one literal.
+     *
+     * @param list<array{0: bool, 1: string}> $parts
+     */
+    private static function concat(array $parts): string
+    {
+        $out = [];
+        $text = '';
+        foreach ($parts as [$static, $part]) {
+            if ($static) {
+                $text .= $part;
+                continue;
+            }
+            if ($text !== '') {
+                $out[] = var_export($text, true);
+                $text = '';
+            }
+            $out[] = $part;
+        }
+        if ($text !== '') {
+            $out[] = var_export($text, true);
+        }
+        return $out === [] ? "''" : implode(' . ', $out);
     }
 
     private function emitComponentCall(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): string
@@ -54,12 +103,16 @@ final class PhpEmitter
         }
 
         $propsPhp = '[' . implode(', ', $propsPairs) . ']';
-        $childrenPhp = $this->emitChildren($node->children, $state, $insideReactiveBlock);
         $childrenArg = 'null';
-        if (count($childrenPhp) === 1) {
-            $childrenArg = $childrenPhp[0];
-        } elseif (count($childrenPhp) > 1) {
-            $childrenArg = '\\Lyn\\Runtime\\Html::fragment(' . implode(', ', $childrenPhp) . ')';
+        $only = count($node->children) === 1 ? $node->children[0] : null;
+        if ($only instanceof JsxExprNode) {
+            $childrenArg = $this->childExpr($only, $state, $insideReactiveBlock)[1]; // the value, as it is
+        } elseif ($only instanceof JsxTextNode) {
+            $childrenArg = var_export($only->text, true); // a string
+        } elseif ($only instanceof JsxElementNode) {
+            $childrenArg = $this->emitJsxNode($only, $state, $insideReactiveBlock);
+        } elseif ($node->children !== []) {
+            $childrenArg = 'new ' . self::RAW_HTML . '(' . self::concat($this->childParts($node->children, $state, $insideReactiveBlock)) . ')';
         }
 
         $namePhp = var_export($name, true);
@@ -157,11 +210,30 @@ final class PhpEmitter
         return $symbol;
     }
 
-    private function emitHtmlElement(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): string
+    /**
+     * Tags whose rendering depends on their attribute values at runtime, which Html::element() handles: they're
+     * rendered by it rather than folded.
+     */
+    private static function needsElementCall(JsxElementNode $node): bool
+    {
+        $tag = strtolower($node->tag);
+        if ($tag === 'style' || ($node->children !== [] && Html::isVoidTag($tag))) {
+            return true;
+        }
+        foreach ($node->attributes as $attr) {
+            if ($attr->name === 'html' || ($attr->name === 'value' && ($tag === 'textarea' || $tag === 'select'))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return list<array{0: bool, 1: string}> */
+    private function elementParts(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): array
     {
         $elementId = null;
         $captures = [];
-        $attrPairs = [];
+        $attrParts = []; // [its parts, its pair in Html::element()'s array] for each attribute
         $client = $state->client;
 
         $ensureElementId = static function () use (&$elementId, $state): int {
@@ -172,7 +244,7 @@ final class PhpEmitter
         };
 
         $forwarded = [];
-        foreach ($node->attributes as $attr) {
+        foreach ($node->attributes as $i => $attr) {
             if ($attr->isEventHandler() && $attr->expr !== null && self::isBareVariable($attr->expr)) {
                 // A handler received as a prop: the component that wrote it attaches it in the browser. Never
                 // inside markup that re-renders in the browser: the browser compiler rejects it there first.
@@ -201,12 +273,12 @@ final class PhpEmitter
 
             $key = var_export($attr->name, true);
             if ($attr->kind === JsxAttributeNode::KIND_BOOL) {
-                $attrPairs[] = "{$key} => true";
+                $attrParts[$i] = [[[self::STATIC, Html::attribute($attr->name, true)]], "{$key} => true"];
             } elseif ($attr->kind === JsxAttributeNode::KIND_STRING) {
-                $attrPairs[] = "{$key} => " . var_export($attr->value, true);
+                $attrParts[$i] = [[[self::STATIC, Html::attribute($attr->name, $attr->value)]], "{$key} => " . var_export($attr->value, true)];
             } elseif ($attr->expr !== null) {
                 $valPhp = $this->emitExprNodePhp($attr->expr, $state, $insideReactiveBlock);
-                $attrPairs[] = "{$key} => ({$valPhp})";
+                $attrParts[$i] = [[[self::DYNAMIC, self::HTML . "::attribute({$key}, ({$valPhp}))"]], "{$key} => ({$valPhp})"];
 
                 if (!$insideReactiveBlock && $client !== null && $state->isReactiveExpression($attr->expr)) {
                     $client->beginCapture();
@@ -215,44 +287,76 @@ final class PhpEmitter
                     $state->attrs[] = ['el' => $ensureElementId(), 'attr' => $attr->name, 'js' => $js];
                 }
             }
+            if ($attr->name === 'key' && isset($attrParts[$i])) {
+                $attrParts[$i][0] = []; // identifies list rows in the browser; not an attribute
+            }
         }
 
         if ($elementId !== null) {
-            $attrPairs[] = "'data-pe-e' => \$__pe->element({$elementId}" . self::capturesArg($captures) . ')';
+            $call = "\$__pe->element({$elementId}" . self::capturesArg($captures) . ')';
+            $attrParts['e'] = [[[self::STATIC, ' data-pe-e="'], [self::DYNAMIC, $call], [self::STATIC, '"']], "'data-pe-e' => {$call}"]; // (an id: digits)
         }
         if ($forwarded !== []) {
-            $attrPairs[] = "'data-pe-h' => \\Lyn\\Runtime\\Handler::attribute([" . implode(', ', $forwarded) . '])';
+            $call = '\\Lyn\\Runtime\\Handler::attribute([' . implode(', ', $forwarded) . '])';
+            $attrParts['h'] = [[[self::DYNAMIC, self::HTML . "::attribute('data-pe-h', {$call})"]], "'data-pe-h' => {$call}"];
         }
 
-        $attrsPhp = '[' . implode(', ', $attrPairs) . ']';
-        $childrenPhp = $this->emitChildren($node->children, $state, $insideReactiveBlock);
         $tagPhp = var_export($node->tag, true);
-        $args = array_merge([$tagPhp, $attrsPhp], $childrenPhp);
+        if (self::needsElementCall($node)) {
+            $attrsPhp = '[' . implode(', ', array_column($attrParts, 1)) . ']';
+            $args = [$tagPhp, $attrsPhp];
+            foreach ($node->children as $child) { // as Html::element() takes them: values as they are
+                if ($child instanceof JsxTextNode) {
+                    $args[] = var_export($child->text, true);
+                } elseif ($child instanceof JsxElementNode) {
+                    $args[] = $this->emitJsxNode($child, $state, $insideReactiveBlock);
+                } elseif ($child instanceof JsxExprNode) {
+                    $args[] = $this->childExpr($child, $state, $insideReactiveBlock)[1];
+                }
+            }
+            return [[self::DYNAMIC, self::HTML . '::element(' . implode(', ', $args) . ')->html']];
+        }
 
-        return '\\Lyn\\Runtime\\Html::element(' . implode(', ', $args) . ')';
+        $parts = [[self::STATIC, '<' . $node->tag]];
+        foreach ($attrParts as [$attrPart]) {
+            array_push($parts, ...$attrPart);
+        }
+        $parts[] = [self::STATIC, '>'];
+        if (Html::isVoidTag($node->tag)) {
+            return $parts;
+        }
+        array_push($parts, ...$this->childParts($node->children, $state, $insideReactiveBlock));
+        $parts[] = [self::STATIC, '</' . $node->tag . '>'];
+        return $parts;
     }
 
     /**
      * @param array $children
-     * @return string[]
+     * @return list<array{0: bool, 1: string}>
      */
-    private function emitChildren(array $children, CompileState $state, bool $insideReactiveBlock): array
+    private function childParts(array $children, CompileState $state, bool $insideReactiveBlock): array
     {
-        $out = [];
+        $parts = [];
         foreach ($children as $child) {
             if ($child instanceof JsxTextNode) {
-                $out[] = var_export($child->text, true);
+                $parts[] = [self::STATIC, Html::text($child->text)];
             } elseif ($child instanceof JsxElementNode) {
-                $out[] = $this->emitJsxNode($child, $state, $insideReactiveBlock);
+                array_push($parts, ...$this->markupParts($child, $state, $insideReactiveBlock));
             } elseif ($child instanceof JsxExprNode) {
-                $out[] = $this->emitChildExpr($child, $state, $insideReactiveBlock);
+                [$isHtml, $php] = $this->childExpr($child, $state, $insideReactiveBlock);
+                $parts[] = [self::DYNAMIC, $isHtml ? "{$php}->html" : self::HTML . "::child({$php})"];
             }
         }
-
-        return $out;
+        return $parts;
     }
 
-    private function emitChildExpr(JsxExprNode $child, CompileState $state, bool $insideReactiveBlock): string
+    /**
+     * The PHP of an expression between tags, and whether it gives a RawHtml (a value that updates in the browser,
+     * with its markers) rather than the expression's own value.
+     *
+     * @return array{0: bool, 1: string}
+     */
+    private function childExpr(JsxExprNode $child, CompileState $state, bool $insideReactiveBlock): array
     {
         $client = $state->client;
         $hasEvents = CompileState::containsEventHandlers($child);
@@ -263,7 +367,7 @@ final class PhpEmitter
                     $this->emitJsxNode($node, $state); // reports the handler outside a component
                 }
             }
-            return '(' . $this->emitExprNodePhp($child, $state, $insideReactiveBlock) . ')';
+            return [false, '(' . $this->emitExprNodePhp($child, $state, $insideReactiveBlock) . ')'];
         }
 
         $client->beginCapture();
@@ -275,13 +379,13 @@ final class PhpEmitter
             $bindingId = $state->nextBlockBindingId++;
             $state->blocks[$bindingId] = $js;
             $phpExpr = $this->emitExprNodePhp($child, $state, true);
-            return "\$__pe->reactiveBlock({$bindingId}, ({$phpExpr}){$captures})";
+            return [true, "\$__pe->reactiveBlock({$bindingId}, ({$phpExpr}){$captures})"];
         }
 
         $bindingId = $state->nextTextBindingId++;
         $state->texts[$bindingId] = $js;
         $phpExpr = $this->emitExprNodePhp($child, $state, false);
-        return "\$__pe->reactiveText({$bindingId}, ({$phpExpr}){$captures})";
+        return [true, "\$__pe->reactiveText({$bindingId}, ({$phpExpr}){$captures})"];
     }
 
     /** @param list<string> $names */

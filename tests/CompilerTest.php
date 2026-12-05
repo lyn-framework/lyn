@@ -62,7 +62,7 @@ PHP;
         $compiled = Lyn::compileSource($src);
         Assert::contains('$isLess = $a < $b;', $compiled->phpCode);
         Assert::contains('($a < 10 && $b > 2)', $compiled->phpCode);
-        Assert::contains("\\Lyn\\Runtime\\Html::element('div'", $compiled->phpCode);
+        Assert::contains("return new \\Lyn\\Runtime\\RawHtml('<div' . \\Lyn\\Runtime\\Html::attribute('class', (\$isLess ? 'lt' : 'gte')) . '>' . \\Lyn\\Runtime\\Html::child((\$check ? 'ok' : 'no')) . '</div>');", $compiled->phpCode, 'markup is one string, its static parts written out');
     }
 
     private function testApostropheInNestedJsxText(): void
@@ -79,8 +79,9 @@ function Hint(string $panel, int $a, int $b): mixed {
 }
 PHP;
         $compiled = Lyn::compileSource($src);
-        Assert::contains("don\\'t create a revision.", $compiled->phpCode, 'An apostrophe in nested JSX text is text');
-        Assert::contains("it\\'s less", $compiled->phpCode);
+        Assert::contains("don&#039;t create a revision.", $compiled->phpCode, 'An apostrophe in nested JSX text is text');
+        Assert::contains("it&#039;s less", $compiled->phpCode);
+        Assert::contains("'<span>&quot;more&quot;</span>'", $compiled->phpCode);
         Assert::contains('$a < $b', $compiled->phpCode, 'A comparison inside {...} stays a comparison');
 
         $bad = "<?php\nfunction Bad(string \$x): mixed {\n    return <p>{\$x === 'a ? 1 : 2}</p>;\n}\n";
@@ -306,7 +307,7 @@ function A(string $who = 'x'): mixed {
 }
 PHP;
         $out = $php($src);
-        Assert::contains("return \$__pe->reactiveBlock(0, ( \\Lyn\\Runtime\\Html::element('p', [], (\$who))), ['who' => \$who]);", $out);
+        Assert::contains("return \$__pe->reactiveBlock(0, ( new \\Lyn\\Runtime\\RawHtml('<p>' . \\Lyn\\Runtime\\Html::child((\$who)) . '</p>')), ['who' => \$who]);", $out);
         Assert::contains("return \$__pe->reactiveBlock(0, (null), ['who' => \$who]);", $out, 'an empty return');
         Assert::contains("return \$__pe->reactiveBlock(0, null, ['who' => \$who ?? null]);\n}", $out, 'the end of the body, when it can be reached');
         Assert::notContains('data-pe-e', $out, 'the browser attaches the handlers of the markup it renders');
@@ -335,7 +336,7 @@ PHP;
         Assert::contains('((s.n > 5) ? "many" : ((s.n > 0) ? "some" : "none"))', $out);
         Assert::contains('(__pe.php.bool(p.compact) ? ((s.n > 2) ? "big" : "small") : "full")', $out);
         Assert::contains('blocks: {', $out, 'a value holding markup re-renders as a block');
-        Assert::contains("\$panel = \\Lyn\\Runtime\\Html::element('b', [], (\$label));", $php($src), 'and the server renders it as the browser does');
+        Assert::contains("\$panel = new \\Lyn\\Runtime\\RawHtml('<b>' . \\Lyn\\Runtime\\Html::child((\$label)) . '</b>');", $php($src), 'and the server renders it as the browser does');
 
         // Statements around them that the browser doesn't need are passed over
         $src = <<<'PHP'
