@@ -97,7 +97,7 @@ final class FileCompiler
             }
         }
         if ($ownServerFunctions !== []) {
-            $out .= "\n// Functions called from event handlers: reachable from the browser through the RPC endpoint\n";
+            $out .= "\n// Functions called from event handlers, or from markup on the server: reachable from the browser through the RPC endpoint\n";
             foreach ($ownServerFunctions as $fqn) {
                 $out .= '\\Lyn\\Runtime\\ServerRegistry::register(' . var_export($fqn, true) . ', \\' . $fqn . "(...));\n";
             }
@@ -139,6 +139,8 @@ final class FileCompiler
             $id = (int) $m[2];
             return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state, $m[1] === 'B') : 'null';
         }, $body) ?? $body;
+
+        $body = $this->rememberServerValues($body, $state, $env);
 
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
@@ -212,6 +214,53 @@ final class FileCompiler
             $body = substr_replace($body, $code, $from, $to - $from);
         }
         return $body . $fallThrough;
+    }
+
+    /**
+     * Calls of the server functions markup calls in the browser (see Emitter::serverValue) go through
+     * ComponentRegistry::remember, so the page carries their results: name(args) becomes
+     * \Lyn\Runtime\ComponentRegistry::remember('fqn', name(...), args).
+     */
+    private function rememberServerValues(string $body, CompileState $state, ClientEnv $env): string
+    {
+        $wanted = $state->client?->usedServerValues() ?? [];
+        if ($wanted === []) {
+            return $body;
+        }
+        $tokens = token_get_all('<?php ' . $body);
+        $names = [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE];
+        $skip = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT];
+        $next = static function (int $k) use ($tokens, $skip): int {
+            while (isset($tokens[$k]) && is_array($tokens[$k]) && in_array($tokens[$k][0], $skip, true)) {
+                $k++;
+            }
+            return $k;
+        };
+        $out = '';
+        $prev = null;
+        for ($k = 1, $count = count($tokens); $k < $count; $k++) {
+            $tok = $tokens[$k];
+            $text = is_array($tok) ? $tok[1] : $tok;
+            $open = $next($k + 1);
+            if (is_array($tok) && in_array($tok[0], $names, true) && ($tokens[$open] ?? null) === '('
+                && !in_array($prev, [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_FN], true)) {
+                $symbol = $env->resolve($text);
+                $after = $next($open + 1);
+                $firstClass = is_array($tokens[$after] ?? null) && $tokens[$after][0] === T_ELLIPSIS && ($tokens[$next($after + 1)] ?? null) === ')';
+                if ($symbol !== null && isset($wanted[$symbol->key()]) && !$firstClass) {
+                    // name(  →  remember('fqn', name(...),   (a call without arguments keeps a trailing comma)
+                    $out .= '\\Lyn\\Runtime\\ComponentRegistry::remember(' . var_export($symbol->fqn, true) . ", {$text}(...), ";
+                    $k = $open; // past the original '('
+                    $prev = '(';
+                    continue;
+                }
+            }
+            $out .= $text;
+            if (!(is_array($tok) && in_array($tok[0], $skip, true))) {
+                $prev = is_array($tok) ? $tok[0] : $tok;
+            }
+        }
+        return $out;
     }
 
     /**

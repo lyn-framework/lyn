@@ -18,8 +18,8 @@ final class DiagnosticsTest
             "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    return <p>{date(\"Y\", \$n)}</p>;\n}",
             4, 16, "PHP's date() is not available in the browser",
         ],
-        'file function that cannot be compiled to JS' => [
-            "<?php\nfunction fmt(\$n) { return date(\"Y\") . \$n; }\nfunction C(): mixed {\n    \$n = state(1);\n    return <p>{fmt(\$n)}</p>;\n}",
+        'file function given as a callback that cannot be compiled to JS' => [
+            "<?php\nfunction fmt(\$n) { return date(\"Y\") . \$n; }\nfunction C(): mixed {\n    \$n = state([1]);\n    return <p>{implode(',', array_map('fmt', \$n))}</p>;\n}",
             2, 27, 'fmt() is called from markup that updates in the browser',
         ],
         'assigning a server-rendered value in a handler' => [

@@ -68,6 +68,9 @@ final class Emitter
 
     private int $tmpCounter = 0;
 
+    /** @var array<string, string> server functions markup calls: lowercase FQN => FQN */
+    private array $serverValues = [];
+
     public function __construct(
         private readonly ClientEnv $env,
         private readonly ?ComponentDefinition $component,
@@ -174,6 +177,12 @@ final class Emitter
         $names = array_keys(array_pop($this->captureStack) ?? []);
         sort($names);
         return $names;
+    }
+
+    /** @return array<string, string> lowercase FQN => FQN of the server functions markup calls (see serverValue()) */
+    public function usedServerValues(): array
+    {
+        return $this->serverValues;
     }
 
     /** @return list<string> lowercase names of file functions compiled to JS that this code calls */
@@ -1503,6 +1512,11 @@ final class Emitter
             if ($this->mode() === 'handler') {
                 return $this->serverCall($n, $symbol, $scope, $awaited);
             }
+            // In markup, a function that can't run in the browser runs on the server (a helper being compiled
+            // to JS can't wait for it: then that helper runs on the server too)
+            if ($this->mode() === 'render' && !$this->env->compilesToJs($symbol, $n['p'])) {
+                return $this->serverValue($n, $symbol, $scope);
+            }
             $this->env->requireHelper($symbol, $n['p']);
             $this->usedHelpers[$symbol->key()] = true;
             $this->rowImpure(); // (it may read the time or a random number)
@@ -1546,10 +1560,13 @@ final class Emitter
 
         $hint = match ($this->mode()) {
             'handler' => 'Event handlers can call functions declared in .lyn files (they run on the server), the PHP functions Lyn supports in the browser, and browser APIs.',
-            'helper' => 'Compute this value on the server instead, or call the function from an event handler, where it runs on the server.',
-            default => 'Markup that updates in the browser can call functions declared in .lyn files and the PHP functions Lyn supports in the browser. Compute this value on the server instead, or call it from an event handler, where it runs on the server.',
+            'helper' => 'Call the function as fn($x) => name($x) instead of passing its name, and the browser calls it on the server.',
+            default => 'Markup that updates in the browser can call functions declared in .lyn files and the PHP functions Lyn supports in the browser.',
         };
         if (!$qualified && function_exists($lower)) {
+            if ($this->mode() === 'render') {
+                $hint = 'Call it from a function of a .lyn file: markup calls that function on the server.';
+            }
             throw new CompileError("PHP's {$name}() is not available in the browser. {$hint}", $n['p']);
         }
         $projectHint = $this->env->unknownHint($written, Symbol::FUNCTION);
@@ -1623,8 +1640,36 @@ final class Emitter
     private function serverCall(array $n, Symbol $fn, Scope $scope, bool $awaited): array
     {
         $this->env->markServerCall($fn, $n['p']);
-        $canonical = $fn->fqn;
         $this->frame()->async = true;
+        $call = 'window.__lyn.callServer(' . self::json($fn->fqn) . ', ' . $this->serverArgs($n, $fn, $scope) . ')';
+        return [$awaited ? $call : "(await {$call})", 'any'];
+    }
+
+    /**
+     * A server function called from markup that updates in the browser: its value comes from the server, for
+     * the first render with the page, then each time its arguments change (the markup updates when it arrives).
+     *
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function serverValue(array $n, Symbol $fn, Scope $scope): array
+    {
+        $this->env->markServerCall($fn, $n['p']);
+        $this->serverValues[$fn->key()] = $fn->fqn;
+        $this->rowImpure(); // (its value arrives later, for the same arguments)
+        // Until a new value arrives, a call that isn't repeated (in a list or a function) shows its last one
+        $site = $scope->parent === null && $this->rowReads === [] ? self::json($fn->fqn . '#' . $this->tmpCounter++) : 'null';
+        return ['window.__lyn.serverValue(' . self::json($fn->fqn) . ', ' . $this->serverArgs($n, $fn, $scope) . ", {$site})", 'any'];
+    }
+
+    /**
+     * The arguments of a server function call as JSON-ready JS: a list, or an object of named arguments.
+     *
+     * @param array<string, mixed> $n
+     */
+    private function serverArgs(array $n, Symbol $fn, Scope $scope): string
+    {
+        $canonical = $fn->fqn;
         $positional = [];
         $named = [];
         foreach ($n['args'] as $arg) {
@@ -1640,9 +1685,7 @@ final class Emitter
         if ($named !== [] && $positional !== []) {
             throw new CompileError("Mixing positional and named arguments is not supported when calling {$canonical}() from the browser", $n['p']);
         }
-        $argsJs = $named !== [] ? '{' . implode(', ', $named) . '}' : '[' . implode(', ', $positional) . ']';
-        $call = 'window.__lyn.callServer(' . self::json($canonical) . ', ' . $argsJs . ')';
-        return [$awaited ? $call : "(await {$call})", 'any'];
+        return $named !== [] ? '{' . implode(', ', $named) . '}' : '[' . implode(', ', $positional) . ']';
     }
 
     /**

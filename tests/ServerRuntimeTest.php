@@ -197,6 +197,24 @@ PHP;
         Assert::contains('argument #2 ($parts) must be of type string', ServerRegistry::dispatch('{"fn":"srt_join","args":["-",1]}')['body']['error']);
         Assert::throws(fn () => ServerRegistry::invoke('srt_nothing'), "Unknown server function 'srt_nothing'");
 
+        // What markup gets from the server is recorded for the page, unless the browser can't take it
+        $context = new \Lyn\Runtime\ComponentContext('C', 'c-1', true);
+        $context->recordCall('f', [1], new \DateTimeImmutable());
+        $context->recordCall('f', ['x' => 'é/'], 2);
+        $page = (string) $context->wrapOutput(new \Lyn\Runtime\RawHtml('<p></p>'));
+        Assert::same(['f:{"x":"é/"}' => 2], json_decode((string) preg_replace('/^.*?<script[^>]*>(.*)<\/script>$/s', '$1', $page), true)['calls']);
+
+        // Batches: the calls markup that updates in the browser makes together, each answered on its own
+        $batch = ServerRegistry::dispatch('{"batch":[{"fn":"srt_join","args":["-","a","b"]},{"fn":"srt_nothing"},{"fn":"srt_join","args":["-",1]},"x"]}');
+        Assert::same(200, $batch['status']);
+        Assert::same(['ok' => true, 'result' => 'a-b'], $batch['body']['results'][0]);
+        Assert::same(['ok' => false, 'error' => "Unknown server function 'srt_nothing'", 'status' => 404], $batch['body']['results'][1]);
+        Assert::same(400, $batch['body']['results'][2]['status']);
+        Assert::same(400, $batch['body']['results'][3]['status'], 'a call that is not an object');
+        foreach (['{"batch":[]}', '{"batch":{"a":1}}', '{"batch":"x"}', '{"batch":[' . implode(',', array_fill(0, 101, '{"fn":"srt_join"}')) . ']}'] as $body) {
+            Assert::same(['status' => 400, 'body' => ['ok' => false, 'error' => 'Invalid request: "batch" must be a list of 1 to 100 calls']], ServerRegistry::dispatch($body), $body);
+        }
+
         // RpcError data reaches the browser; the exception mapper turns framework exceptions into RpcErrors
         ServerRegistry::register('srt_invalid', static function (): never {
             throw new RpcError('Check the form', 422, data: ['email' => 'taken']);

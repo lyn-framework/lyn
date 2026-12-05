@@ -27,6 +27,9 @@ final class CompileSession
     /** @var array<string, true> */
     public array $compiling = [];
 
+    /** @var array<string, true> lowercase FQNs of functions that can't be compiled to JS: markup calls them on the server */
+    public array $serverOnly = [];
+
     /** @var array<string, ClientEnv> */
     private array $envs = [];
 

@@ -28,7 +28,7 @@ final class BrowserRuntime
     private const USES = [
         'blocks' => '/__pe\.(?:h|frag|l|t)\(|\bblocks: ?\{/',
         'context' => '/\bcontext: ?\{/',
-        'server' => '/__lyn\.callServer\(/',
+        'server' => '/__lyn\.(?:callServer|serverValue)\(/',
     ];
 
     /** Where the built files are: runtime/dist, or LYN_RUNTIME_DIR (the test coverage report's plain build). */

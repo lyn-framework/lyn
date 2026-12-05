@@ -30,6 +30,9 @@ final class ServerRegistry
 {
     public const HEADER = 'X-Lyn-Rpc';
 
+    /** The most calls one batched request may make. */
+    public const MAX_BATCH = 100;
+
     /** Parameter types a browser can send as JSON. */
     private const JSON_TYPES = ['int', 'float', 'string', 'bool', 'array', 'mixed', 'null', 'false', 'true'];
 
@@ -200,8 +203,10 @@ final class ServerRegistry
     }
 
     /**
-     * Decodes {"fn": name, "args": [...] or {...}} and calls the function. No transport checks: use handle()
-     * for HTTP requests.
+     * Decodes {"fn": name, "args": [...] or {...}} and calls the function, or {"batch": [{"fn": ..., "args": ...},
+     * ...]} and calls each (markup that updates in the browser asks for the values it needs in one request): the
+     * response then lists each call's own response body (with its status when it failed). No transport checks:
+     * use handle() for HTTP requests.
      *
      * @return array{status: int, body: array<string, mixed>}
      */
@@ -212,6 +217,28 @@ final class ServerRegistry
         } catch (JsonException) {
             return self::error(400, 'Invalid JSON in request body');
         }
+        if (is_array($payload) && array_key_exists('batch', $payload)) {
+            $calls = $payload['batch'];
+            if (!is_array($calls) || !array_is_list($calls) || $calls === [] || count($calls) > self::MAX_BATCH) {
+                return self::error(400, 'Invalid request: "batch" must be a list of 1 to ' . self::MAX_BATCH . ' calls');
+            }
+            $results = [];
+            foreach ($calls as $call) {
+                $response = self::call($call);
+                $results[] = $response['body']['ok'] ? $response['body'] : $response['body'] + ['status' => $response['status']];
+            }
+            return ['status' => 200, 'body' => ['ok' => true, 'results' => $results]];
+        }
+        return self::call($payload);
+    }
+
+    /**
+     * Calls the function {"fn": name, "args": ...} names.
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private static function call(mixed $payload): array
+    {
         if (!is_array($payload) || !isset($payload['fn']) || !is_string($payload['fn'])) {
             return self::error(400, 'Invalid request: expected {"fn": "...", "args": [...]}');
         }

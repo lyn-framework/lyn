@@ -16,6 +16,9 @@ final class ComponentContext
     /** @var array<string, mixed> server-side values the browser code of this instance reads (sent as "props") */
     private array $captured = [];
 
+    /** @var array<string, mixed> results of server functions markup that updates in the browser calls, by callKey() */
+    private array $calls = [];
+
     /** @var array<string, true> binding keys already rendered by this instance */
     private array $renderedBindings = [];
 
@@ -41,6 +44,28 @@ final class ComponentContext
     public function context(string $name, string $key, mixed $default = null): mixed
     {
         return $this->state($name, \Lyn\Context::use($key, $default));
+    }
+
+    /**
+     * Records the result of a server function that markup updating in the browser calls, so the browser has it
+     * without asking (it asks the server again when the arguments change).
+     *
+     * @param array<int|string, mixed> $args
+     */
+    public function recordCall(string $fqn, array $args, mixed $result): void
+    {
+        try {
+            $this->assertBrowserSafe($result, "the result of {$fqn}()");
+        } catch (\RuntimeException) {
+            return; // the browser asks for it, and gets the error its call makes
+        }
+        $this->calls[self::callKey($fqn, $args)] = $result;
+    }
+
+    /** What identifies a call in the browser too: the function and its arguments as JSON. */
+    public static function callKey(string $fqn, array $args): string
+    {
+        return $fqn . ':' . json_encode($args, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     /**
@@ -121,6 +146,9 @@ final class ComponentContext
             'state' => (object) $this->state,
             'props' => (object) $this->captured,
         ];
+        if ($this->calls !== []) {
+            $payload['calls'] = (object) $this->calls;
+        }
 
         try {
             $json = json_encode($payload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);

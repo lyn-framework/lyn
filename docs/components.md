@@ -9,6 +9,9 @@
 - **A function an event handler calls runs on the server.** If `onClick` calls `saveNote($text)` and `saveNote`
   is a `.lyn` function (in this file or another file of the project), the browser sends the arguments to PHP
   and waits for the result. There is no attribute or keyword to add.
+- **A function markup calls runs in the browser when it can, on the server when it can't.** `{pluralize($n,
+  'item')}` is compiled to JavaScript; `{priceOf($qty)}`, which reads the database, runs on the server, and the
+  browser asks for its value when `$qty` changes.
 - **Components with no state and no event handlers ship no JavaScript.**
 - **`context()` is state every island shares.** `$cart = context('cart', [])` in two components gives both the
   same value: when one changes it, the other updates. See [Context](context.md).
@@ -60,9 +63,46 @@ What happens to each piece:
 | `{pluralize($count, 'click')}` | On the server for the first render, then compiled to JavaScript and re-run in the browser when `$count` changes |
 | `onClick={() => $count++}` | In the browser |
 | `saveNote($text)` inside a handler | On the server; the handler waits for the result |
+| A function markup calls that uses the database, files or `date()` | On the server, for the first render and each time its arguments change |
 | `$initial` inside a handler | Its server value is sent with the page, because the handler reads it |
 
 Functions used only in server-rendered markup are never sent to the browser and can't be called over HTTP.
+
+## Functions the browser can't run
+
+Markup that updates in the browser can call any function of your `.lyn` files. One whose body only uses the
+[PHP Lyn supports in the browser](php-in-the-browser.md) is compiled to JavaScript and updates at once. Any other
+(it reads the database or files, calls `date()`, uses a class, or calls such a function) runs on the server:
+
+```php
+function stockOf(int $productId): int
+{
+    return DB::table('stock')->where('product_id', $productId)->value('quantity');
+}
+
+function Product(array $product): mixed
+{
+    $qty = state(1);
+    return <div>
+        <input type="number" value={$qty} onInput={(e) => $qty = (int) e.target.value} />
+        <p>{stockOf($product['id']) >= $qty ? 'In stock' : 'Only ' . stockOf($product['id']) . ' left'}</p>
+    </div>;
+}
+```
+
+- The page carries the values the first render used, so loading it asks for nothing.
+- When the arguments change, the browser asks the server for the new value, and the markup updates when it
+  arrives. Until then, a call shows its last value (in a list row, nothing). The calls of one update go out in
+  one request.
+- A value is asked for once per arguments: `stockOf(7)` isn't asked for again while the page is open, even if
+  the stock changes. To refresh it, keep it in state and set it from a handler.
+- A call that fails shows nothing and reports the error like a handler's (the `lyn:error` event).
+- Like the functions handlers call, these can be called over HTTP by anyone who can load the page, with any
+  arguments: check permissions in them (see [Standalone](standalone.md) or [Laravel](laravel.md#server-functions)).
+
+A mistake in the function (an undefined variable or function) is still a compile error. A function given by name
+as a callback (`array_map('stockOf', $ids)`) has to run in the browser; write `fn($id) => stockOf($id)` to call
+it on the server.
 
 ## Conditions: `if`
 

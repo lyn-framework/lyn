@@ -164,8 +164,8 @@ original `Host` header. Browse to the `lyn:serve` address. Without the binary, `
 
 ## Server functions
 
-Every function a handler calls is a public endpoint: anyone who can load your pages can call it with any
-arguments. Treat it like a controller action.
+Every function a handler calls, or markup calls on the server, is a public endpoint: anyone who can load your
+pages can call it with any arguments. Treat it like a controller action.
 
 - **The route** is `POST /_lyn/rpc` behind the `web` middleware group, so the session, `auth()` and CSRF
   protection apply. The browser sends the CSRF token from `<meta name="csrf-token">` or Laravel's

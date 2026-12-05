@@ -36,8 +36,8 @@ To put components inside pages another template engine renders (Twig, plain PHP)
 
 ## Server functions are public endpoints
 
-Every function an event handler calls can be called by anyone who can reach the page, with any arguments.
-Treat it like a controller action:
+Every function an event handler calls, or markup calls on the server, can be called by anyone who can reach the
+page, with any arguments. Treat it like a controller action:
 
 - **Check permissions** in the function, or for all of them with `ServerRegistry::configure(guard: ...)`. The guard
   receives the function name and raw arguments; return `false` (403) or throw `RpcError` to refuse.

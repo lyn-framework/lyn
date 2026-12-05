@@ -651,6 +651,11 @@
     }
 
     const props = Object.assign({}, initial.props || {});
+    // Results of server functions its markup calls, as the server rendered them (see the server module)
+    if (initial.calls) {
+      const server = need('server', compName);
+      if (server) server.seed(initial.calls);
+    }
     let scheduled = false;
     const schedule = () => {
       if (scheduled) return;
@@ -774,17 +779,31 @@
       return blocks ? blocks.update(def.blocks, blockSlots, state, props, compName, target) : false;
     }
 
+    // While it renders, the island is lyn.rendering: a server function its markup calls updates it when its
+    // value arrives (see the server module)
+    const renderer = { update: schedule, name: compName };
+    function rendering(fn) {
+      const prev = lyn.rendering;
+      lyn.rendering = renderer;
+      try {
+        return fn();
+      } finally {
+        lyn.rendering = prev;
+      }
+    }
+
     function update() {
-      updateTexts();
-      const htmlChanged = updateAttrs();
-      const blocksChanged = updateBlocks();
+      const [htmlChanged, blocksChanged] = rendering(() => {
+        updateTexts();
+        return [updateAttrs(), updateBlocks()];
+      });
       if (htmlChanged || blocksChanged) hydrateAll();
     }
 
     rootEl.__peUpdate = update;
 
     // Blocks are rendered by the browser on mount so their elements get event handlers
-    updateBlocks();
+    rendering(updateBlocks);
     for (const [el, fn] of mounts) mount(el, fn);
   }
 
@@ -828,6 +847,8 @@
   const lyn = {
     /** Overrides the RPC endpoint (default: <meta name="lyn-rpc">, then /_lyn/rpc). */
     rpcUrl: null,
+    // The island whose markup is being rendered: { update, name }
+    rendering: null,
     register(name, def) {
       registry.set(name, def);
       if (document.readyState !== 'loading') {

@@ -27,6 +27,7 @@ final class CompilerTest
         $this->testHandlersCaptureLocalsAndProps();
         $this->testFileFunctionsUsedInMarkupBecomeBrowserHelpers();
         $this->testFunctionsCalledFromHandlersBecomeServerFunctions();
+        $this->testMarkupCallsWhatCantRunInTheBrowserOnTheServer();
         $this->testOperatorsKeepPhpSemantics();
     }
 
@@ -501,6 +502,34 @@ PHP;
         Assert::contains('fn: async (s, p, e) => {', $compiled->jsCode, 'Handlers that call the server are async');
         Assert::contains('s.status = (await window.__lyn.callServer("saveNote", [s.text]));', $compiled->jsCode);
         Assert::notContains('__pe.fn.saveNote', $compiled->jsCode, 'A server function is not shipped to the browser');
+    }
+
+    private function testMarkupCallsWhatCantRunInTheBrowserOnTheServer(): void
+    {
+        $src = <<<'PHP'
+<?php
+function now(): string { return date('H'); }
+function tag(string $s, string $wrap = 'b'): string { return file_exists('/x') ? '' : "<{$wrap}>{$s}"; }
+function twice(int $n): int { return $n * 2; }
+function Demo(): mixed
+{
+    $n = state(1);
+    $all = array_map(tag(...), ['a']);
+    $o = new ArrayObject([]);
+    $c = $o->count();
+    return <p>{now() . $n}{tag(s: 'x' . $n, wrap: 'i')}{twice($n)}{implode(',', $all)}</p>;
+}
+PHP;
+        $c = Lyn::compileSource($src);
+        Assert::contains('window.__lyn.serverValue("now", [], "now#', $c->jsCode, 'date() keeps now() on the server');
+        Assert::contains('window.__lyn.serverValue("tag", {"s": ("x" + __pe.php.strval(s.n)), "wrap": "i"}, "tag#', $c->jsCode, 'named arguments');
+        Assert::contains('__pe.fn.twice(s.n)', $c->jsCode, 'what can run in the browser does');
+        Assert::contains("\\Lyn\\Runtime\\ComponentRegistry::remember('now', now(...), )", $c->phpCode);
+        Assert::contains("\\Lyn\\Runtime\\ComponentRegistry::remember('tag', tag(...), s: 'x' . \$n, wrap: 'i')", $c->phpCode);
+        Assert::contains('$all = array_map(tag(...), [\'a\']);', $c->phpCode, 'a first-class callable stays as it is');
+        Assert::contains('$c = $o->count();', $c->phpCode);
+        Assert::contains("ServerRegistry::register('now', \\now(...));", $c->phpCode, 'reachable from the browser');
+        Assert::notContains("register('twice'", $c->phpCode);
     }
 
     private function testOperatorsKeepPhpSemantics(): void

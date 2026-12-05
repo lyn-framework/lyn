@@ -24,9 +24,11 @@ so they're sent with the page's component code rather than in `lyn.js`. A page t
 `number_format()` gets that function (about 0.4 KB) and nothing else from this list. The rest of the runtime
 works the same way (see [What a page downloads](#what-a-page-downloads)).
 
-Your own functions (from any file of the project) can be used too, as long as their bodies only use these. Anything else (a
-database call, `date()`, a class) is a compile error that points at the line, unless it is called from an event
-handler, where it simply runs on the server.
+Your own functions (from any file of the project) run in the browser too when their bodies only use these. One
+that uses anything else (a database call, `date()`, a class) runs on the server: markup that updates in the
+browser asks the server for its value, and an event handler calls it there (see
+[Functions the browser can't run](components.md#functions-the-browser-cant-run)). Only a PHP function from
+outside this list, called straight from markup, is a compile error: call it from a function of your own.
 
 Handlers can also use browser APIs directly: `e.target.value`, `e.preventDefault()`, `alert()`, `setTimeout()`,
 `fetch()`, `localStorage` and similar. The rule for dots and arrows:
@@ -57,7 +59,7 @@ gzipped:
 | Core: islands, state, text and attribute updates, PHP's operators | 5.3 KB | Islands on the page; the same file everywhere, cached once |
 | Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, keyed lists, row templates) | 7.8 KB | A component has such markup |
 | Context: `context('cart', ...)` shared across islands | 0.5 KB | A component uses `context()` |
-| Server calls: handlers calling server functions | 0.8 KB | A handler calls one |
+| Server calls: handlers and markup calling server functions | 1.3 KB | A handler or markup calls one |
 | PHP functions (`number_format()`, `array_map()`, ...) | about 0.2 to 0.8 KB each | A component calls them in the browser |
 | Navigation in place | 3.0 KB | `"navigation": "spa"` |
 | Hot reloading | 2.4 KB | Development only |

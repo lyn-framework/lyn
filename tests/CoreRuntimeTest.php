@@ -119,6 +119,23 @@ function CoreDirect(): mixed
     return <CoreBtn label="direct" onClick={() => $n++} />;
 }
 
+// file_exists() doesn't run in the browser: markup gets coreLabel() from the server
+function coreLabel(int $n): string
+{
+    return file_exists('/nonexistent/lyn') ? 'x' : "label {$n}";
+}
+
+function CoreServerValue(): mixed
+{
+    $n = state(1);
+    $rows = state([1, 2]);
+    return <div>
+        <p>{coreLabel($n)}</p>
+        <ul>{array_map(fn($r) => <li key={$r}>{coreLabel($r)}</li>, $rows)}</ul>
+        <button onClick={() => $n++}>+</button>
+    </div>;
+}
+
 function CoreInner(): mixed
 {
     $n = state(0);
@@ -134,6 +151,57 @@ PHP;
 
     /** component (or a list of them, rendered one after another) => [scenario JS, JS run before the runtime loads] */
     private const SCENARIOS = [
+        'CoreServerValue' => [<<<'JS'
+            const S = $('[data-pe-id]').__peState;
+            const p = () => $('p').textContent;
+            const rows = () => $('ul').children.map((li) => li.textContent);
+            const arrive = async () => { await new Promise((r) => setTimeout(r, 20)); await settle(); };
+            assert.strictEqual(p(), 'label 1');
+            assert.deepStrictEqual(rows(), ['label 1', 'label 2']);
+            await arrive();
+            assert.strictEqual(sent.length, 0, 'the page carries the values its first render used');
+            $('button').click();
+            await settle();
+            assert.strictEqual(p(), 'label 2', 'a value another call got (a row, here) is there at once');
+            S.n = 5;
+            await settle();
+            assert.strictEqual(p(), 'label 2', 'the last value until the new one arrives');
+            await arrive();
+            assert.strictEqual(p(), 'label 5');
+            assert.deepStrictEqual(sent, [{ batch: [{ fn: 'coreLabel', args: [5] }] }]);
+            S.rows = [1, 3, 4];
+            await settle();
+            assert.deepStrictEqual(rows(), ['label 1', '', ''], 'a new row shows nothing until its value arrives');
+            await arrive();
+            assert.deepStrictEqual(rows(), ['label 1', 'label 3', 'label 4']);
+            assert.deepStrictEqual(sent[1].batch.map((c) => c.fn + c.args).sort(), ['coreLabel3', 'coreLabel4'], 'one request for the values of one render');
+            S.n = 1;
+            await arrive();
+            assert.strictEqual(p(), 'label 1');
+            assert.strictEqual(sent.length, 2, 'values it has are not asked for again');
+            S.n = 9;
+            await arrive();
+            assert.strictEqual(p(), '', 'a call that fails shows nothing');
+            assert.strictEqual(errors.length, 1);
+            assert.match(String(errors[0].error), /no nine/);
+            offline = true;
+            S.n = 10;
+            await arrive();
+            assert.strictEqual(errors.length, 2, 'nor does a request that fails');
+            assert.match(String(errors[1].error), /Could not reach the server/);
+            assert.strictEqual(sent.length, 3);
+        JS, <<<'JS'
+            global.sent = [];
+            global.offline = false;
+            global.fetch = async (url, opts) => {
+              const body = JSON.parse(opts.body);
+              if (offline) throw new TypeError('Failed to fetch');
+              sent.push(body);
+              await new Promise((r) => setTimeout(r, 5));
+              const results = body.batch.map((c) => (c.args[0] === 9 ? { ok: false, error: 'no nine', status: 500 } : { ok: true, result: 'label ' + c.args[0] }));
+              return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, results }) };
+            };
+        JS],
         'CoreAttrs' => [<<<'JS'
             const label = $('label');
             assert.strictEqual(label.getAttribute('for'), 'a', 'htmlFor is the for attribute');
@@ -445,6 +513,36 @@ PHP;
         assert.strictEqual(offline.message, 'Could not reach the server to call save()');
         assert.strictEqual(offline.status, 0);
         assert.strictEqual(offline.cause, reply);
+
+        // Values for markup (window.__lyn.serverValue), asked for while an island renders
+        const reported = [];
+        window.addEventListener('lyn:error', (e) => reported.push(e.detail));
+        const tick = () => new Promise((r) => setTimeout(r, 0));
+        const base = sent.length;
+        assert.strictEqual(window.__lyn.serverValue('label', [1], null), null, 'outside a render: nothing, and nothing asked for');
+        await tick();
+        assert.strictEqual(sent.length, base);
+        let updates = 0;
+        window.__lyn.rendering = { update: () => updates++, name: 'Big' };
+        const many = [];
+        for (let i = 0; i < 1001; i++) many.push(window.__lyn.serverValue('label', [i], null));
+        reply = { status: 200, text: JSON.stringify({ ok: true, results: Array.from({ length: 100 }, () => ({ ok: true })) }) };
+        await tick();
+        await tick();
+        assert.deepStrictEqual(sent.slice(base).map((r) => r.body.batch.length), [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 1], 'at most 100 calls a request');
+        assert.strictEqual(updates, 1001);
+        assert.strictEqual(window.__lyn.serverValue('label', [1000], null), null, 'no result is null');
+        assert.strictEqual(sent.length, base + 11, 'the cache keeps the latest 1000 values');
+        assert.strictEqual(window.__lyn.serverValue('label', [0], null), null);
+        reply = { status: 403, text: '{"ok":false,"error":"Forbidden"}' };
+        await tick();
+        await tick();
+        assert.strictEqual(sent.length, base + 12, 'the oldest is asked for again');
+        assert.strictEqual(reported.length, 1);
+        assert.strictEqual(reported[0].error.message, 'Forbidden', 'a refused request');
+        assert.strictEqual(reported[0].component, 'Big');
+        assert.strictEqual(reported[0].where, 'label() for markup');
+        window.__lyn.rendering = null;
         JS;
 
     /** The core in plain Node (no window, no document): PHP semantics and server calls still work. */

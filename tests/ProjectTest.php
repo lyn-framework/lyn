@@ -335,9 +335,19 @@ final class ProjectTest
             'h/dates.lyn' => "<?php\nnamespace Pt\\H;\n\nfunction stamp(int \$n): string\n{\n    return date('Y') . \$n;\n}\n",
             'h/Clock.lyn' => "<?php\nnamespace Pt\\H;\nfunction Clock(): mixed {\n    \$n = state(0);\n    return <p>{stamp(\$n)}</p>;\n}\n",
         ]);
+        Assert::same([], self::messages($project->check()), 'a function that can\'t run in the browser runs on the server');
+        $html = (string) $project->render('Pt\H\Clock');
+        Assert::contains('<!--pe:t:0-->' . date('Y') . '0<!--/pe:t:0-->', $html);
+        Assert::contains('"calls":{"Pt\\\\H\\\\stamp:[0]":"' . date('Y') . '0"}', $html, 'the page carries its result');
+
+        // Given as a callback, it has to run in the browser
+        $project = $this->project([
+            'h/dates.lyn' => "<?php\nnamespace Pt\\H;\n\nfunction stamp(int \$n): string\n{\n    return date('Y') . \$n;\n}\n",
+            'h/Clock.lyn' => "<?php\nnamespace Pt\\H;\nfunction Clock(): mixed {\n    \$n = state([0]);\n    return <p>{implode(',', array_map('Pt\\H\\stamp', \$n))}</p>;\n}\n",
+        ]);
         $messages = self::messages($project->check());
         Assert::same(1, count($messages));
-        Assert::contains('h/Clock.lyn:5:16: stamp() is called from markup that updates in the browser, so it is compiled to JavaScript, but at h/dates.lyn:6:12: PHP\'s date() is not available in the browser', $messages[0]);
+        Assert::contains('h/Clock.lyn:5:39: stamp() is called from markup that updates in the browser, so it is compiled to JavaScript, but at h/dates.lyn:6:12: PHP\'s date() is not available in the browser', $messages[0]);
     }
 
     private function testFreeze(): void

@@ -85,6 +85,17 @@ final class ComponentRegistry
         return self::$contextStack[array_key_last(self::$contextStack)];
     }
 
+    /**
+     * Calls a server function for markup that updates in the browser, and records the result in the component
+     * being rendered so the browser starts with it (compiled code calls this; see ComponentContext::recordCall).
+     */
+    public static function remember(string $fqn, callable $fn, mixed ...$args): mixed
+    {
+        $result = $fn(...$args);
+        self::currentContext()?->recordCall($fqn, $args, $result);
+        return $result;
+    }
+
     public static function render(string $name, array $props = [], mixed $children = null): RawHtml
     {
         if (!self::isCapitalizedComponentName($name)) {

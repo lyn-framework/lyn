@@ -52,6 +52,31 @@ final class ClientEnv
     }
 
     /**
+     * Whether $fn can run in the browser: compiles it to JavaScript if it can. One that can't (it uses PHP the
+     * browser doesn't have, or calls such a function) runs on the server when markup calls it. A mistake in it
+     * (an undefined variable or function) is reported.
+     */
+    public function compilesToJs(Symbol $fn, int $callOffset): bool
+    {
+        $key = $fn->key();
+        if (isset($this->session->serverOnly[$key])) {
+            return false;
+        }
+        $this->declaration($fn, $callOffset); // a function missing from its file is an error either way
+        try {
+            $this->requireHelper($fn, $callOffset);
+            return true;
+        } catch (CompileError $e) {
+            // A mistake in the function stays an error; only what the browser lacks sends it to the server
+            if (preg_match('/Undefined variable \$|Function \S+\(\) is not defined/', $e->getMessage())) {
+                throw $e;
+            }
+            $this->session->serverOnly[$key] = true;
+            return false;
+        }
+    }
+
+    /**
      * Makes sure $fn is compiled to JavaScript, compiling it (in its own file's context) on first use.
      *
      * @param int $callOffset source offset (in this file) of the call that needs it, for error messages
@@ -64,11 +89,7 @@ final class ClientEnv
             return;
         }
 
-        $home = $fn->path === $this->unit->path ? $this->unit : $session->unit($fn->path);
-        $decl = $home->functionDeclaration($fn->shortName());
-        if ($decl === null) {
-            throw new CompileError("{$fn->fqn}() could not be found in " . $session->display($fn->path), $callOffset);
-        }
+        [$home, $decl] = $this->declaration($fn, $callOffset);
 
         $session->compiling[$key] = true;
         try {
@@ -86,6 +107,22 @@ final class ClientEnv
         } finally {
             unset($session->compiling[$key]);
         }
+    }
+
+    /**
+     * The file that declares $fn, and its declaration.
+     *
+     * @return array{0: SourceUnit, 1: array{name: string, params: string, paramsOffset: int, body: string, bodyOffset: int, offset: int}}
+     */
+    private function declaration(Symbol $fn, int $callOffset): array
+    {
+        $session = $this->session;
+        $home = $fn->path === $this->unit->path ? $this->unit : $session->unit($fn->path);
+        $decl = $home->functionDeclaration($fn->shortName());
+        if ($decl === null) {
+            throw new CompileError("{$fn->fqn}() could not be found in " . $session->display($fn->path), $callOffset);
+        }
+        return [$home, $decl];
     }
 
     /**
