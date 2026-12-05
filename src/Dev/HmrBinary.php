@@ -137,20 +137,55 @@ final class HmrBinary
         } elseif (function_exists('sapi_windows_set_ctrl_handler')) {
             @sapi_windows_set_ctrl_handler(static function (): void {}, true);
         }
-        // No descriptors given: the command inherits this terminal's (passing STDOUT would rewind a log file)
-        $process = @proc_open($command, [], $pipes); // (its warning would only repeat the error below)
+        // Standard input and output are this terminal's (passing STDOUT would rewind a log file); what the
+        // command writes to stderr, the PHP server's log among it, goes through serverLog()
+        $process = @proc_open($command, [2 => ['pipe', 'w']], $pipes); // (its warning would only repeat the error below)
         if (!is_resource($process)) {
             throw new RuntimeException('Could not start ' . $command[0]);
         }
+        $log = $pipes[2];
+        stream_set_blocking($log, false);
+        $pending = '';
+        $pass = static function (string $chunk, bool $end = false) use (&$pending): void {
+            $pending .= $chunk;
+            $lines = explode("\n", $pending);
+            $pending = $end ? '' : (string) array_pop($lines);
+            foreach ($lines as $line) {
+                $shown = self::serverLog($line);
+                if ($shown !== null && ($shown !== '' || !$end)) {
+                    fwrite(STDERR, $shown . "\n");
+                }
+            }
+        };
         // Wait in steps rather than in proc_close(), which blocks signal handlers until the command exits
         do {
             $status = proc_get_status($process);
-            if ($status['running']) {
-                usleep(100_000);
+            $read = [$log];
+            $none = null;
+            if (@stream_select($read, $none, $none, 0, 100_000) > 0) {
+                $pass((string) fread($log, 65536));
             }
         } while ($status['running']);
+        $pass((string) stream_get_contents($log), true);
+        fclose($log);
         proc_close($process);
         return $status['exitcode'];
+    }
+
+    /**
+     * A line of the dev server's log as it is shown, or null to leave it out: PHP's built-in server reports every
+     * connection it accepts and closes, and the private port it listens on behind lyn-hmr, none of which says
+     * anything about the app. Requests are shown without the port they came from; anything else as it is.
+     */
+    public static function serverLog(string $line): ?string
+    {
+        $date = '\[[^\]]+\]';
+        $client = '(?:\[[0-9a-fA-F:.]+\]|[0-9.]+|[0-9a-fA-F:]+):\d+';
+        if (preg_match("/^{$date} {$client} (?:Accepted|Closing|Closed without sending a request\b.*)\r?$/", $line) === 1
+            || preg_match("/^{$date} PHP \S+ Development Server \(.*\) started\r?$/", $line) === 1) {
+            return null;
+        }
+        return (string) preg_replace("/^({$date}) {$client} (\[\d{3}\]: )/", '$1 $2', $line);
     }
 
     /**

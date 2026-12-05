@@ -449,6 +449,11 @@ final class CliTest
             printf '%s\n' "$@" > "$0.args"
             for a in "$@"; do last="$a"; done
             cp "$last" "$0.router"
+            # What PHP's built-in server logs behind it
+            printf '[Sat Dec  5 17:15:11 2026] PHP 8.6.0 Development Server (http://127.0.0.1:63153) started\n' >&2
+            printf '[Sat Dec  5 17:15:11 2026] 127.0.0.1:63156 Accepted\n[Sat Dec  5 17:15:11 2026] 127.0.0.1:63156 Closing\n' >&2
+            printf '[Sat Dec  5 17:15:12 2026] [::1]:63157 [404]: GET /x.png - No such file or directory\n' >&2
+            printf '[lyn] Compile error: something' >&2
             exit 3
             SH);
         chmod($fake, 0755);
@@ -466,6 +471,7 @@ final class CliTest
             chdir($dir);
             [$code, $out, $err] = self::lyn('serve', 'app.lyn', '--host=0.0.0.0', '--port=9123', '--root=CliServe\Home', '--title=Served');
             Assert::same(3, $code, 'the exit code of lyn-hmr: ' . $err);
+            Assert::same("[Sat Dec  5 17:15:12 2026] [404]: GET /x.png - No such file or directory\n[lyn] Compile error: something\n", $err, 'the server\'s log without its connections and ports');
             Assert::same("Lyn dev server running at http://0.0.0.0:9123 (entry: app.lyn, root: <CliServe\\Home />, hot reloading: push)\nPress Ctrl+C to stop.\n", $out);
             $args = file("{$fake}.args", FILE_IGNORE_NEW_LINES);
             Assert::same(['-listen', '0.0.0.0:9123', '-upstream'], array_slice($args, 0, 3));
