@@ -78,9 +78,11 @@ the rows out of place are moved.
 Keys must be unique in the list; if two rows share one, the list falls back to matching by position.
 
 Rows whose markup has a fixed shape (plain elements with `{...}` values) are built once as a template and
-cloned, and a re-render compares only their values. A keyed row whose item is the same, unchanged, keeps its
-nodes without being compared, unless it reads other values that changed (`$selected` in
-`class={$row['id'] === $selected ? 'on' : ''}`): changing one row of a long list touches only that row. Rows
+cloned, and a re-render compares only their values. A keyed row whose item holds what it held keeps its nodes
+without being compared, unless it reads other values that changed (`$selected` in
+`class={$row['id'] === $selected ? 'on' : ''}`): changing, removing or adding one row of a long list touches
+only that row, also when the handler assigns the list anew (`$rows = array_filter(...)`) or the rows come
+back from the server. Rows
 that call functions from your `.lyn` files, `rand()` or `time()`, or hold markup, are compared every time.
 Rows with form fields (`<input>`, `<select>`, `<textarea>`) are built element by element, so the first
 re-render keeps what was typed into the page the server sent.

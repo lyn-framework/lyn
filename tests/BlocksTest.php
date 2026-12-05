@@ -166,6 +166,18 @@ function BlocksKeep(string $unit): mixed
     </div>;
 }
 
+function BlocksKeepCopies(): mixed
+{
+    $rows = state([['id' => 1, 'n' => 'a', 'x' => ['p' => 1]], ['id' => 2, 'n' => 'b', 'x' => [9]], ['id' => 3, 'n' => 'c', 'x' => [1, 2]]]);
+    $odd = state([null, 'w']);
+    $picked = state([2]);
+    return <div>
+        <ul class="rows">{array_map(fn($r) => <li key={$r['id']}>{$r['n']}{is_array($r['x']) ? implode(',', array_keys($r['x'])) . '=' . implode(',', $r['x']) : '-'}{in_array($r['id'], $picked) ? '*' : ''}</li>, $rows)}</ul>
+        <ul class="odd">{array_map(fn($o) => <li key={is_array($o) ? $o['k'] : (is_string($o) ? 1 : 0)}>{is_array($o) ? $o['v'] : $o}</li>, $odd)}</ul>
+        <button class="drop" onClick={() => $rows = array_values(array_filter($rows, fn($r) => $r['id'] !== 2))}>drop</button>
+    </div>;
+}
+
 function BlocksKeepShared(): mixed
 {
     $items = context('items', [['id' => 1, 'n' => 'p'], ['id' => 2, 'n' => 'q']]);
@@ -232,6 +244,7 @@ PHP;
             'elements' => ['component' => 'BlocksMarkup', 'js' => self::MARKUP],
             'svg' => ['component' => 'BlocksSvg', 'js' => self::SVG],
             'rows kept' => ['component' => 'BlocksKeep', 'props' => ['unit' => 'kg'], 'js' => self::KEEP],
+            'rows kept, copies' => ['component' => 'BlocksKeepCopies', 'js' => self::KEEP_COPIES],
             'rows kept, shared state' => ['component' => 'BlocksKeepShared', 'js' => self::KEEP_SHARED],
             'stale server html' => [
                 'component' => 'BlocksStale',
@@ -764,6 +777,81 @@ PHP;
         S.nums.reverse();
         await settle();
         assert.deepStrictEqual(texts('nums'), ['40', '30', '20', '10']);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    // A handler's $rows = array_filter(...) or a server's answer brings copies of the rows: a copy that holds what
+    // its row showed keeps the row's nodes, anything else in it is shown
+    private const KEEP_COPIES = <<<'JS'
+        const texts = (ul) => $('ul[class="' + ul + '"]').children.map((li) => li.textContent);
+        const nodes = () => $('ul[class="rows"]').children.map((li) => li.firstChild);
+        const copy = () => JSON.parse(JSON.stringify(S.rows));
+        const isMap = (x) => x !== null && typeof x === 'object' && Object.getPrototypeOf(x) === Object.prototype;
+        const shown = (rows) => rows.map((r) => r.n + (Array.isArray(r.x) || isMap(r.x) ? Object.keys(r.x).join(',') + '=' + Object.values(r.x).join(',') : '-') + (S.picked.includes(r.id) ? '*' : ''));
+        assert.deepStrictEqual(texts('rows'), ['ap=1', 'b0=9*', 'c0,1=1,2']);
+        const before = nodes();
+
+        // Removing a row: the others come back as copies
+        $('button[class="drop"]').dispatchEvent({ type: 'click' });
+        await settle();
+        assert.deepStrictEqual(texts('rows'), ['ap=1', 'c0,1=1,2']);
+        assert.deepStrictEqual(nodes(), [before[0], before[2]], 'the rows left keep their nodes');
+
+        // Copies that differ where the rows read them (or not), one change after the other: a value, a map's
+        // keys, their order, names and values, a map turned string, null and back, a list's values and length, a list
+        // turned map and back, and objects other than lists and maps
+        const changes = [
+          (r) => { r[0].n = 'A'; },
+          (r) => { r[0].x = { p: 1, q: 2 }; },
+          (r) => { r[0].x = { q: 2, p: 1 }; },
+          (r) => { r[0].x = { q: 2, r: 1 }; },
+          (r) => { r[0].x = { p: 1, r: 2 }; },
+          (r) => { r[0].x = { p: 1, r: 3 }; },
+          (r) => { r[0].x = 'p'; },
+          (r) => { r[0].x = { p: 1 }; },
+          (r) => { r[0].x = null; },
+          (r) => { r[0].x = { p: 1 }; },
+          (r) => { r[1].x = [1, 3]; },
+          (r) => { r[1].x = [1]; },
+          (r) => { r[1].x = { 0: 1 }; },
+          (r) => { r[1].x = [1]; },
+          (r) => { r[1].x = new Map(); },
+          (r) => { r[1].x = new Map(); },
+          (r) => { r[1].x = {}; },
+          (r) => { r[1] = { x: r[1].x, n: r[1].n, id: r[1].id }; },
+        ];
+        for (const change of changes) {
+          const rows = S.rows.map((r) => Object.assign({}, r));
+          change(rows);
+          S.rows = rows;
+          await settle();
+          assert.deepStrictEqual(texts('rows'), shown(rows), String(change));
+        }
+        assert.deepStrictEqual(texts('rows'), ['Ap=1', 'c=']);
+
+        // A row changed in place, then replaced by a copy of what it now holds, before the list renders again:
+        // the copy matches the changed row, not what the row shows
+        S.rows[1].n = 'C';
+        S.rows = copy();
+        await settle();
+        assert.deepStrictEqual(texts('rows'), ['Ap=1', 'C=']);
+
+        // A value every row reads, replaced by a copy (the same), then by a different one
+        S.picked = [2];
+        await settle();
+        S.picked = [3];
+        await settle();
+        assert.deepStrictEqual(texts('rows'), ['Ap=1', 'C=*']);
+
+        // Items used whole: from nothing into a map, from a map into nothing, from one string into another
+        S.odd = [{ k: 0, v: 'm' }, 'w'];
+        await settle();
+        assert.deepStrictEqual(texts('odd'), ['m', 'w']);
+        S.odd = [{ k: 0, v: 'm' }, 'w'];
+        await settle();
+        S.odd = [null, 'v'];
+        await settle();
+        assert.deepStrictEqual(texts('odd'), ['', 'v']);
         assert.strictEqual(errors.length, 0);
         JS;
 

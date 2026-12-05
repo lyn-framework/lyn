@@ -536,21 +536,23 @@
   const raw = (v) => (v !== null && typeof v === 'object' && allProxies.get(v)) || v;
 
   // When state objects last changed, so a list can keep the rows whose item didn't (see blocks.js): each change
-  // ticks the clock and stamps the object written and the ones it was reached through (raw object => tick)
+  // ticks the clock and stamps the object written and the ones it was reached through, and their proxies (markup
+  // reads shared state through them), so a list asks once per row (object => tick)
   let clock = 0;
   const stamps = new WeakMap();
   const parentOf = new WeakMap(); // raw object => the raw object it was last read from
-  function stamp(obj) {
+  function stamp(obj, proxies) {
     clock++;
-    for (let o = obj; o !== undefined && stamps.get(o) !== clock; o = parentOf.get(o)) stamps.set(o, clock);
+    for (let o = obj; o !== undefined && stamps.get(o) !== clock; o = parentOf.get(o)) {
+      stamps.set(o, clock);
+      const proxy = proxies.get(o); // (each object on the way has one: it was reached through it)
+      if (proxy !== undefined) stamps.set(proxy, clock);
+    }
   }
   /** The clock's tick, and whether obj (a state object or its proxy) changed after the given tick. */
   const writes = {
     now: () => clock,
-    since: (obj, tick) => {
-      const at = stamps.get(obj);
-      return at !== undefined ? at > tick : allProxies.has(obj) && stamps.get(allProxies.get(obj)) > tick;
-    }
+    since: (obj, tick) => stamps.get(obj) > tick
   };
 
   // A PHP array is a list or a map; JSON gives the browser an Array for a list (and for []), so the first
@@ -585,7 +587,7 @@
             const parent = parents.get(t);
             if (parent) {
               parent.obj[parent.key] = map;
-              stamp(parent.obj);
+              stamp(parent.obj, proxies);
               onChange();
               return true;
             }
@@ -596,14 +598,14 @@
           }
           if (t[key] === rawValue && key !== 'length') return true;
           t[key] = rawValue;
-          stamp(t);
+          stamp(t, proxies);
           onChange();
           return true;
         },
         deleteProperty(t, key) {
           if (!Object.prototype.hasOwnProperty.call(t, key)) return true;
           const ok = Reflect.deleteProperty(t, key);
-          stamp(t);
+          stamp(t, proxies);
           onChange();
           return ok;
         }

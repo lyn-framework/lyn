@@ -56,9 +56,15 @@ final class Emitter
      * JavaScript of each value), and whether it can show something else for the same values (a random number,
      * the time, markup, a function from a .lyn file), in which case the browser patches every row each time.
      *
-     * @var list<array{scope: Scope, deps: array<string, true>, pure: bool}>
+     * The paths it reads from its item ($row['a']['b'], literal keys) let the browser compare just those when the
+     * item is a new object (a copy); `whole` is set when the row uses its item any other way.
+     *
+     * @var list<array{scope: Scope, param: string, deps: array<string, true>, pure: bool, paths: array<string, list<string>>, whole: bool}>
      */
     private array $rowReads = [];
+
+    /** Set while compiling the item of a path rowItemPath() recorded. */
+    private bool $inRowPath = false;
 
     private int $tmpCounter = 0;
 
@@ -567,7 +573,15 @@ final class Emitter
                 if ($n['index'] === null) {
                     throw new CompileError('[] can only be used to append, as in $items[] = $value', $n['p']);
                 }
-                [$obj] = $this->expr($n['obj'], $scope, $opt);
+                $path = $this->rowItemPath($n, $scope);
+                $this->inRowPath = $this->inRowPath || $path !== null;
+                try {
+                    [$obj] = $this->expr($n['obj'], $scope, $opt);
+                } finally {
+                    if ($path !== null) {
+                        $this->inRowPath = false;
+                    }
+                }
                 [$key] = $this->expr($n['index'], $scope);
                 return [$obj . ($opt ? '?.' : '') . '[' . $key . ']', 'any'];
             case 'prop':
@@ -714,8 +728,14 @@ final class Emitter
         }
         $hit = $scope->lookup($name);
         if ($hit !== null) {
-            if ($this->rowReads !== [] && $this->rowReads[count($this->rowReads) - 1]['scope']->declaredAbove($name)) {
-                $this->rowRead($hit['js']);
+            if ($this->rowReads !== []) {
+                $top = count($this->rowReads) - 1;
+                $row = $this->rowReads[$top];
+                if ($row['scope']->declaredAbove($name)) {
+                    $this->rowRead($hit['js']);
+                } elseif (!$this->inRowPath && $name === $row['param'] && $scope->owner($name) === $row['scope'] && $this->mode() !== 'handler') {
+                    $this->rowReads[$top]['whole'] = true; // the item itself: count($row), implode(',', $row), $row[$key]
+                }
             }
             return [$hit['js'], 'any'];
         }
@@ -754,6 +774,34 @@ final class Emitter
             return ['p.' . $name, 'any'];
         }
         throw new CompileError("Undefined variable \${$name} in {$this->componentLabel()}", $pos);
+    }
+
+    /**
+     * For $row['a']['b'] (literal keys) read by the row being compiled, from its own item: records the path and
+     * returns it, as the JavaScript of each key. Null for anything else.
+     *
+     * @param array<string, mixed> $n
+     * @return list<string>|null
+     */
+    private function rowItemPath(array $n, Scope $scope): ?array
+    {
+        if ($this->rowReads === [] || $this->inRowPath || $this->mode() === 'handler') {
+            return null;
+        }
+        $top = count($this->rowReads) - 1;
+        $keys = [];
+        for ($x = $n; $x['k'] === 'idx'; $x = $x['obj']) {
+            $index = $x['index'];
+            if ($index === null || ($index['k'] !== 'str' && $index['k'] !== 'num')) {
+                return null;
+            }
+            array_unshift($keys, $index['k'] === 'str' ? self::json($index['v']) : (string) $index['v']);
+        }
+        if ($x['k'] !== 'var' || $x['name'] !== $this->rowReads[$top]['param'] || $scope->owner($x['name']) !== $this->rowReads[$top]['scope']) {
+            return null;
+        }
+        $this->rowReads[$top]['paths'][implode(',', $keys)] = $keys;
+        return $keys;
     }
 
     /** Notes that the row being compiled reads $js, a value from outside it (see $rowReads). */
@@ -1778,7 +1826,7 @@ final class Emitter
         $handlers = [];
         $dummyKey = 'null';
         $this->rowImpure(); // a list inside a row: the outer rows are patched every time
-        $this->rowReads[] = ['scope' => $rowScope, 'deps' => [], 'pure' => true];
+        $this->rowReads[] = ['scope' => $rowScope, 'param' => $param['name'], 'deps' => [], 'pure' => true, 'paths' => [], 'whole' => !$param['php']];
         try {
             $tree = $this->buildTemplateTree(
                 $node,
@@ -1815,6 +1863,16 @@ final class Emitter
         $handlersJs = $handlers === [] ? 'null' : '[' . implode(',', $handlers) . ']';
         // What the rows read from outside: a row whose item and these values are unchanged keeps its nodes
         $depsJs = $reads['pure'] && $values !== [] ? ',()=>[' . implode(',', array_keys($reads['deps'])) . ']' : '';
+        // And what they read from their item: a copy of it with the same values there keeps the row too
+        if ($depsJs !== '' && !$reads['whole']) {
+            $same = [];
+            foreach ($reads['paths'] as $keys) {
+                $a = 'a[' . implode(']?.[', $keys) . ']';
+                $b = 'b[' . implode(']?.[', $keys) . ']';
+                $same[] = "({$a}==={$b}||__pe.eq({$a},{$b}))";
+            }
+            $depsJs .= ',(a,b)=>' . ($same === [] ? 'true' : implode('&&', $same));
+        }
 
         return '__pe.l(' . self::json($src) . ",{$arrJs},({$paramJs})=>({$keyJs}),{$fillJs},{$handlersJs}{$depsJs})";
     }

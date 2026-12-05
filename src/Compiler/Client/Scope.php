@@ -42,6 +42,16 @@ final class Scope
         return null;
     }
 
+    /** The scope $name resolves to from here, or null. */
+    public function owner(string $name): ?self
+    {
+        $s = $this;
+        while ($s !== null && !isset($s->vars[$name])) {
+            $s = $s->parent;
+        }
+        return $s;
+    }
+
     /** Whether $name is declared in a scope above this one (not in this one or a child of it). */
     public function declaredAbove(string $name): bool
     {

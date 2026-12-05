@@ -708,8 +708,11 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   // ---------------------------------------------------------------------------------------------
   // Keyed lists: compiled row templates with flat value diffs and delegated row events
 
-  /** deps: what the rows read from outside themselves, or null when a row can show something else for the same values. */
-  function ListDesc(src, items, keyFn, fillFn, handlers, ctx, deps) {
+  /**
+   * deps: what the rows read from outside themselves, or null when a row can show something else for the same
+   * values; same(a, b): whether two items hold the same values where the rows read them (null: anywhere).
+   */
+  function ListDesc(src, items, keyFn, fillFn, handlers, ctx, deps, same) {
     this.src = src;
     this.items = items;
     this.keyFn = keyFn;
@@ -717,36 +720,68 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     this.handlers = handlers;
     this.ctx = ctx;
     this.deps = deps;
+    this.same = same;
   }
 
-  const l = function (src, items, keyFn, fillFn, handlers, deps) {
-    return new ListDesc(src, items, keyFn, fillFn, handlers, activeContext, deps ? deps() : null);
+  const l = function (src, items, keyFn, fillFn, handlers, deps, same) {
+    return new ListDesc(src, items, keyFn, fillFn, handlers, activeContext, deps ? deps() : null, same || null);
   };
 
-  /** Whether the values rows read from outside (deps) are the ones of the render at tick `at`, unchanged since. */
-  function sameDeps(prev, next, at) {
-    if (!prev || next === null || prev.length !== next.length) return false; // (none yet: the first render)
-    for (let i = 0; i < next.length; i++) {
-      const v = next[i];
-      if (v !== prev[i] || (v !== null && typeof v === 'object' && writes.since(v, at))) return false;
+  /** Whether two state values hold the same thing (state is JSON: lists, maps and scalars). */
+  function equal(a, b) {
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (!equal(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (!isPlainObject(a) || !isPlainObject(b)) return false; // (any other object: only itself)
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (let i = 0; i < ka.length; i++) {
+      if (ka[i] !== kb[i] || !equal(a[ka[i]], b[ka[i]])) return false;
     }
     return true;
   }
 
   /**
-   * Notes the render of a list, and whether its rows can keep their nodes when their item is the one they show,
-   * unchanged since (see keep()): when nothing else they read changed, and the same code renders them.
+   * Whether next shows what prev showed at tick `at`: the same value, unchanged since, or a copy of prev as it
+   * was then (a handler's $rows = array_filter(...) and a server's answer bring copies of the rows they keep).
+   */
+  function unchanged(next, prev, at, same) {
+    if (next === prev) return next === null || typeof next !== 'object' || !writes.since(next, at);
+    return next !== null && typeof next === 'object' && prev !== null && typeof prev === 'object'
+      && !writes.since(prev, at) && (same ? same(next, prev) : equal(next, prev));
+  }
+
+  /** Whether the values rows read from outside (deps) are the ones of the render at tick `at`, unchanged since. */
+  function sameDeps(prev, next, at) {
+    if (!prev || next === null || prev.length !== next.length) return false; // (none yet: the first render)
+    for (let i = 0; i < next.length; i++) {
+      if (!unchanged(next[i], prev[i], at, null)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Notes the render of a list, and whether its rows can keep their nodes when their item shows what it showed
+   * (see keep()): when nothing else they read changed, and the same code renders them.
    */
   function startRender(slot, list) {
     slot.prevAt = slot.at;
     slot.at = writes.now();
     slot.same = sameDeps(slot.deps, list.deps, slot.prevAt);
     slot.deps = list.deps;
+    slot.sameItem = list.same;
   }
 
-  /** Whether a row can stay as it is: item is the one it shows (prev), unchanged since the last render. */
+  /** Whether a row can stay as it is: item shows what the one it showed (prev) showed at the last render. */
   function keep(slot, item, prev) {
-    return slot.same && item === prev && (item === null || typeof item !== 'object' || !writes.since(item, slot.prevAt));
+    return slot.same && unchanged(item, prev, slot.prevAt, slot.sameItem);
   }
 
   function normalizeItems(rawItems) {
@@ -1501,5 +1536,6 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   global.__pe.frag = frag;
   global.__pe.t = t;
   global.__pe.l = l;
+  global.__pe.eq = equal;
   return { update };
 });

@@ -248,6 +248,7 @@ function Rows(string $unit): mixed {
     $sel = state(0);
     $picked = state([]);
     $prefix = state('#');
+    $col = state('n');
     $label = strtoupper($prefix);
     return <div>
         <ul class="a">{array_map(fn($r) => <li key={$r['id']} class={$r['id'] === $sel ? 'on' : ''} onClick={() => $picked[] = $r['id']}>{$r['n']}</li>, $rows)}</ul>
@@ -258,6 +259,11 @@ function Rows(string $unit): mixed {
         <ul class="f">{array_map(fn($r) => <li key={$r['id']}>{mt_rand(1, 6)}</li>, $rows)}</ul>
         <ul class="g">{array_map(fn($r) => <li key={$r['id']}>{$r['on'] ? <b>{$r['n']}</b> : ''}</li>, $rows)}</ul>
         <ul class="h">{array_map(fn($r) => <li key={$r['id']}>{array_map(fn($t) => <i key={$t}>{$t}{$r['n']}</i>, $r['tags'])}</li>, $rows)}</ul>
+        <ul class="i">{array_map(fn($r) => <li key={$r['id']}>{$r['x']['y']}{$r[0]}{isset($r['z']) ? 1 : 0}</li>, $rows)}</ul>
+        <ul class="j">{array_map(fn($r) => <li key={$r['id']}>{$unit}</li>, $rows)}</ul>
+        <ul class="k">{array_map(fn($r) => <li key={$r['id']}>{$r['n']}{count($r)}</li>, $rows)}</ul>
+        <ul class="l">{array_map(fn($r) => <li key={$r['id']}>{implode(',', array_map(fn($r) => $r * 2, $r['nums']))}</li>, $rows)}</ul>
+        <ul class="m">{array_map(fn($r) => <li key={$r['id']}>{$r[$col]}</li>, $rows)}</ul>
     </div>;
 }
 PHP;
@@ -265,9 +271,15 @@ PHP;
         Assert::contains(<<<'JS'
             ($r,__lv,__lo)=>{__lv[__lo]=(__pe.php.same($r["id"], s.sel) ? "on" : "");__lv[__lo+1]=$r["n"]},[(s, p, e, $r) => {
             JS, $js, "A row's class reads \$sel");
-        Assert::matches('/s\.picked = __pe\.php\.append\(s\.picked, __pe\.php\.copy\(\$r\["id"\]\)\);\s*\}\],\(\)=>\[s\.sel\]\)/', $js, "Its handler's reads are not the row's");
-        Assert::contains(',null,()=>[s.prefix,p.unit,s.rows,s.picked])', $js, 'A derived value is read through the state it comes from, then a prop, the list itself and another array');
-        Assert::contains('$r["tags"]))},null,()=>[])', $js, "A closure's own parameter is not read from outside");
+        Assert::matches('/s\.picked = __pe\.php\.append\(s\.picked, __pe\.php\.copy\(\$r\["id"\]\)\);\s*\}\],\(\)=>\[s\.sel\],/', $js, "Its handler's reads are not the row's");
+        Assert::contains('()=>[s.sel],(a,b)=>(a["id"]===b["id"]||__pe.eq(a["id"],b["id"]))&&(a["n"]===b["n"]||__pe.eq(a["n"],b["n"])))', $js, 'A copy of an item keeps its row when it has the same values where the row reads it');
+        Assert::contains(',null,()=>[s.prefix,p.unit,s.rows,s.picked],(a,b)=>(a["id"]===b["id"]', $js, 'A derived value is read through the state it comes from, then a prop, the list itself and another array');
+        Assert::contains('$r["tags"]))},null,()=>[],(a,b)=>(a["tags"]===b["tags"]||__pe.eq(a["tags"],b["tags"])))', $js, "A closure's own parameter is not read from outside");
+        Assert::contains('(a,b)=>(a["x"]?.["y"]===b["x"]?.["y"]||__pe.eq(a["x"]?.["y"],b["x"]?.["y"]))&&(a[0]===b[0]||__pe.eq(a[0],b[0]))&&(a["z"]===b["z"]||__pe.eq(a["z"],b["z"])))', $js, 'Paths go as deep as the row reads, with numeric keys and isset() too');
+        Assert::contains('__lv[__lo]=p.unit},null,()=>[p.unit],(a,b)=>true)', $js, 'A row that reads nothing of its item keeps its nodes for any copy');
+        Assert::contains('__pe.php.count($r)},null,()=>[])', $js, 'A row that uses its whole item compares all of it');
+        Assert::contains('__lv[__lo]=$r[s.col]},null,()=>[s.col])', $js, 'So does a row that reads its item at a key it computes');
+        Assert::contains('__pe.php.array_map(($r) => (($r * 2)), $r["nums"]))},null,()=>[],(a,b)=>(a["nums"]===b["nums"]', $js, 'A closure parameter with the same name is not the item');
         Assert::contains('s.rows,($r)=>($r["id"]),null,null)', $js, 'A row without values has nothing to keep');
         Assert::contains('__pe.fn.fmt($r["n"])},null)', $js, 'A function from a .lyn file can read the time or a random number: its rows are patched every time');
         Assert::contains('__pe.php.rand(1, 6)},null)', $js, 'So can rand()');

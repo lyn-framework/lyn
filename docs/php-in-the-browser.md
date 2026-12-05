@@ -55,7 +55,7 @@ gzipped:
 | What | Size | When the page gets it |
 | --- | --- | --- |
 | Core: islands, state, text and attribute updates, PHP's operators | 5.3 KB | Islands on the page; the same file everywhere, cached once |
-| Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, keyed lists, row templates) | 7.6 KB | A component has such markup |
+| Blocks: markup built in the browser (`{$open ? <p>...</p> : null}`, keyed lists, row templates) | 7.8 KB | A component has such markup |
 | Context: `context('cart', ...)` shared across islands | 0.5 KB | A component uses `context()` |
 | Server calls: handlers calling server functions | 0.8 KB | A handler calls one |
 | PHP functions (`number_format()`, `array_map()`, ...) | about 0.2 to 0.8 KB each | A component calls them in the browser |
