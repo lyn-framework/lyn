@@ -345,6 +345,89 @@ function startServer(launch) {
 }
 
 /**
+ * How to run the dev server for the active document: a Laravel app runs `artisan lyn:serve` (or `artisan serve`),
+ * anything else `lyn serve`. Null, with a message shown, when there is nothing to serve.
+ * @returns {{root: string, launch: {cwd: string, args: string[], env: Record<string, string>, url: string, mode: string}, label: string} | null}
+ */
+function prepareServe() {
+  const editor = vscode.window.activeTextEditor;
+  const doc = editor?.document;
+  const lynDoc = doc && doc.languageId === 'lyn' && doc.uri.scheme === 'file' ? doc : undefined;
+  const root = findLynRoot(doc?.uri);
+  if (!root) {
+    vscode.window.showErrorMessage('Could not find Lyn CLI (bin/lyn).');
+    return null;
+  }
+
+  const cfg = vscode.workspace.getConfiguration('lyn');
+  const host = String(cfg.get('serve.host', '127.0.0.1') || '127.0.0.1');
+  const port = Number(cfg.get('serve.port', 8080)) || 8080;
+  const mode = cfg.get('hmr.mode', 'push');
+  const upstream = String(cfg.get('laravel.upstream', '') || '').trim();
+  const app = findApp(lynDoc?.uri || doc?.uri);
+
+  /** @type {string[]} */
+  let args;
+  let cwd;
+  const env = {};
+  const binary = String(cfg.get('hmr.binary', '') || '').trim();
+  if (binary !== '') env.LYN_HMR_BIN = binary;
+
+  if (app && app.kind === 'laravel') {
+    cwd = app.base;
+    if (mode === 'push') {
+      args = ['artisan', 'lyn:serve', `--host=${host}`, `--port=${port}`];
+      if (upstream !== '') args.push(`--upstream=${upstream}`);
+    } else {
+      args = ['artisan', 'serve', `--host=${host}`, `--port=${port}`];
+      if (mode === 'off') env.LYN_HMR = 'false';
+    }
+  } else {
+    let target = lynDoc ? lynDoc.uri.fsPath : app ? app.base : path.join(root, 'examples', 'app.lyn');
+    if (!fs.existsSync(target)) {
+      vscode.window.showInformationMessage('Open a .lyn file, or a folder with a lyn.json, to start the dev server.');
+      return null;
+    }
+    cwd = app ? app.base : lynDoc ? path.dirname(target) : root;
+    args = [path.join(root, 'bin', 'lyn'), 'serve', target, `--host=${host}`, `--port=${port}`];
+    if (mode === 'poll') args.push('--poll');
+    if (mode === 'off') args.push('--no-hot');
+  }
+
+  const label = app && app.kind === 'laravel' && upstream !== '' && mode === 'push' ? ` in front of ${upstream}` : '';
+  return { root, launch: { cwd, args, env, url: browseUrl(host, port), mode }, label };
+}
+
+/**
+ * Waits for a server to answer at url (the dev server starting): true when it does, false after timeoutMs.
+ * @param {string} url
+ * @param {number} timeoutMs
+ * @returns {Promise<boolean>}
+ */
+function waitForServer(url, timeoutMs) {
+  const http = require('http');
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const attempt = () => {
+      const req = http.get(url, (res) => {
+        res.resume();
+        resolve(true);
+      });
+      req.setTimeout(5000, () => req.destroy());
+      req.on('error', () => (Date.now() > deadline ? resolve(false) : setTimeout(attempt, 250)));
+    };
+    attempt();
+  });
+}
+
+/** Whether the Lyn Server terminal is still running this launch. */
+function serving(launch) {
+  const term = vscode.window.terminals.find((t) => t.name === SERVER_TERMINAL);
+  return !!(term && term.exitStatus === undefined && lastServe && lastServe.cwd === launch.cwd
+    && JSON.stringify(lastServe.args) === JSON.stringify(launch.args));
+}
+
+/**
  * @param {vscode.ExtensionContext} context
  */
 function activate(context) {
@@ -449,55 +532,13 @@ function activate(context) {
   // lyn-hmr binary installed both push changes to open pages the moment a file is saved.
   context.subscriptions.push(
     vscode.commands.registerCommand('lyn.serve', async () => {
-      const editor = vscode.window.activeTextEditor;
-      const doc = editor?.document;
-      const lynDoc = doc && doc.languageId === 'lyn' && doc.uri.scheme === 'file' ? doc : undefined;
-      const root = findLynRoot(doc?.uri);
-      if (!root) {
-        vscode.window.showErrorMessage('Could not find Lyn CLI (bin/lyn).');
-        return;
-      }
-
-      const cfg = vscode.workspace.getConfiguration('lyn');
-      const host = String(cfg.get('serve.host', '127.0.0.1') || '127.0.0.1');
-      const port = Number(cfg.get('serve.port', 8080)) || 8080;
-      const mode = cfg.get('hmr.mode', 'push');
-      const upstream = String(cfg.get('laravel.upstream', '') || '').trim();
-      const app = findApp(lynDoc?.uri || doc?.uri);
-
-      /** @type {string[]} */
-      let args;
-      let cwd;
-      const env = {};
-      const binary = String(cfg.get('hmr.binary', '') || '').trim();
-      if (binary !== '') env.LYN_HMR_BIN = binary;
-
-      if (app && app.kind === 'laravel') {
-        cwd = app.base;
-        if (mode === 'push') {
-          args = ['artisan', 'lyn:serve', `--host=${host}`, `--port=${port}`];
-          if (upstream !== '') args.push(`--upstream=${upstream}`);
-        } else {
-          args = ['artisan', 'serve', `--host=${host}`, `--port=${port}`];
-          if (mode === 'off') env.LYN_HMR = 'false';
-        }
-      } else {
-        let target = lynDoc ? lynDoc.uri.fsPath : app ? app.base : path.join(root, 'examples', 'app.lyn');
-        if (!fs.existsSync(target)) {
-          vscode.window.showInformationMessage('Open a .lyn file, or a folder with a lyn.json, to start the dev server.');
-          return;
-        }
-        cwd = app ? app.base : lynDoc ? path.dirname(target) : root;
-        args = [path.join(root, 'bin', 'lyn'), 'serve', target, `--host=${host}`, `--port=${port}`];
-        if (mode === 'poll') args.push('--poll');
-        if (mode === 'off') args.push('--no-hot');
-      }
-
+      const prepared = prepareServe();
+      if (!prepared) return;
+      const { root, launch, label } = prepared;
+      const { url, mode } = launch;
       const status = mode === 'push' ? await hmrStatus(root) : null;
-      const url = browseUrl(host, port);
-      startServer({ cwd, args, env, url, mode, push: !!(status && status.ok) });
+      startServer({ ...launch, push: !!(status && status.ok) });
 
-      const label = app && app.kind === 'laravel' && upstream !== '' && mode === 'push' ? ` in front of ${upstream}` : '';
       if (status && !status.ok) {
         const choice = await vscode.window.showWarningMessage(
           `Lyn dev server on ${url}${label}. Pages poll for changes: install lyn-hmr to push them the moment you save.`,
@@ -510,6 +551,37 @@ function activate(context) {
       const reload = mode === 'push' ? 'changes pushed' : mode === 'poll' ? 'pages poll for changes' : 'hot reloading off';
       const choice = await vscode.window.showInformationMessage(`Lyn dev server on ${url}${label} (${reload}).`, 'Open in Browser');
       if (choice === 'Open in Browser') vscode.env.openExternal(vscode.Uri.parse(url));
+    })
+  );
+
+  // Command: Debug in Chrome. Starts the dev server (unless it is already running), then opens the page in a
+  // browser VS Code debugs: breakpoints in .lyn files stop in handlers and in markup that updates in the
+  // browser, since the dev server sends source maps pointing at the files on disk.
+  context.subscriptions.push(
+    vscode.commands.registerCommand('lyn.debug', async () => {
+      const prepared = prepareServe();
+      if (!prepared) return;
+      const { root, launch } = prepared;
+      if (!serving(launch)) {
+        const status = launch.mode === 'push' ? await hmrStatus(root) : null;
+        startServer({ ...launch, push: !!(status && status.ok) });
+      }
+      if (!(await waitForServer(launch.url, 20000))) {
+        vscode.window.showErrorMessage(`The dev server didn't answer on ${launch.url}: see the ${SERVER_TERMINAL} terminal.`);
+        return;
+      }
+      const browser = vscode.workspace.getConfiguration('lyn').get('debug.browser', 'chrome') === 'msedge' ? 'msedge' : 'chrome';
+      const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(launch.cwd)) || (vscode.workspace.workspaceFolders || [])[0];
+      const started = await vscode.debug.startDebugging(folder, {
+        type: browser,
+        request: 'launch',
+        name: `Lyn: ${launch.url}`,
+        url: launch.url,
+        webRoot: launch.cwd,
+      });
+      if (!started) {
+        vscode.window.showErrorMessage(`Could not start debugging ${launch.url} in ${browser === 'msedge' ? 'Edge' : 'Chrome'}.`);
+      }
     })
   );
 

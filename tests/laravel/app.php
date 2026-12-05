@@ -53,7 +53,7 @@ function artisan(string $class, array $options = [], array $arguments = [], ?Pro
 $provider = boot($base, ['sources' => ["{$base}/resources/lyn" => 'App\Ui', "{$base}/gone" => 'Gone\Ui']]);
 $app = $GLOBALS['app'];
 $project = $app->make(Project::class);
-$out['config'] = [config('lyn.rpc.path'), config('lyn.assets.inject'), config('lyn.cache') === "{$base}/storage/framework/lyn"];
+$out['config'] = [config('lyn.rpc.path'), config('lyn.assets.inject'), config('lyn.cache') === "{$base}/storage/framework/lyn", \Lyn\Runtime\ComponentRegistry::isDebug()];
 $relative = static fn (Project $p): array => array_combine(array_map(static fn (string $d): string => substr($d, strlen($base)), array_keys($p->sources())), $p->sources());
 $out['sources'] = $relative($project);
 $out['routes'] = Route::$added;
@@ -169,5 +169,13 @@ file_put_contents("{$base}/lyn.json", json_encode(['sources' => ['resources/lyn'
 file_put_contents("{$base}/boot.php", "<?php \$GLOBALS['booted'] = true;\n");
 boot($base, ['sources' => ["{$base}/gone" => 'Gone\Ui']]);
 $out['fromJson'] = [$relative(app(Project::class)), $GLOBALS['booted'] ?? false];
+
+// Components' code for debugging (config lyn.assets.debug), and LYN_DEBUG turning it on
+$GLOBALS['env']['LYN_DEBUG'] = true;
+boot($base, ['sources' => ["{$base}/resources/lyn" => 'App\Ui']]);
+$out['debugScripts'] = [\Lyn\Runtime\ComponentRegistry::isDebug()];
+boot($base, ['sources' => ["{$base}/resources/lyn" => 'App\Ui'], 'assets' => ['debug' => false]]);
+$out['debugScripts'][] = \Lyn\Runtime\ComponentRegistry::isDebug();
+unset($GLOBALS['env']['LYN_DEBUG']);
 
 echo json_encode($out);

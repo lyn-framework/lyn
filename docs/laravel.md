@@ -289,3 +289,4 @@ With a `lyn.json`, its `pages` and `navigation` are used instead of the `pages.f
 | `assets.path` | `/_lyn/lyn.js` | Where the browser runtime is served, with `?part=nav` and `?part=hmr` (versioned, cached for a year) |
 | `assets.inline` | `false` | Inline the runtime in the page instead |
 | `assets.inject` | `true` | Add the scripts to HTML responses automatically |
+| `assets.debug` | `LYN_DEBUG`, else `APP_DEBUG` | Components' code readable, with source maps to the `.lyn` files ([debugging](php-in-the-browser.md#debugging-in-the-browser)). Never in production |

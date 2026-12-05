@@ -210,7 +210,7 @@ final class PhpEmitter
 
                 if (!$insideReactiveBlock && $client !== null && $state->isReactiveExpression($attr->expr)) {
                     $client->beginCapture();
-                    $js = $client->renderExpr($attr->expr, new Scope());
+                    $js = $client->mark($attr->expr->offset) . $client->renderExpr($attr->expr, new Scope());
                     $captures = array_merge($captures, $client->endCapture());
                     $state->attrs[] = ['el' => $ensureElementId(), 'attr' => $attr->name, 'js' => $js];
                 }
@@ -267,7 +267,7 @@ final class PhpEmitter
         }
 
         $client->beginCapture();
-        $js = $client->renderExpr($child, new Scope());
+        $js = $client->mark($child->offset) . $client->renderExpr($child, new Scope());
         $captures = self::capturesArg($client->endCapture());
 
         // Expressions with markup (lists, conditionals) re-render as a block; plain values as text

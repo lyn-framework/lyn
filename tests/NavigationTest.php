@@ -6,6 +6,7 @@ namespace Lyn\Tests;
 
 use Lyn\Http\App;
 use Lyn\Project;
+use Lyn\Runtime\ComponentRegistry;
 use Lyn\Runtime\Loader;
 
 /**
@@ -88,7 +89,13 @@ final class NavigationTest
             $this->navigation($node);
             $dir = $this->hotReload($node);
             $this->hotReloadWithoutSpa($node, $dir);
+            // Again with the code for debugging: a script for each component
+            ComponentRegistry::debug();
+            $this->navigation($node);
+            $dir = $this->hotReload($node);
+            $this->hotReloadWithoutSpa($node, $dir);
         } finally {
+            ComponentRegistry::debug(false);
             Loader::use(null);
             foreach ($this->dirs as $dir) {
                 self::rmdir($dir);
@@ -104,6 +111,10 @@ final class NavigationTest
             $res = $app->handle('GET', $uri);
             Assert::same(200, $res->status, "{$uri} renders: {$res->body}");
             $pages[$uri] = ['status' => $res->status, 'headers' => $res->headers, 'body' => $res->body];
+        }
+        if (ComponentRegistry::isDebug()) {
+            Assert::true(substr_count($pages['/']['body'], '<script data-lyn-components') > 1, 'while debugging, a script for each component');
+            Assert::contains('//# sourceURL=lyn:///', $pages['/']['body']);
         }
         // A CSP nonce on the runtime's script tags, as Laravel's integration writes it
         $pages['/'] = self::withNonce($pages['/'], 'n0nce');
@@ -155,7 +166,8 @@ final class NavigationTest
             await settle(20);
             assert.strictEqual(location.pathname, '/docs');
             assert.strictEqual(document.title, 'Docs');
-            assert.deepStrictEqual(ran, ['n0nce'], 'the components\' code runs with the page\'s nonce');
+            // (one script, or while debugging, the runtime's part and then each component's)
+            assert.ok(ran.length >= 1 && ran.every((n) => n === 'n0nce'), 'the components\' code runs with the page\'s nonce');
             const added = b.$('script[src="/docs.js"]');
             assert.ok(added && added.getAttribute('nonce') === 'n0nce' && added.hasAttribute('defer'), 'a head script is added with its attributes and the nonce');
             assert.strictEqual(b.$('meta[name="robots"]').getAttribute('content'), '', 'a meta without content clears it');

@@ -70,3 +70,39 @@ navigation and about 1 KB of components with what they use. Navigation and hot r
 own (`lyn.js?part=nav`, `lyn.js?part=hmr`), cached like the core. The rest comes inline, in front of the
 page's component code, which the compiler also stores minified. A page that arrives by navigation brings what its components need, and code the browser
 already has is kept rather than run again.
+
+## Debugging in the browser
+
+Under `lyn serve`, pages get their components' code for debugging: readable rather than minified, each
+component in a script of its own, with a source map back to its `.lyn` file on disk. Set a breakpoint on a line
+of a handler, or of markup that updates in the browser, and the page stops there:
+
+- **In VS Code**, with the extension ([editor support](editors.md)): click left of a line number in the `.lyn`
+  file, then run `Lyn: Debug in Chrome` (the bug icon in the editor's title bar). It starts the dev server if
+  it isn't running and opens the page in a Chrome that VS Code debugs. A `launch.json` of your own works too:
+  `{"type": "chrome", "request": "launch", "url": "http://127.0.0.1:8080"}`.
+- **In the browser's DevTools**, the Sources panel lists the `.lyn` files under `file://`, by their path on
+  disk. The compiled code is under `lyn://`, named after its file and component (`lyn:///ui/Composer.lyn.Composer.js`),
+  where state is `s.name` and props are `p.name`.
+
+Breakpoints stop only in the code that runs in the browser. The server runs a compiled copy of each file from
+the cache, so a breakpoint in a server function or in the first render doesn't stop there, in VS Code or under
+Xdebug.
+
+`debugger;` in a handler stops there too while DevTools is open. It is left out of the code pages get
+otherwise, so one forgotten in a handler does nothing in production.
+
+```php
+<button onClick={() => {
+    $open = !$open;
+    debugger;
+}}>Menu</button>
+```
+
+`__lyn.islands()` lists the islands on the page: their id, component, element, current state and props.
+In the console, `console.table(__lyn.islands())` shows them as a table, and
+`__lyn.islands()[0].element.__peState` is an island's live state, which you can change to see the page update.
+
+In Laravel this is on with `APP_DEBUG=true` (`LYN_DEBUG=false` turns it off; see
+[configuration](laravel.md#configuration-reference)); without a framework, call `\Lyn\Runtime\ComponentRegistry::debug()`
+before rendering. The source maps hold the `.lyn` files whole, server code included: never turn this on in production.

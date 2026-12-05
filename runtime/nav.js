@@ -179,8 +179,8 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     while (oldSlot.childNodes.length) oldSlot.removeChild(oldSlot.childNodes[0]);
     for (const node of Array.from(newSlot.childNodes)) oldSlot.appendChild(node);
 
-    const components = next.querySelector('script[data-lyn-components]');
-    if (components) runScript(components.textContent);
+    // One script, or while debugging, the runtime's part and then each component's
+    for (const script of Array.from(next.querySelectorAll('script[data-lyn-components]'))) runScript(script.textContent);
     hydrateAll();
     return oldSlot;
   }

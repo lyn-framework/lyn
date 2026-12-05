@@ -10,6 +10,7 @@ use Lyn\Compiler\Ast\JsxElementNode;
 use Lyn\Compiler\Ast\JsxExprNode;
 use Lyn\Compiler\Ast\JsxTextNode;
 use Lyn\Compiler\CompileError;
+use Lyn\Compiler\SourceMap;
 use Lyn\Compiler\Project\Symbol;
 use stdClass;
 
@@ -151,6 +152,9 @@ final class Emitter
             $lines = $ast['stmts'] !== null
                 ? $this->statements($ast['stmts'], $inner, 1)
                 : $this->exprStatement($ast['expr'], $inner, 1);
+            if ($ast['stmts'] === null && $lines !== []) {
+                $lines[0] = (string) preg_replace('/^\s*/', '$0' . $this->mark($ast['expr']['p']), $lines[0], 1);
+            }
             $extraParam = '';
             if ($rowParamJs !== null && $eventJs !== $rowParamJs) {
                 $extraParam = ", {$rowParamJs}";
@@ -183,6 +187,12 @@ final class Emitter
     public function usedServerValues(): array
     {
         return $this->serverValues;
+    }
+
+    /** The mark of a position in this code's .lyn file (see SourceMap). */
+    public function mark(int $sourceOffset): string
+    {
+        return SourceMap::mark($sourceOffset, $this->env->unit->path);
     }
 
     /** @return list<string> lowercase names of file functions compiled to JS that this code calls */
@@ -305,8 +315,13 @@ final class Emitter
             $repeats = in_array($stmt['k'], ['foreach', 'for', 'while', 'dowhile', 'switch', 'try'], true);
             $frame->live[] = $repeats ? $liveAfter[$i] + self::varNames($stmt) : $liveAfter[$i];
             try {
+                $first = count($lines);
                 foreach ($this->statement($stmt, $scope, $indent) as $line) {
                     $lines[] = $line;
+                }
+                // Where the statement is in the .lyn file, for the source map (see SourceMap)
+                if (isset($lines[$first], $stmt['p'])) {
+                    $lines[$first] = (string) preg_replace('/^\s*/', '$0' . $this->mark($stmt['p']), $lines[$first], 1);
                 }
             } finally {
                 array_pop($frame->live);
@@ -367,6 +382,9 @@ final class Emitter
         $pad = str_repeat('  ', $indent);
         switch ($s['k']) {
             case 'expr':
+                if ($s['x']['k'] === 'ident' && $s['x']['name'] === 'debugger') {
+                    return [$pad . SourceMap::debugger()]; // pauses while debugging; left out of the page's code
+                }
                 return $this->exprStatement($s['x'], $scope, $indent);
             case 'block':
                 return array_merge([$pad . '{'], $this->statements($s['body'], $scope->child(), $indent + 1), [$pad . '}']);

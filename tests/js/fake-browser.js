@@ -201,8 +201,8 @@ function installBrowser(pages, startUrl, origin) {
   global.document = doc;
 
   const runComponents = (d) => {
-    const s = d.querySelector('script[data-lyn-components]');
-    if (s) (0, eval)(s.textContent);
+    // One script, or while debugging, one per component, run in order as a browser does
+    for (const s of d.querySelectorAll('script[data-lyn-components]')) (0, eval)(s.textContent);
   };
   return {
     document: doc,

@@ -13,6 +13,8 @@ Language support for `.lyn` files (PHP + JSX components where capitalized functi
   - `Lyn: Build Static HTML + JS (dist/)`: into `dist/` in the app's folder (the `lyn.json` or Laravel app).
   - `Lyn: Start Dev Server`: `lyn serve` on the open file or project, or `php artisan lyn:serve` in a Laravel
     app, in a `Lyn Server` terminal, with a button to open the page.
+  - `Lyn: Debug in Chrome`: starts the dev server if it isn't running, then opens the page in a Chrome (or
+    Edge, `lyn.debug.browser`) that VS Code debugs.
   - `Lyn: Install lyn-hmr (Pushed Hot Reloading)`: `lyn hmr install`, this machine's build of the binary.
   - `Lyn: Show Hot Reloading Status`: the `lyn-hmr` binary in use and its version, or that pages poll.
 - **Hot reloading**: with the `lyn-hmr` binary installed, the dev server pushes each saved change to open
@@ -22,6 +24,9 @@ Language support for `.lyn` files (PHP + JSX components where capitalized functi
   - `lyn.laravel.upstream`: put `lyn:serve` in front of Herd, Valet, nginx or Sail instead of starting
     `php artisan serve`.
   - `lyn.serve.host` / `lyn.serve.port`: where the browser connects (default `127.0.0.1:8080`).
+- **Breakpoints** in `.lyn` files, in event handlers and in markup that updates in the browser: the dev server
+  sends each component's code with a source map to its file, and `Lyn: Debug in Chrome` (or a `launch.json` of
+  type `chrome` with the page's `url`) stops on them. `debugger;` in a handler stops there too.
 - **Hover** on `state()`, components and functions (signature, namespace, the file they're declared in), and a note on functions that run on the server because an event handler calls them.
 - **Autocomplete** for components declared in the open file and `onClick` / `onInput` / `onSubmit` event handlers.
 - **Snippets**: `pcomp`, `pscomp`, `pstate`, `pmap`.

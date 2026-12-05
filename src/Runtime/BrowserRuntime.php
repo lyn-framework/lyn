@@ -98,6 +98,13 @@ final class BrowserRuntime
         if ($componentJs === '') {
             return '';
         }
+        $prelude = self::prelude($componentJs);
+        return ($prelude === '' ? '' : $prelude . "\n\n") . $componentJs;
+    }
+
+    /** What $componentJs needs from the runtime: its modules, then its PHP functions. */
+    public static function prelude(string $componentJs): string
+    {
         $code = [];
         foreach (self::modulesFor($componentJs) as $module) {
             $code[] = rtrim((string) file_get_contents(self::path($module)));
@@ -106,8 +113,25 @@ final class BrowserRuntime
         if ($functions !== '') {
             $code[] = $functions;
         }
-        $code[] = $componentJs;
         return implode("\n\n", $code);
+    }
+
+    /**
+     * What pages get while debugging (ComponentRegistry::debug()): window.__lyn.islands() lists the islands on
+     * the page with their component, element, state and props, as console.table(__lyn.islands()) shows them.
+     */
+    public static function debugTools(): string
+    {
+        return <<<'JS'
+            window.__lyn && (window.__lyn.islands = () => Array.from(document.querySelectorAll('[data-pe-id]')).map((el) => ({
+              id: el.getAttribute('data-pe-id'),
+              component: el.getAttribute('data-pe-comp'),
+              element: el,
+              state: el.__peState ? JSON.parse(JSON.stringify(el.__peState)) : null,
+              props: ((s) => { try { return s ? JSON.parse(s.textContent).props || {} : {}; } catch (_) { return {}; } })(
+                document.querySelector('script[type="application/json"][data-pe-state="' + el.getAttribute('data-pe-id') + '"]')),
+            })));
+            JS;
     }
 
     /**

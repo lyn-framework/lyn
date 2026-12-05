@@ -1,8 +1,8 @@
 {
   "name": "lyn-vscode",
   "displayName": "Lyn",
-  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets, and a dev server with pushed hot reloading.",
-  "version": "0.3.0",
+  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets, breakpoints in .lyn files, and a dev server with pushed hot reloading.",
+  "version": "0.4.0",
   "publisher": "lyn",
   "license": "MIT",
   "engines": {
@@ -11,7 +11,8 @@
   "categories": [
     "Programming Languages",
     "Snippets",
-    "Linters"
+    "Linters",
+    "Debuggers"
   ],
   "keywords": [
     "lyn",
@@ -67,6 +68,11 @@
         "icon": "$(play)"
       },
       {
+        "command": "lyn.debug",
+        "title": "Lyn: Debug in Chrome",
+        "icon": "$(debug-alt)"
+      },
+      {
         "command": "lyn.hmrInstall",
         "title": "Lyn: Install lyn-hmr (Pushed Hot Reloading)",
         "icon": "$(cloud-download)"
@@ -86,6 +92,11 @@
         },
         {
           "command": "lyn.serve",
+          "when": "editorLangId == lyn",
+          "group": "navigation"
+        },
+        {
+          "command": "lyn.debug",
           "when": "editorLangId == lyn",
           "group": "navigation"
         }
@@ -129,6 +140,15 @@
           "default": 8080,
           "description": "Port the browser connects to. With lyn-hmr the binary takes this port and runs PHP on a private one behind it."
         },
+        "lyn.debug.browser": {
+          "type": "string",
+          "enum": [
+            "chrome",
+            "msedge"
+          ],
+          "default": "chrome",
+          "markdownDescription": "The browser `Lyn: Debug in Chrome` opens and debugs: Chrome or Edge."
+        },
         "lyn.hmr.mode": {
           "type": "string",
           "enum": [
@@ -155,6 +175,11 @@
           "markdownDescription": "Laravel apps only: a server already running the app (Herd, Valet, nginx, Sail), as `host:port` or a URL. `Lyn: Start Dev Server` then runs `php artisan lyn:serve --upstream=…` in front of it instead of starting `php artisan serve`. Used with `lyn.hmr.mode` push."
         }
       }
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "lyn"
+      }
+    ]
   }
 }

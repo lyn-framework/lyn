@@ -98,9 +98,9 @@ final class Islands
      */
     public function scripts(?string $nonce = null, bool $always = false, bool $spa = false): string
     {
-        $componentJs = ComponentRegistry::collectScripts();
+        $chunks = ComponentRegistry::scriptChunks();
         $this->scriptsEmitted = true;
-        if ($componentJs === '' && !$always) {
+        if ($chunks === [] && !$always) {
             return '';
         }
 
@@ -129,7 +129,12 @@ final class Islands
         if ($this->hmrUrl !== null) {
             $config .= 'window.__lyn && window.__lyn.hot(' . json_encode($this->hmrUrl, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ");\n";
         }
-        return $runtime . "\n<script data-lyn-components" . $nonceAttr . ">\n" . $config . self::safeInline($componentJs) . "\n</script>\n";
+        // The components' code: one script, or while debugging (ComponentRegistry::debug()), one per component
+        $html = $runtime;
+        foreach ($chunks === [] ? [''] : $chunks as $i => $chunk) {
+            $html .= "\n<script data-lyn-components" . $nonceAttr . ">\n" . ($i === 0 ? $config : '') . self::safeInline($chunk) . "\n</script>";
+        }
+        return $html . "\n";
     }
 
     /**

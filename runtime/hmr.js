@@ -214,16 +214,16 @@ __lyn.extend('hmr', ({ global, lyn, hydrateAll, whenReady, modules }) => {
       body.removeChild(node);
     }
     const runtimeTag = body.querySelector('script[data-lyn-runtime]');
-    let components = null;
+    const components = [];
     for (const node of Array.from(next.body.childNodes)) {
       if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
-        if (node.hasAttribute('data-lyn-components')) components = node;
+        if (node.hasAttribute('data-lyn-components')) components.push(node);
         if ((node.getAttribute('type') || '') !== 'application/json') continue; // only data, never re-run code
       }
       body.insertBefore(node, runtimeTag && runtimeTag.parentNode === body ? runtimeTag : null);
     }
     const t3 = clock();
-    if (components) runScript(components.textContent);
+    for (const script of components) runScript(script.textContent);
     hydrateAll();
     for (const id of restored) {
       const el = document.querySelector('[data-pe-id="' + id + '"]');

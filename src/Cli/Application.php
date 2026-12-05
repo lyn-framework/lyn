@@ -310,8 +310,10 @@ if (%s && ($_SERVER['REQUEST_URI'] ?? '/') !== '/') {
     }
 }
 
-// Development: show exception messages in the browser. Never enable debug in production.
+// Development: show exception messages in the browser, and send components' code readable, with source maps
+// to the .lyn files. Never enable debug in production.
 \Lyn\Runtime\ServerRegistry::configure(debug: true);
+\Lyn\Runtime\ComponentRegistry::debug();
 try {
     $app = new \Lyn\Http\App(%s);
     if (%s) {
@@ -347,6 +349,8 @@ require_once %s;
 \Lyn\Autoloader::register();
 
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+// Development: components' code readable, each its own script with a source map to its .lyn file
+\Lyn\Runtime\ComponentRegistry::debug();
 $source = %s;
 if ($source instanceof \Lyn\Project) {
     $source->runBootstrap();
@@ -514,6 +518,7 @@ Usage:
       Development server; recompiles changed files on each request. A project with pages is served
       whole (static files from its public/ folder); otherwise the --root component is rendered at /.
       Saving a file updates open pages in place and keeps their state (--no-hot to turn that off).
+      Components' code comes readable, with source maps to the .lyn files, for DevTools.
       With the lyn-hmr binary installed, changes are pushed the moment you save (--poll: don't).
 
   lyn hmr [install] [--release=v1.0.0] [--to=dir]

@@ -483,6 +483,7 @@ final class CliTest
             Assert::contains('<title>Served</title>', (string) $page);
             Assert::contains('<h1>Hello world</h1>', (string) $page);
             Assert::contains('<meta name="lyn-hmr" content="/_lyn/hmr">', (string) $page);
+            Assert::contains('//# sourceURL=lyn:///app.lyn.Home.js', (string) $page, 'components\' code for debugging');
             $notFound = shell_exec('REQUEST_URI=/nope ' . escapeshellarg(Assert::php()) . ' ' . escapeshellarg($router) . ' 2>&1');
             Assert::same('Not Found', $notFound);
 
@@ -514,6 +515,7 @@ final class CliTest
             $routerCode = (string) file_get_contents($router);
             Assert::contains('new \Lyn\Http\App(\Lyn\Project::fromConfigFile(', $routerCode);
             Assert::contains('$app->hot(' . var_export("{$site}/public", true) . ')', $routerCode);
+            Assert::contains('\Lyn\Runtime\ComponentRegistry::debug();', $routerCode, 'components\' code for debugging');
             exec(escapeshellarg(Assert::php()) . ' -l ' . escapeshellarg($router), $lint, $rc);
             Assert::same(0, $rc, 'the router is valid PHP: ' . implode("\n", $lint));
 

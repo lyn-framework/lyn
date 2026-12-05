@@ -17,7 +17,7 @@ final class PageRenderer
         array $runtimeParts = [],
     ): string {
         $bodyHtml = $body instanceof RawHtml ? $body->html : $body;
-        $componentJs = ComponentRegistry::collectScripts();
+        $chunks = ComponentRegistry::scriptChunks();
 
         $scripts = '';
         // The core, then its parts ('nav', 'hmr'), served at $runtimePath?part=...
@@ -37,10 +37,13 @@ final class PageRenderer
 
         if ($compiledBundlePath !== null) {
             $scripts .= '<script src="' . Html::escape($compiledBundlePath) . "\"></script>\n";
-        } elseif ($componentJs !== '') {
-            // Never let script text close the <script> element early
-            $safeJs = str_ireplace(['</script', '<!--'], ['<\/script', '<\!--'], $componentJs);
-            $scripts .= "<script data-lyn-components>\n{$safeJs}\n</script>\n";
+        } else {
+            // One script, or while debugging (ComponentRegistry::debug()), one per component
+            foreach ($chunks as $chunk) {
+                // Never let script text close the <script> element early
+                $safeJs = str_ireplace(['</script', '<!--'], ['<\/script', '<\!--'], $chunk);
+                $scripts .= "<script data-lyn-components>\n{$safeJs}\n</script>\n";
+            }
         }
 
         $safeTitle = Html::escape($title);

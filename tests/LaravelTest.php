@@ -99,7 +99,8 @@ final class LaravelTest
     /** @param array<string, mixed> $r */
     private function provider(array $r): void
     {
-        Assert::same(['/_lyn/rpc', true, true], $r['config'], "config/lyn.php's defaults under the app's own values");
+        Assert::same(['/_lyn/rpc', true, true, false], $r['config'], "config/lyn.php's defaults under the app's own values");
+        Assert::same([true, false], $r['debugScripts'], 'components\' code for debugging: LYN_DEBUG, or lyn.assets.debug');
         Assert::same(['/resources/lyn' => 'App\Ui'], $r['sources'], 'source folders that do not exist are left out');
         Assert::same(['Lyn\Laravel\Http\InjectAssets'], $r['middleware'], 'the middleware is pushed onto the kernel');
         Assert::same(['optimize' => 'lyn:cache', 'clear' => 'lyn:clear', 'key' => 'lyn'], $r['optimizes'], 'part of php artisan optimize');

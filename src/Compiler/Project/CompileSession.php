@@ -51,7 +51,7 @@ final class CompileSession
     /** A one-file session: the file sees only its own declarations. */
     public static function standalone(SourceUnit $unit): self
     {
-        $session = new self(SymbolTable::of($unit->symbols()), static fn (string $path): SourceUnit => $unit);
+        $session = new self(SymbolTable::of($unit->symbols()), static fn (string $path): SourceUnit => $unit, basename(...));
         $session->units[$unit->path] = $unit;
         return $session;
     }

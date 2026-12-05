@@ -15,6 +15,11 @@ final class ComponentRegistry
     /** @var array<string, string> */
     private static array $compiledScripts = [];
 
+    /** @var array<string, string> readable code with a source map, by component (see debug()) */
+    private static array $debugScripts = [];
+
+    private static bool $debug = false;
+
     /** @var array<string, bool> */
     private static array $usedComponents = [];
 
@@ -32,6 +37,7 @@ final class ComponentRegistry
     {
         self::$components = [];
         self::$compiledScripts = [];
+        self::$debugScripts = [];
         self::$usedComponents = [];
         self::$contextStack = [];
         self::$instanceCounter = 0;
@@ -57,7 +63,11 @@ final class ComponentRegistry
         return true;
     }
 
-    public static function register(string $name, ?callable $callable = null, ?string $compiledJs = null): void
+    /**
+     * @param string|null $compiledJs the component's browser code, minified
+     * @param string|null $debugJs the same code readable, named for DevTools and with a source map to the .lyn file
+     */
+    public static function register(string $name, ?callable $callable = null, ?string $compiledJs = null, ?string $debugJs = null): void
     {
         if ($callable !== null) {
             self::$components[strtolower($name)] = ['name' => $name, 'fn' => $callable];
@@ -65,6 +75,23 @@ final class ComponentRegistry
         if ($compiledJs !== null && $compiledJs !== '') {
             self::$compiledScripts[$name] = $compiledJs;
         }
+        if ($debugJs !== null && $debugJs !== '') {
+            self::$debugScripts[$name] = $debugJs;
+        }
+    }
+
+    /**
+     * Pages get the components' code for debugging: readable, each component its own script that DevTools lists
+     * under its .lyn file, where breakpoints and `debugger;` stop (lyn serve turns this on).
+     */
+    public static function debug(bool $on = true): void
+    {
+        self::$debug = $on;
+    }
+
+    public static function isDebug(): bool
+    {
+        return self::$debug;
     }
 
     public static function isCapitalizedComponentName(string $name): bool
@@ -142,6 +169,32 @@ final class ComponentRegistry
         }
 
         return $context->wrapOutput($raw);
+    }
+
+    /**
+     * The scripts of the interactive components rendered in this session, each to run in its own <script>: what
+     * they use from the runtime and the components' code, or with debug() on, that first and then each component.
+     *
+     * @return list<string> empty when no interactive component was rendered
+     */
+    public static function scriptChunks(): array
+    {
+        if (!self::$debug) {
+            $js = self::collectScripts();
+            return $js === '' ? [] : [$js];
+        }
+        $chunks = [];
+        foreach (array_keys(self::$usedComponents) as $name) {
+            $code = self::$debugScripts[$name] ?? self::$compiledScripts[$name] ?? null;
+            if ($code !== null) {
+                $chunks[] = $code;
+            }
+        }
+        if ($chunks === []) {
+            return [];
+        }
+        $prelude = BrowserRuntime::prelude(implode("\n", $chunks));
+        return [($prelude === '' ? '' : $prelude . "\n\n") . BrowserRuntime::debugTools(), ...$chunks];
     }
 
     /**

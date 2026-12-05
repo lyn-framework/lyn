@@ -10,6 +10,7 @@ use Illuminate\Support\ServiceProvider;
 use Lyn\Integration\Islands;
 use Lyn\Laravel\Http\InjectAssets;
 use Lyn\Project;
+use Lyn\Runtime\ComponentRegistry;
 use Lyn\Runtime\ServerRegistry;
 use Throwable;
 
@@ -78,6 +79,7 @@ final class LynServiceProvider extends ServiceProvider
             },
             exceptionMapper: ExceptionMapper::toRpcError(...),
         );
+        ComponentRegistry::debug((bool) ($config['assets']['debug'] ?? false));
 
         Blade::directive('lyn', static fn (string $expression): string => "<?php echo app(\\Lyn\\Integration\\Islands::class)->render({$expression}); ?>");
         Blade::directive('lynScripts', static fn (string $expression): string => "<?php echo app(\\Lyn\\Integration\\Islands::class)->scripts({$expression}); ?>");

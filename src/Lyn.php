@@ -24,9 +24,9 @@ final class Lyn
     /**
      * @throws CompileError
      */
-    public static function compileSource(string $source): CompiledFile
+    public static function compileSource(string $source, ?string $path = null): CompiledFile
     {
-        return (new FileCompiler())->compile($source);
+        return (new FileCompiler())->compile($source, $path);
     }
 
     /**
@@ -57,7 +57,7 @@ final class Lyn
                 throw new RuntimeException("Unable to read {$sourcePath}");
             }
             try {
-                $compiled = self::compileSource($source);
+                $compiled = self::compileSource($source, $real); // (for the source maps of its browser code)
             } catch (CompileError $e) {
                 throw $e->withPath($sourcePath);
             }

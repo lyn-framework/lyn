@@ -152,15 +152,35 @@ final class FileCompiler
         $returnTypePart = $comp->returnType !== '' ? ' ' . $comp->returnType : '';
         $fnPhp = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} {{$prologue}{$body}}";
 
-        // What the browser gets: minified once here, stored with the compiled PHP
-        $browserJs = JsMinifier::minify($jsCode);
-        $jsLiteral = $browserJs === ''
-            ? 'null'
-            : (!str_contains($browserJs, '__LYN_JS__') ? "<<<'__LYN_JS__'\n{$browserJs}\n__LYN_JS__" : var_export($browserJs, true));
+        // What the browser gets, stored with the compiled PHP: minified, and readable with a source map to the
+        // .lyn file for debugging (lyn serve; see ComponentRegistry::debug())
+        $plainJs = SourceMap::strip($jsCode);
+        $browserJs = JsMinifier::minify($plainJs);
+        $registerArgs = self::jsLiteral($browserJs);
+        if ($browserJs !== '') {
+            $session = $env->session;
+            // The compiled code is named after its file (lyn:///ui/Page.lyn.Page.js); the map points at the files on
+            // disk, where breakpoints set in an editor are
+            $url = static fn (string $path): string => 'lyn:///' . ltrim($path === '' ? 'component.lyn' : $session->display($path), '/');
+            $debugJs = SourceMap::debugCode($jsCode, $url($env->unit->path) . '.' . $comp->name . '.js', static function (string $path) use ($env, $session, $url): array {
+                $unit = $path === $env->unit->path ? $env->unit : $session->unit($path);
+                return [SourceMap::fileUrl($path) ?? $url($path), $unit->source];
+            });
+            $registerArgs .= ', ' . self::jsLiteral($debugJs);
+        }
 
-        $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$jsLiteral});";
+        $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$registerArgs});";
 
-        return [$fnPhp . $registerPhp, $jsCode];
+        return [$fnPhp . $registerPhp, $plainJs];
+    }
+
+    /** JavaScript as a PHP literal in the compiled file: a nowdoc when it can be one. */
+    private static function jsLiteral(string $js): string
+    {
+        if ($js === '') {
+            return 'null';
+        }
+        return !str_contains($js, '__LYN_JS__') ? "<<<'__LYN_JS__'\n{$js}\n__LYN_JS__" : var_export($js, true);
     }
 
     /**
@@ -184,7 +204,7 @@ final class FileCompiler
         if ($root !== null) {
             $id = $state->nextBlockBindingId++;
             $client->beginCapture();
-            $state->blocks[$id] = $client->renderRoot($root['tree']);
+            $state->blocks[$id] = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $root['at'])) . $client->renderRoot($root['tree']);
             $captures = $client->endCapture();
             foreach ($captures as $name) {
                 if (in_array($name, $root['late'], true)) {
