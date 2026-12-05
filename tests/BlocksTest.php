@@ -163,6 +163,7 @@ function BlocksKeep(string $unit): mixed
         <ul class="label">{array_map(fn($r) => <li key={$r['id']}>{$label}{$r['n']}{$unit}</li>, $rows)}</ul>
         <ul class="helper">{array_map(fn($r) => <li key={$r['id']}>{blocksFmt($r['n'])}</li>, $rows)}</ul>
         <ul class="nums">{array_map(fn($n) => <li key={$n}>{$n * 10}</li>, $nums)}</ul>
+        <ul class="act">{array_map(fn($r) => <li key={$r['id']}><button onClick={() => { $r['n'] = 'zz'; $sel = $r['id']; }}>{$r['n']}</button></li>, $rows)}</ul>
     </div>;
 }
 
@@ -824,6 +825,13 @@ PHP;
         S.nums.reverse();
         await settle();
         assert.deepStrictEqual(texts('nums'), ['40', '30', '20', '10']);
+
+        // A row's handler gets its item: writing to it changes the handler's copy, not the state
+        $('ul[class="act"]').querySelectorAll('button')[1].click();
+        await settle();
+        assert.strictEqual(S.sel, 3);
+        assert.strictEqual(S.rows[1].n, 'c');
+        assert.deepStrictEqual(texts('act'), ['d', 'c', 'B', 'a']);
         assert.strictEqual(errors.length, 0);
         JS;
 

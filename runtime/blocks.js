@@ -5,7 +5,7 @@
  * markers. A page brings this module with its components when one of them has such markup (see
  * Lyn\Runtime\BrowserRuntime).
  */
-__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, writes, mount, unmount }) => {
+__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, raw, writes, mount, unmount }) => {
   const VOID_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
     'link', 'meta', 'param', 'source', 'track', 'wbr'
@@ -784,9 +784,14 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return slot.same && unchanged(item, prev, slot.prevAt, slot.sameItem);
   }
 
-  function normalizeItems(rawItems) {
-    if (Array.isArray(rawItems)) return rawItems;
-    return isPlainObject(rawItems) ? Object.values(rawItems) : []; // a PHP array with keys, or nothing to list
+  /**
+   * A list's items as an array. State is read without its proxy: rows only read their item (a handler copies it
+   * before writing to it), and a proxy costs a trap and a lookup for each row on every render.
+   */
+  function normalizeItems(listed) {
+    const items = raw(listed);
+    if (Array.isArray(items)) return items;
+    return isPlainObject(items) ? Object.values(items) : []; // a PHP array with keys, or nothing to list
   }
 
   function listToVNodes(list) {
@@ -1206,6 +1211,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     for (;;) {
       while (s < ea && s < eb) {
         const item = items[s];
+        if (item === oldItems[s] && oldKeys[s] != null && keep(slot, item, item)) { // (and so is its key)
+          s++;
+          continue;
+        }
         const nk = keyFn(item);
         if (nk === undefined || nk === null || nk !== oldKeys[s]) break;
         if (!keep(slot, item, oldItems[s])) patchRowAt(oldEls[s], s, tpl, item, fillFn, oldVals, tmp, slot, mounts);
@@ -1214,6 +1223,11 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       }
       while (ea > s && eb > s) {
         const item = items[eb - 1];
+        if (item === oldItems[ea - 1] && oldKeys[ea - 1] != null && keep(slot, item, item)) {
+          ea--;
+          eb--;
+          continue;
+        }
         const nk = keyFn(item);
         if (nk === undefined || nk === null || nk !== oldKeys[ea - 1]) break;
         if (!keep(slot, item, oldItems[ea - 1])) patchRowAt(oldEls[ea - 1], ea - 1, tpl, item, fillFn, oldVals, tmp, slot, mounts);
