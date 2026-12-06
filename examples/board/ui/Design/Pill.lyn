@@ -1,0 +1,9 @@
+<?php
+
+namespace Board\Ui\Design;
+
+/** No state: inside markup the browser re-renders, it is rendered as part of the markup around it. */
+function Pill(string $text, string $tone = 'plain'): mixed
+{
+    return <span class={"pill {$tone}"}>{$text}</span>;
+}

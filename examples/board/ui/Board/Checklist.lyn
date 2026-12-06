@@ -1,0 +1,21 @@
+<?php
+
+namespace Board\Ui\Board;
+
+/**
+ * A component with state inside a component with state: each card's checklist keeps its ticks when the cards
+ * are sorted, filtered or reordered around it.
+ */
+function Checklist(array $steps): mixed
+{
+    $ticked = state(array_fill(0, count($steps), false));
+    $count = count(array_filter($ticked));
+
+    return <div class="checklist">
+        <span class={$count === count($steps) ? 'progress all' : 'progress'}>{$count}/{count($steps)}</span>
+        {array_map(fn($i, $step) => <label key={$i} class={$ticked[$i] ? 'ticked' : ''}>
+            <input type="checkbox" checked={$ticked[$i]} onChange={() => $ticked[$i] = !$ticked[$i]} />
+            {$step}
+        </label>, array_keys($steps), $steps)}
+    </div>;
+}

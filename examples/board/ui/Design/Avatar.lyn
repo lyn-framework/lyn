@@ -1,0 +1,9 @@
+<?php
+
+namespace Board\Ui\Design;
+
+function Avatar(string $name): mixed
+{
+    $initials = implode('', array_map(fn($word) => substr($word, 0, 1), explode(' ', $name)));
+    return <span class="avatar" title={$name}>{$initials}</span>;
+}

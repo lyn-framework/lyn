@@ -1,0 +1,56 @@
+<?php
+
+namespace Board\Ui\Board;
+
+use function Board\Ui\Design\Pill;
+
+/**
+ * The board: an island whose list of TaskCards re-renders in the browser. Sorting, hiding done tasks, adding
+ * and removing all re-render it; each card keeps its own state because it has a key.
+ */
+function Board(array $initial): mixed
+{
+    $tasks = state($initial);
+    $sort = state('added');
+    $hideDone = state(false);
+    $draft = state('');
+    $nextId = state(count($initial) + 1);
+
+    $shown = sortTasks($hideDone ? array_values(array_filter($tasks, fn($t) => !$t['done'])) : $tasks, $sort);
+    $left = count(array_filter($tasks, fn($t) => !$t['done']));
+    $points = array_sum(array_column(array_filter($tasks, fn($t) => !$t['done']), 'points'));
+
+    return <section class="board">
+        <header>
+            <h1>Sprint board</h1>
+            <Pill text={"{$left} open"} />
+            <Pill text={pointsLabel($points) . ' left'} tone="big" />
+        </header>
+
+        <div class="toolbar">
+            <span>Sort:</span>
+            <button class={$sort === 'added' ? 'on' : ''} onClick={() => $sort = 'added'}>Added</button>
+            <button class={$sort === 'points' ? 'on' : ''} onClick={() => $sort = 'points'}>Points</button>
+            <button class={$sort === 'title' ? 'on' : ''} onClick={() => $sort = 'title'}>Title</button>
+            <label><input type="checkbox" checked={$hideDone} onChange={() => $hideDone = !$hideDone} /> Hide done</label>
+        </div>
+
+        <ul class="tasks">
+            {array_map(fn($t) => <TaskCard key={$t['id']} task={$t}
+                onToggle={() => $tasks = array_map(fn($x) => $x['id'] === $t['id'] ? array_merge($x, ['done' => !$x['done']]) : $x, $tasks)}
+                onReassign={() => $tasks = array_map(fn($x) => $x['id'] === $t['id'] ? array_merge($x, ['owner' => $x['owner'] % 4 + 1]) : $x, $tasks)}
+                onRemove={() => $tasks = array_values(array_filter($tasks, fn($x) => $x['id'] !== $t['id']))} />, $shown)}
+        </ul>
+        {$shown === [] ? <p class="empty">{$hideDone ? 'Everything is done.' : 'No tasks yet.'}</p> : null}
+
+        <div class="add">
+            <input placeholder="New task" value={$draft} onInput={(e) => $draft = e.target.value} />
+            <button disabled={trim($draft) === ''} onClick={() => {
+                $tasks = [...$tasks, ['id' => $nextId, 'title' => trim($draft), 'points' => 2, 'owner' => $nextId % 4 + 1,
+                    'done' => false, 'notes' => '', 'steps' => ['Plan', 'Build', 'Review']]];
+                $nextId++;
+                $draft = '';
+            }}>Add</button>
+        </div>
+    </section>;
+}

@@ -1,0 +1,30 @@
+<?php
+
+namespace Board\Ui\Board;
+
+/**
+ * The team, from data/team.json. It reads a file, so it can't run in the browser: it runs on the server. A card
+ * the browser renders still calls it; the page carries the names the first render used, and the browser asks
+ * the server for the others (after "Reassign") when it needs them.
+ */
+function ownerName(int $id): string
+{
+    $team = json_decode((string) file_get_contents(dirname(__DIR__, 2) . '/data/team.json'), true);
+    return $team[(string) $id] ?? 'Nobody';
+}
+
+function pointsLabel(int $points): string
+{
+    return $points === 1 ? '1 pt' : "{$points} pts";
+}
+
+/** $tasks sorted by 'added', 'points' or 'title'. */
+function sortTasks(array $tasks, string $by): array
+{
+    if ($by === 'points') {
+        usort($tasks, fn($a, $b) => $b['points'] <=> $a['points']);
+    } elseif ($by === 'title') {
+        usort($tasks, fn($a, $b) => strcasecmp($a['title'], $b['title']));
+    }
+    return $tasks;
+}

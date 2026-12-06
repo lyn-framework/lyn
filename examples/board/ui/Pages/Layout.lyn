@@ -1,0 +1,12 @@
+<?php
+
+namespace Board\Ui\Pages;
+
+use Lyn\Page;
+
+function Layout(mixed $children = null): mixed
+{
+    Page::title('Sprint board');
+    Page::head('<link rel="stylesheet" href="/board.css">');
+    return <main>{$children}</main>;
+}

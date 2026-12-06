@@ -1,0 +1,6 @@
+{
+    "sources": {
+        "ui": "Board\\Ui"
+    },
+    "cache": ".lyn-cache"
+}

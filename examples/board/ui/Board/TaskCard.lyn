@@ -1,0 +1,31 @@
+<?php
+
+namespace Board\Ui\Board;
+
+use Lyn\Runtime\Handler;
+use function Board\Ui\Design\{Avatar, Pill};
+
+/**
+ * One task. The board renders it in a list over its state, so the browser renders it: $open is this card's
+ * own, and stays with it when the list changes around it. The handlers it gets are the board's: they change
+ * the board's state.
+ */
+function TaskCard(array $task, ?Handler $onToggle = null, ?Handler $onReassign = null, ?Handler $onRemove = null): mixed
+{
+    $open = state(false);
+
+    return <li class={$task['done'] ? 'card done' : 'card'}>
+        <div class="row">
+            <input type="checkbox" checked={$task['done']} onChange={$onToggle} />
+            <button class="title" onClick={() => $open = !$open}>{$open ? '▾' : '▸'} {$task['title']}</button>
+            <Pill text={pointsLabel($task['points'])} tone={$task['points'] >= 5 ? 'big' : 'plain'} />
+            <button class="avatar-button" title="Reassign" onClick={$onReassign}><Avatar name={ownerName($task['owner'])} /></button>
+            <button class="remove" title="Remove" onClick={$onRemove}>×</button>
+        </div>
+        {$task['steps'] === [] ? null : <Checklist steps={$task['steps']} />}
+        {$open ? <div class="details">
+            <p>{$task['notes'] === '' ? 'No notes.' : $task['notes']}</p>
+            <p class="owner">Owner: {ownerName($task['owner'])} (click the initials to reassign)</p>
+        </div> : null}
+    </li>;
+}
