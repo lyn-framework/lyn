@@ -400,6 +400,7 @@ PHP;
                 assert.strictEqual(show(), 'a=2 b=2', 'its own state');
                 $('.add').click(); await settle();
                 assert.strictEqual(show(), 'a=2 b=2 n3=3', 'a new row: its state from its props');
+                assert.deepStrictEqual($$('.counter').map((c) => c.__lynC.ctx.component.split('\\').pop() + ':' + c.__lynC.ctx.state.c + ':' + (c.__lynC.owner.el === c)), ['Counter:2:true', 'Counter:2:true', 'Counter:3:true'], 'each root element has its component, taken over or built here (for the DevTools extension)');
                 assert.strictEqual($('.badge').textContent, 'SHOWN:3', 'props from state reach a component without state');
                 assert.strictEqual($('.head').textContent, 'ROWS:3FIXED:7', 'also outside a block, in the island\'s own markup');
                 const a = $$('.counter')[0];

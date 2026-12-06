@@ -86,10 +86,15 @@ __lyn.extend('components', ({ global, lyn, modules, report, reactive, unmount })
   Instance.prototype.build = function (vnodes, parent, mounts) {
     const root = rootOf(vnodes);
     this.wrapped = root === null;
-    if (root !== null) return parent ? createIn(parent, root, mounts) : create(root, mounts);
-    const el = document.createElement('div');
-    el.setAttribute('style', 'display:contents');
-    for (let i = 0; i < vnodes.length; i++) el.appendChild(create(vnodes[i], mounts));
+    let el;
+    if (root !== null) {
+      el = parent ? createIn(parent, root, mounts) : create(root, mounts);
+    } else {
+      el = document.createElement('div');
+      el.setAttribute('style', 'display:contents');
+      for (let i = 0; i < vnodes.length; i++) el.appendChild(create(vnodes[i], mounts));
+    }
+    el.__lynC = this; // for the DevTools extension (devtools/): the element's component, with its state
     return el;
   };
 
@@ -170,6 +175,7 @@ __lyn.extend('components', ({ global, lyn, modules, report, reactive, unmount })
       if (root !== null) adopt(node, root, mounts);
       else adoptChildren(node, null, null, vnodes, mounts);
       v.el = node;
+      node.__lynC = inst;
       return;
     }
     // The server's HTML isn't what the browser renders: build it

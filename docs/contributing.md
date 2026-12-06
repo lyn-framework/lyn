@@ -25,6 +25,15 @@ unminified build of it). A runtime line counts as run only when all of it ran: a
 branch that no test takes leaves its line uncovered. `--only=src/Compiler` limits the report to files under
 that path, and suite names work as they do for `tests/run.php`.
 
+### The DevTools extension
+
+```bash
+node devtools/test/run.mjs
+```
+
+It has checks of its own, which need Chrome: they serve `examples/board` and click through the panel beside
+it (see [devtools/README.md](../devtools/README.md#working-on-it)). `php tests/run.php` doesn't run them.
+
 ## The browser runtime
 
 The files in `runtime/` (`lyn.js`, `nav.js`, `hmr.js`, `blocks.js`, `components.js`, `context.js`, `server.js`, `php.js`) are

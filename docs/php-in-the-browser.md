@@ -104,6 +104,10 @@ otherwise, so one forgotten in a handler does nothing in production.
 In the console, `console.table(__lyn.islands())` shows them as a table, and
 `__lyn.islands()[0].element.__peState` is an island's live state, which you can change to see the page update.
 
+The [DevTools extension](../devtools/README.md) shows the same in a panel of its own, on any page that uses
+Lyn: the islands and the components inside them, their state (which can be edited) and props, the server
+functions the page calls and the errors it reports.
+
 In Laravel this is on with `APP_DEBUG=true` (`LYN_DEBUG=false` turns it off; see
 [configuration](laravel.md#configuration-reference)); without a framework, call `\Lyn\Runtime\ComponentRegistry::debug()`
 before rendering. The source maps hold the `.lyn` files whole, server code included: never turn this on in production.

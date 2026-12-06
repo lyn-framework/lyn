@@ -79,6 +79,7 @@ Rules that matter when writing Lyn code:
 - [Lyn for large teams](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/teams.md): folder ownership, reviewing server functions, CI
 - [Hot reloading](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/hot-reloading.md): updates that keep state, the `lyn-hmr` binary
 - [Editor support](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/editors.md): the VS Code extension
+- [DevTools extension](https://raw.githubusercontent.com/lyn-framework/lyn/main/devtools/README.md): a Lyn panel in the browser's DevTools (components, state, server calls, errors)
 - [Benchmarks](https://raw.githubusercontent.com/lyn-framework/lyn/main/bench/README.md): the same page in Lyn, Blade and Livewire
 - [Example: coop](https://github.com/lyn-framework/lyn/tree/main/examples/coop): a large app with pages, server functions and a JSON API
 - [Example: site](https://github.com/lyn-framework/lyn/tree/main/examples/site): a small shop
