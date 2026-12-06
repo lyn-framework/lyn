@@ -54,6 +54,7 @@ function NestList(): mixed
     return <div>
         <div class="list">{array_map(fn($i) => <Counter key={$i['id']} name={$i['name']} start={$i['id']} onDone={() => $done[] = $i['name']} />, $items)}</div>
         <div class="cond">{$show ? <Box title="T"><Badge label="shown" n={count($items)} /><i>kid</i></Box> : <p>hidden</p>}</div>
+        <p class="head"><Badge label="rows" n={count($items)} /><Badge label="fixed" n={7} /></p>
         <p class="done">{implode(',', $done)}</p>
         <button class="add" onClick={() => $items[] = ['id' => count($items) + 1, 'name' => 'n' . (count($items) + 1)]}>add</button>
         <button class="rev" onClick={() => $items = array_reverse($items)}>rev</button>
@@ -255,6 +256,7 @@ PHP;
         Assert::contains('<section class="box"><h3>T</h3><span class="badge">SHOWN:2</span><i>kid</i></section>', $html, 'one without state: plain HTML');
         $block = substr($html, (int) strpos($html, '<!--pe:b:0-->') + 13, (int) strpos($html, '<!--/pe:b:0-->') - (int) strpos($html, '<!--pe:b:0-->') - 13);
         Assert::notContains('<!--', $block, 'no markers inside');
+        Assert::contains('<p class="head"><!--pe:b:2--><span class="badge">ROWS:2</span><!--/pe:b:2--><span class="badge">FIXED:7</span></p>', $html, 'a component whose props read state is a block; one whose props don\'t is not');
         $scripts = ComponentRegistry::collectScripts();
         Assert::contains('register("Nested\\\\NestList"', $scripts);
         Assert::notContains('register("Nested\\\\Counter"', $scripts, 'only the island registers: the components\' code comes with it');
@@ -399,6 +401,7 @@ PHP;
                 $('.add').click(); await settle();
                 assert.strictEqual(show(), 'a=2 b=2 n3=3', 'a new row: its state from its props');
                 assert.strictEqual($('.badge').textContent, 'SHOWN:3', 'props from state reach a component without state');
+                assert.strictEqual($('.head').textContent, 'ROWS:3FIXED:7', 'also outside a block, in the island\'s own markup');
                 const a = $$('.counter')[0];
                 $('.rev').click(); await settle();
                 assert.strictEqual(show(), 'n3=3 b=2 a=2', 'keyed rows move with their state');

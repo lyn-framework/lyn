@@ -199,7 +199,8 @@ function Todos(): mixed
 - **Each one keeps its own state.** Give the component a `key`, as you would a row: when rows are removed or
   reordered, each `TodoItem` keeps its `$done` and its elements. Without a key they are matched by position.
 - **New props re-render it**, with its state kept. A component with no state is rendered as part of the markup
-  around it.
+  around it. So is a component tag anywhere in an island's markup whose props read state
+  (`<Pill text={"{$left} open"} />`): it re-renders when they change.
 - **A handler given as a prop runs where it was written.** `onRemove` above changes `Todos`' state, and the child
   attaches it to any of its elements.
 - **The server sends plain HTML** for the first render, with each component's state, and the browser takes it

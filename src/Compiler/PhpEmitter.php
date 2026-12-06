@@ -118,7 +118,7 @@ final class PhpEmitter
         } elseif ($only instanceof JsxTextNode) {
             $childrenArg = var_export($only->text, true); // a string
         } elseif ($only instanceof JsxElementNode) {
-            $childrenArg = $this->emitJsxNode($only, $state, $insideReactiveBlock);
+            $childrenArg = $this->elementChild($only, $state, $insideReactiveBlock);
         } elseif ($node->children !== []) {
             $childrenArg = 'new ' . self::RAW_HTML . '(' . self::concat($this->childParts($node->children, $state, $insideReactiveBlock)) . ')';
         }
@@ -318,7 +318,7 @@ final class PhpEmitter
                 if ($child instanceof JsxTextNode) {
                     $args[] = var_export($child->text, true);
                 } elseif ($child instanceof JsxElementNode) {
-                    $args[] = $this->emitJsxNode($child, $state, $insideReactiveBlock);
+                    $args[] = $this->elementChild($child, $state, $insideReactiveBlock);
                 } elseif ($child instanceof JsxExprNode) {
                     $args[] = $this->childExpr($child, $state, $insideReactiveBlock)[1];
                 }
@@ -350,13 +350,47 @@ final class PhpEmitter
             if ($child instanceof JsxTextNode) {
                 $parts[] = [self::STATIC, Html::text($child->text)];
             } elseif ($child instanceof JsxElementNode) {
-                array_push($parts, ...$this->markupParts($child, $state, $insideReactiveBlock));
+                $block = $this->componentBlock($child, $state, $insideReactiveBlock);
+                if ($block !== null) {
+                    $parts[] = [self::DYNAMIC, "{$block}->html"];
+                } else {
+                    array_push($parts, ...$this->markupParts($child, $state, $insideReactiveBlock));
+                }
             } elseif ($child instanceof JsxExprNode) {
                 [$isHtml, $php] = $this->childExpr($child, $state, $insideReactiveBlock);
                 $parts[] = [self::DYNAMIC, $isHtml ? "{$php}->html" : self::HTML . "::child({$php})"];
             }
         }
         return $parts;
+    }
+
+    /** The PHP of an element between tags, as a RawHtml. */
+    private function elementChild(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): string
+    {
+        return $this->componentBlock($node, $state, $insideReactiveBlock) ?? $this->emitJsxNode($node, $state, $insideReactiveBlock);
+    }
+
+    /**
+     * A component between tags whose props read state (<Pill text={"{$open} open"} />) re-renders in the browser
+     * when they change, as {<Pill ... />} would: the PHP of that block, or null for any other element.
+     */
+    private function componentBlock(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): ?string
+    {
+        if (!$node->isComponent || $insideReactiveBlock || $state->client === null) {
+            return null;
+        }
+        $reads = [];
+        foreach ($node->attributes as $attr) {
+            if ($attr->expr !== null && !$attr->isEventHandler() && $state->isReactiveExpression($attr->expr)) {
+                $reads[] = $attr->expr->rawExpr;
+            }
+        }
+        if ($reads === []) {
+            return null;
+        }
+        $placeholder = '/*__PE_JSX_0__*/';
+        $expr = new JsxExprNode($placeholder, implode(' ', $reads), [$node], $node->offset, [[0, $node->offset, strlen($placeholder), $node->offset]]);
+        return $this->childExpr($expr, $state, false)[1];
     }
 
     /**
