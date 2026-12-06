@@ -196,6 +196,16 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return null;
   }
 
+  /**
+   * What a hole's text node shows after a render with val: its text, or nothing when it held markup. Patches compare
+   * with this rather than read nodeValue: reading text the page set makes the browser copy it into a new string
+   * each time, which costs more than the write it would save.
+   */
+  function shownText(val) {
+    const text = holeText(val);
+    return text === null ? '' : text;
+  }
+
   function createTpl(v, mounts) {
     let tpl = v.tpl;
     if (tpl.svg !== svgNs) v.tpl = tpl = getTpl(tpl.src, svgNs);
@@ -257,7 +267,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
             for (let j = 0; j < list.length; j++) remove(node.parentNode, list[j]);
             holes[i] = null;
           }
-          if (node.nodeValue !== text) node.nodeValue = text;
+          if (text !== shownText(prev)) node.nodeValue = text;
         } else {
           const next = [];
           add(next, val);
@@ -991,14 +1001,14 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
             for (let j = 0; j < oldList.length; j++) remove(node.parentNode, oldList[j]);
             rowHoles[k] = null;
           }
-          if (node.nodeValue !== v) node.nodeValue = v;
+          if (v !== shownText(prev)) node.nodeValue = v; // (see shownText())
         } else if (typeof v === 'number') {
           if (oldList) {
             for (let j = 0; j < oldList.length; j++) remove(node.parentNode, oldList[j]);
             rowHoles[k] = null;
           }
           const t = Number.isInteger(v) && Math.abs(v) < 1e15 ? '' + v : php.strval(v);
-          if (node.nodeValue !== t) node.nodeValue = t;
+          if (t !== shownText(prev)) node.nodeValue = t;
         } else {
           const text = holeText(v);
           if (text !== null) {
@@ -1006,7 +1016,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
               for (let j = 0; j < oldList.length; j++) remove(node.parentNode, oldList[j]);
               rowHoles[k] = null;
             }
-            if (node.nodeValue !== text) node.nodeValue = text;
+            if (text !== shownText(prev)) node.nodeValue = text;
           } else {
             setRowHole(slot, rowIdx, el, tpl, k, null); // records the row's nodes, before its markup moves them
             rn = slot.rowNodes[rowIdx];

@@ -766,6 +766,14 @@ PHP;
         assert.deepStrictEqual(texts('label'), ['#akg', '#bkg', '#ckg']);
         const deep = nodes('deep');
         const helper = nodes('helper');
+        // Rows compare their text with what they rendered, not with the node's, which a browser copies on each read
+        let reads = 0;
+        for (const ul of ['sel', 'helper', 'label']) {
+          for (const node of nodes(ul)) {
+            let text = node.nodeValue;
+            Object.defineProperty(node, 'nodeValue', { get() { reads++; return text; }, set(v) { text = v; }, configurable: true });
+          }
+        }
 
         // A value every row reads
         S.sel = 2;
@@ -784,6 +792,7 @@ PHP;
         assert.deepStrictEqual(texts('deep'), ['a:x,w', 'b:', 'c:Y,z']);
         S.rows[1].n = 'B';
         await settle();
+        assert.strictEqual(reads, 0, 'no text is read back from the page');
         assert.deepStrictEqual(texts('deep'), ['a:x,w', 'B:', 'c:Y,z']);
         assert.deepStrictEqual(texts('sel'), ['a', 'B', 'c']);
         assert.deepStrictEqual(nodes('deep').slice(0, 1), deep.slice(0, 1), 'the text node of a row is the one it had');
