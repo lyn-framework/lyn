@@ -13,6 +13,10 @@
   call it from its own handler, though the same element can have both
   (`onChange={$onChange} onClick={() => $on = !$on}`). A component the server renders attaches it outside its
   own markup that re-renders in the browser; one the browser renders attaches it anywhere.
+- **A function a handler calls runs on the server, and the handler waits for it**, but not inside a function
+  given to a PHP function (`array_map(fn($t) => nextOwner($t), $tasks)`): `array_map()`, `usort()` and the like
+  call it at once. Call the server function first and use its result. Callbacks given to `setTimeout()` or
+  `setInterval()` can call them.
 - **List rows without a `key` are matched by position**: markup the browser re-renders is patched in place, so
   an `<input>` keeps its focus and caret while you type, in a list or a `?:`. When a row is added or removed in
   the middle of a list without `key={...}`, the rows after it are updated rather than moved, so text typed into

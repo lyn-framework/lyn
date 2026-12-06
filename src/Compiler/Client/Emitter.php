@@ -31,11 +31,15 @@ final class Emitter
     private const SUPERGLOBALS = ['GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV'];
 
     /**
-     * @var list<stdClass> frames: mode, allowAssign, async, lets (array<string,string>), letScope, and live: for each
+     * @var list<stdClass> frames: mode, allowAssign, async (and waits: the first call that made it async, as
+     * [what, position]), lets (array<string,string>), letScope, and live: for each
      * statement being emitted, the variables that may still be read after it (by later statements, a loop's next
      * pass, or a closure), so a local array nothing reads afterwards is handed over without a copy
      */
     private array $frames = [];
+
+    /** Whether a function written now is given to a PHP function (array_map(), usort()...), which calls it at once */
+    private bool $calledAtOnce = false;
 
     /** @var list<array<int, JsxElementNode>> */
     private array $jsxStack = [];
@@ -316,6 +320,7 @@ final class Emitter
         $frame->mode = $mode;
         $frame->allowAssign = $allowAssign;
         $frame->async = false;
+        $frame->waits = null;
         $frame->lets = [];
         $frame->letScope = null;
         $frame->live = [];
@@ -757,6 +762,7 @@ final class Emitter
                     throw new CompileError("'await' can only be used in event handlers", $n['p']);
                 }
                 $this->frame()->async = true;
+                $this->frame()->waits ??= ["'await'", $n['p']];
                 [$js] = $this->expr($n['x'], $scope, awaited: true);
                 return ["(await {$js})", 'any'];
             case 'jsx':
@@ -1298,6 +1304,8 @@ final class Emitter
         }
         $frame = $this->pushFrame($parent->mode, true);
         $frame->async = $n['async'];
+        $calledAtOnce = $this->calledAtOnce;
+        $this->calledAtOnce = false;
         try {
             $inner = $scope->child();
             $frame->letScope = $inner;
@@ -1320,6 +1328,12 @@ final class Emitter
                 $lines = array_merge(array_map(static fn (string $c): string => '  ' . $c, $copies), $this->statements($n['stmts'], $inner, 1));
                 $js = "({$params}) => {\n" . implode("\n", $this->withLets($frame, $lines, 1)) . "\n}";
             }
+            if ($frame->async && !$n['async'] && $calledAtOnce) {
+                // It would return a promise: array_map(), usort() and the like don't wait for it (setTimeout()
+                // doesn't need to)
+                [$what, $at] = $frame->waits;
+                throw new CompileError("{$what} a handler waits for it, but a function given to a PHP function (array_map(), usort()...) is called at once and can't wait: call it before, outside that function, and use its result", $at);
+            }
             $js = ($frame->async ? 'async ' : '') . $js;
             if ($captured === []) {
                 return $js;
@@ -1327,6 +1341,7 @@ final class Emitter
             return '((' . implode(', ', array_keys($captured)) . ') => ' . $js . ')(' . implode(', ', $captured) . ')';
         } finally {
             array_pop($this->frames);
+            $this->calledAtOnce = $calledAtOnce;
         }
     }
 
@@ -1619,7 +1634,13 @@ final class Emitter
             if ($this->mode() !== 'handler') {
                 throw new CompileError("{$name}() is a browser API and can only be used in event handlers", $n['p']);
             }
-            return [$name . '(' . $this->plainArgs($n['args'], $scope, "{$name}()") . ')', 'any'];
+            $calledAtOnce = $this->calledAtOnce;
+            $this->calledAtOnce = false;
+            try {
+                return [$name . '(' . $this->plainArgs($n['args'], $scope, "{$name}()") . ')', 'any'];
+            } finally {
+                $this->calledAtOnce = $calledAtOnce;
+            }
         }
 
         // navigate('/path'): go to another page (in place when the app navigates in the browser)
@@ -1641,7 +1662,13 @@ final class Emitter
                     return [$listJs, 'arr'];
                 }
             }
-            return $this->builtinCall($n, $lower, $builtin, $scope);
+            $calledAtOnce = $this->calledAtOnce;
+            $this->calledAtOnce = true;
+            try {
+                return $this->builtinCall($n, $lower, $builtin, $scope);
+            } finally {
+                $this->calledAtOnce = $calledAtOnce;
+            }
         }
 
         if ($lower === 'state' || $lower === 'usestate' || $lower === 'context') {
@@ -1732,6 +1759,7 @@ final class Emitter
     {
         $this->env->markServerCall($fn, $n['p']);
         $this->frame()->async = true;
+        $this->frame()->waits ??= [$fn->shortName() . '() runs on the server, and', $n['p']];
         $call = 'window.__lyn.callServer(' . self::json($fn->fqn) . ', ' . $this->serverArgs($n, $fn, $scope) . ')';
         return [$awaited ? $call : "(await {$call})", 'any'];
     }

@@ -50,6 +50,10 @@ final class DiagnosticsTest
             "<?php\nfunction Item(string \$t): mixed { \$u = \$_SERVER['X'] ?? ''; return <li>{\$t}{\$u}</li>; }\nfunction C(): mixed {\n    \$items = state([\"a\"]);\n    return <ul>{array_map(fn(\$t) => <Item t={\$t} />, \$items)}</ul>;\n}",
             2, 40, '<Item> is inside markup that re-renders in the browser, so the browser renders it, but: $_SERVER is not available in the browser',
         ],
+        'server call inside a function given to array_map() in a handler' => [
+            "<?php\nfunction bump(int \$x): int { return \$x + 1; }\nfunction C(): mixed {\n    \$xs = state([1]);\n    return <button onClick={() => \$xs = array_map(fn(\$x) => bump(\$x), \$xs)}>+</button>;\n}",
+            5, 61, 'bump() runs on the server, and a handler waits for it, but a function given to a PHP function (array_map(), usort()...) is called at once and can\'t wait',
+        ],
         'old server keyword' => [
             "<?php\nserver function save() {}",
             2, 1, "The 'server' keyword is no longer needed",
