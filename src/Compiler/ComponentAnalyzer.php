@@ -78,6 +78,42 @@ final class ComponentAnalyzer
     }
 
     /**
+     * A component as the browser renders it, in markup that re-renders there: everything it shows is computed
+     * from its state and its props, which the parent may change. Every variable the body assigns is computed
+     * from them like a derived value, and what it returns is a tree of its returns (ComponentDefinition::$root),
+     * even when that doesn't depend on state.
+     *
+     * @param array<string, mixed> $decl a declaration from discover()
+     * @param Closure(int): int $templateToSource
+     */
+    public function browserDefinition(array $decl, Closure $templateToSource): ComponentDefinition
+    {
+        $this->toSource = $templateToSource;
+        $analysis = $this->analyzeComponentBody($decl['name'], $decl['body'], $decl['bodyStartOffset'], $decl['paramNames'], true);
+        return new ComponentDefinition(
+            name: $decl['name'],
+            signatureParams: $decl['signatureParams'],
+            returnType: $decl['returnType'],
+            paramNames: $decl['paramNames'],
+            body: $decl['body'],
+            startOffset: $decl['startOffset'],
+            endOffset: $decl['endOffset'],
+            bodyStartOffset: $decl['bodyStartOffset'],
+            bodyEndOffset: $decl['bodyEndOffset'],
+            states: $analysis['states'],
+            contexts: $analysis['contexts'],
+            derived: $analysis['derived'],
+            dependents: $analysis['dependents'],
+            locals: $analysis['locals'],
+            root: $analysis['root'],
+            markup: $analysis['markup'],
+            stateOffsets: $analysis['stateOffsets'],
+            paramsOffset: $decl['paramsOffset'],
+            browser: true,
+        );
+    }
+
+    /**
      * Finds the namespace, imports and top-level function declarations of a template, without analyzing
      * component bodies. Template offsets throughout; errors carry source offsets.
      *
@@ -575,9 +611,10 @@ final class ComponentAnalyzer
      * Classifies the variables of a component body.
      *
      * @param string[] $paramNames
+     * @param bool $browser for browserDefinition(): every assigned variable is computed in the browser
      * @return array{states: array<string, string>, derived: array<string, array{expr: string, offset: int}>, dependents: array<string, true>, locals: array<string, true>}
      */
-    private function analyzeComponentBody(string $component, string $body, int $bodyOffset, array $paramNames): array
+    private function analyzeComponentBody(string $component, string $body, int $bodyOffset, array $paramNames, bool $browser = false): array
     {
         // Significant tokens with byte positions relative to $body
         $raw = token_get_all('<?php ' . $body);
@@ -596,6 +633,8 @@ final class ComponentAnalyzer
         $err = fn (string $msg, int $relPos): CompileError => new CompileError($msg, ($this->toSource)($bodyOffset + $relPos));
 
         $states = [];
+        /** @var array<string, int> $stateOffsets template offset of each state's initial value */
+        $stateOffsets = [];
         /** @var array<string, string> $contexts variable => context name, for $x = context('name', ...) */
         $contexts = [];
 
@@ -827,7 +866,9 @@ final class ComponentAnalyzer
                     $contexts[$var] = $key;
                     $initFrom = $afterKey === ',' ? ($toks[$rhsFrom + 4]['p'] ?? $toks[$callClose]['p']) : $toks[$callClose]['p'];
                 }
-                $init = trim(substr($body, $initFrom, $toks[$callClose]['p'] - $initFrom));
+                $init = substr($body, $initFrom, $toks[$callClose]['p'] - $initFrom);
+                $stateOffsets[$var] = $bodyOffset + $initFrom + strlen($init) - strlen(ltrim($init));
+                $init = trim($init);
                 $states[$var] = $init === '' ? 'null' : $init;
                 $i = $callClose;
                 continue;
@@ -863,6 +904,11 @@ final class ComponentAnalyzer
             return false;
         };
         $dependent = [];
+        if ($browser) {
+            foreach ($assignments as $a) {
+                $dependent[$a['var']] = true;
+            }
+        }
         do {
             $changed = false;
             $tainted = [];
@@ -948,7 +994,7 @@ final class ComponentAnalyzer
             }
         }
 
-        $root = $this->returnTree($stmts, $toks, $returnToks, $refs, $span, $bodyOffset, $byVar, $locals, $err);
+        $root = $this->returnTree($stmts, $toks, $returnToks, $refs, $span, $bodyOffset, $byVar, $locals, $err, $browser);
 
         // Markup in the expressions the browser recomputes is rendered there too: the server renders it without
         // the markers of markup that stays put (template offsets of the code, relative to the body)
@@ -959,7 +1005,7 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup];
+        return ['states' => $states, 'contexts' => $contexts, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets];
     }
 
     /**
@@ -1039,10 +1085,10 @@ final class ComponentAnalyzer
      *
      * @return array{tree: array, returns: list<array{0: int, 1: int}>, fallsThrough: bool, late: list<string>, at: int}|null
      */
-    private function returnTree(array $stmts, array $toks, array $returnToks, Closure $refs, Closure $span, int $bodyOffset, array $byVar, array $locals, Closure $err): ?array
+    private function returnTree(array $stmts, array $toks, array $returnToks, Closure $refs, Closure $span, int $bodyOffset, array $byVar, array $locals, Closure $err, bool $always = false): ?array
     {
         if ($returnToks === []) {
-            return null;
+            return $always ? ['tree' => ['expr' => 'null', 'offset' => $bodyOffset], 'returns' => [], 'fallsThrough' => true, 'late' => [], 'at' => 0] : null;
         }
         $hasReturn = static function (int $from, int $to) use ($returnToks): bool {
             foreach ($returnToks as $k => $_) {
@@ -1093,7 +1139,7 @@ final class ComponentAnalyzer
             return ['expr' => 'null', 'offset' => $bodyOffset];
         };
         $tree = $build($stmts);
-        if (!$reactive) {
+        if (!$reactive && !$always) {
             return null;
         }
         if ($unfollowed !== null) {

@@ -18,7 +18,7 @@ final class CompileSession
     /** @var array<string, array{fqn: string, path: string, callers: list<array{path: string, offset: int}>}> lowercase FQN => call info */
     private array $serverCalls = [];
 
-    /** @var array<string, string> lowercase FQN => compiled JS function */
+    /** @var array<string, string> lowercase FQN => compiled JS function, or a component's browser form (see ClientEnv::requireComponent()) */
     public array $helperJs = [];
 
     /** @var array<string, list<string>> lowercase FQN => lowercase FQNs of the helpers it calls */

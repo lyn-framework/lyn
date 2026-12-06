@@ -5,11 +5,14 @@
 - **A value computed from state is assigned with `=`**, in one statement (`$total = $price * $qty;`) or in the
   branches of an `if`/`else` (see [Conditions](components.md#conditions-if)), so the browser can recompute it.
   Building it in a loop or with `.=` is a compile error.
-- **Markup that re-renders in the browser can't contain components** (for example `<Item />` inside
-  `array_map` over state). Use HTML elements there.
-- **A handler received as a prop can only be attached to an element** (`onClick={$onClick}`), outside markup
-  that re-renders in the browser. The child can't call it from its own handler, though the same element can
-  have both (`onChange={$onChange} onClick={() => $on = !$on}`).
+- **A component inside markup that re-renders in the browser is rendered by the browser** (for example
+  `<Item />` inside `array_map` over state), so its body can only use what the browser can compute: a value
+  that needs the server (`$_SESSION`, a class) is read by the component that owns the list and passed as a
+  prop. See [Components in markup the browser re-renders](components.md#components-in-markup-the-browser-re-renders).
+- **A handler received as a prop can only be attached to an element** (`onClick={$onClick}`). The child can't
+  call it from its own handler, though the same element can have both
+  (`onChange={$onChange} onClick={() => $on = !$on}`). A component the server renders attaches it outside its
+  own markup that re-renders in the browser; one the browser renders attaches it anywhere.
 - **List rows without a `key` are matched by position**: markup the browser re-renders is patched in place, so
   an `<input>` keeps its focus and caret while you type, in a list or a `?:`. When a row is added or removed in
   the middle of a list without `key={...}`, the rows after it are updated rather than moved, so text typed into

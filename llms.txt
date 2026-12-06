@@ -44,6 +44,7 @@ function Index(): mixed                     // capitalized = component; in Pages
 Rules that matter when writing Lyn code:
 
 - A capitalized function is a component, rendered as `<Name prop={...} />`; never call it like a function. A lowercase function is plain PHP.
+- A component inside markup the browser re-renders (a list over state, a `?:`) is rendered by the browser: give it a `key` in lists, and read server-only values (`$_SESSION`, the database) in the parent and pass them as props.
 - `$x = state(...)` and `$x = context('name', ...)` only at the top level of a component. State changes only in event handlers. A value computed from state must be a single assignment (`$total = $price * $qty;`) so the browser can recompute it.
 - Markup and expressions that depend on state run in the browser too, so they may use only the PHP functions Lyn compiles to JavaScript (see "PHP in the browser"). Your own functions qualify if their bodies only use those. Anything else in a handler (database, `date()`, classes) runs on the server.
 - In handlers, browser values use JavaScript dots (`e.target.value`, `document.getElementById('x').focus()`); your variables use PHP `->` (`$el->value`, `$el->focus()`). `$el.value` is PHP string concatenation.

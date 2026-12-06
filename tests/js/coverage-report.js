@@ -12,7 +12,7 @@ const path = require('path');
 
 const [recorded, plain] = process.argv.slice(2);
 const root = path.resolve(__dirname, '../..');
-const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'context', 'server', 'php'];
+const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'server', 'php'];
 
 const sources = {};
 const hit = {};

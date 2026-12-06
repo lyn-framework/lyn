@@ -22,10 +22,16 @@ final class ComponentContext
     /** @var array<string, true> binding keys already rendered by this instance */
     private array $renderedBindings = [];
 
+    /**
+     * @param bool $plain rendered inside markup the browser re-renders (or inside a component rendered there): the
+     *        browser renders it again and takes it over, so its HTML is plain, without the markers and element ids
+     *        of an island, and it sends only its state (see wrapOutput())
+     */
     public function __construct(
         public readonly string $componentName,
         public readonly string $instanceId,
         private bool $interactive = false,
+        public readonly bool $plain = false,
     ) {
     }
 
@@ -75,6 +81,9 @@ final class ComponentContext
      */
     public function capture(array $values): void
     {
+        if ($this->plain) {
+            return; // the browser computes them from the props
+        }
         foreach ($values as $name => $value) {
             $this->assertBrowserSafe($value, "\${$name}");
             $this->captured[$name] = $value;
@@ -90,9 +99,24 @@ final class ComponentContext
         return (string) $id;
     }
 
+    /** ' data-pe-e="id"' for an element with event handlers or attributes that depend on state (see element()). */
+    public function elementAttribute(int $id, array $captures = []): string
+    {
+        return $this->plain ? '' : ' data-pe-e="' . $this->element($id, $captures) . '"';
+    }
+
+    /** element(), or null for a component the browser takes over: Html::element() leaves the attribute out. */
+    public function elementId(int $id, array $captures = []): ?string
+    {
+        return $this->plain ? null : $this->element($id, $captures);
+    }
+
     /** A handler this component passes to a child component as a prop. */
     public function handler(int $id, array $captures = []): Handler
     {
+        if ($this->plain) {
+            return new Handler('', $id); // the browser gives the child its handler
+        }
         $this->interactive = true;
         $this->claimBinding('h' . $id, 'An event handler passed to a component');
         $this->capture($captures);
@@ -115,6 +139,9 @@ final class ComponentContext
         $this->claimBinding('t' . $bindingId, 'A value that depends on state');
         $this->capture($captures);
         $escaped = Html::text($value);
+        if ($this->plain) {
+            return new RawHtml($escaped);
+        }
         return new RawHtml("<!--pe:t:{$bindingId}-->{$escaped}<!--/pe:t:{$bindingId}-->");
     }
 
@@ -124,11 +151,29 @@ final class ComponentContext
         $this->claimBinding('b' . $bindingId, 'Markup that depends on state');
         $this->capture($captures);
         $rendered = Html::renderChildren(is_array($value) ? $value : [$value]);
+        if ($this->plain) {
+            return new RawHtml($rendered);
+        }
         return new RawHtml("<!--pe:b:{$bindingId}-->{$rendered}<!--/pe:b:{$bindingId}-->");
+    }
+
+    /** @return array<string, mixed> results of server functions its markup called (see recordCall()) */
+    public function calls(): array
+    {
+        return $this->calls;
+    }
+
+    /** Takes the server function results of a component rendered inside this one's markup (see ComponentRegistry::render()). */
+    public function mergeCalls(array $calls): void
+    {
+        $this->calls += $calls;
     }
 
     public function wrapOutput(RawHtml $output): RawHtml
     {
+        if ($this->plain) {
+            return $this->wrapPlain($output);
+        }
         if (!$this->interactive) {
             return $output;
         }
@@ -160,8 +205,33 @@ final class ComponentContext
         return new RawHtml($injected . $script);
     }
 
+    /**
+     * A component the browser takes over: one with state gets it on its root element, data-pe-s='{"count":1}' (in a
+     * wrapper when it has no single root element, as the browser makes one). One without state is plain HTML: the
+     * browser renders it as part of its parent's markup.
+     */
+    private function wrapPlain(RawHtml $output): RawHtml
+    {
+        if ($this->state === []) {
+            return $output;
+        }
+        try {
+            $json = json_encode((object) $this->state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new \RuntimeException("<{$this->componentName}>: its state can't be encoded as JSON: {$e->getMessage()}", 0, $e);
+        }
+        $attr = 'data-pe-s="' . Html::escape($json) . '"';
+        $html = trim($output->html);
+        // A root that is a component's of its own (a child with state) gets a wrapper too
+        $injected = preg_match('/^<[a-zA-Z][a-zA-Z0-9-]*\b[^>]*\sdata-pe-s="/', $html) ? null : $this->injectRootAttributes($html, $attr);
+        return new RawHtml($injected ?? "<div {$attr} style=\"display:contents\">{$html}</div>");
+    }
+
     private function claimBinding(string $key, string $what): void
     {
+        if ($this->plain) {
+            return;
+        }
         if (isset($this->renderedBindings[$key])) {
             throw new \RuntimeException(
                 "<{$this->componentName}>: {$what} was rendered more than once, for example in a loop in the component body."

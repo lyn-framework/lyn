@@ -144,7 +144,8 @@ A few things keep a value from being recomputed. The compiler reports each of th
 - A `return` inside a loop, a `switch` or a `try`, when the returned markup depends on state. Use if/else, `?:`
   or `match` to choose what to return.
 
-Markup returned this way re-renders in the browser, so it can't contain components (see [Limits](limits.md)).
+Markup returned this way re-renders in the browser, and it can contain components (see
+[Components in markup the browser re-renders](#components-in-markup-the-browser-re-renders)).
 
 ## Lists: `key={...}`
 
@@ -168,6 +169,52 @@ back from the server. Rows
 that call functions from your `.lyn` files, `rand()` or `time()`, or hold markup, are compared every time.
 Rows with form fields (`<input>`, `<select>`, `<textarea>`) are built element by element, so the first
 re-render keeps what was typed into the page the server sent.
+
+## Components in markup the browser re-renders
+
+Rows of a list over state, and markup a `?:` or an `if` chooses, can use components like any other markup.
+The browser renders them, with their bodies compiled to JavaScript:
+
+```php
+use Lyn\Runtime\Handler;
+
+function TodoItem(array $todo, ?Handler $onRemove = null): mixed
+{
+    $done = state(false);
+    return <li class={$done ? 'done' : ''}>
+        <input type="checkbox" checked={$done} onChange={() => $done = !$done} />
+        {$todo['title']}
+        <button onClick={$onRemove}>Remove</button>
+    </li>;
+}
+
+function Todos(): mixed
+{
+    $todos = state([['id' => 1, 'title' => 'Milk'], ['id' => 2, 'title' => 'Bread']]);
+    return <ul>{array_map(fn($t) => <TodoItem key={$t['id']} todo={$t}
+        onRemove={() => $todos = array_values(array_filter($todos, fn($x) => $x['id'] !== $t['id']))} />, $todos)}</ul>;
+}
+```
+
+- **Each one keeps its own state.** Give the component a `key`, as you would a row: when rows are removed or
+  reordered, each `TodoItem` keeps its `$done` and its elements. Without a key they are matched by position.
+- **New props re-render it**, with its state kept. A component with no state is rendered as part of the markup
+  around it.
+- **A handler given as a prop runs where it was written.** `onRemove` above changes `Todos`' state, and the child
+  attaches it to any of its elements.
+- **The server sends plain HTML** for the first render, with each component's state, and the browser takes it
+  over without rendering it again.
+- **Its body has to be computable in the browser.** Each value it assigns at the top is recomputed from its props
+  and state, like a [value computed from state](#conditions-if). A function it calls that the browser can't run
+  runs on the server, as in [Functions the browser can't run](#functions-the-browser-cant-run). Anything else
+  (`$_SESSION`, a class, a value built in a loop) is a compile error at the tag:
+
+  ```
+  ui/Rows.lyn:4:32: <Row> is inside markup that re-renders in the browser, so the browser renders it, but:
+  $_SESSION is not available in the browser; read it on the server and pass the value down
+  ```
+
+  Read such values in the component that owns the list, and pass them as props.
 
 ## Trusted HTML: `html={...}`
 

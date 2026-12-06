@@ -7,6 +7,7 @@ namespace Lyn\Compiler\Client;
 use Closure;
 use Lyn\Compiler\Ast\JsxElementNode;
 use Lyn\Compiler\CompileError;
+use Lyn\Compiler\ComponentAnalyzer;
 use Lyn\Compiler\Project\CompileSession;
 use Lyn\Compiler\Project\Resolver;
 use Lyn\Compiler\Project\SourceUnit;
@@ -104,6 +105,49 @@ final class ClientEnv
             }
             $located = $e->withLocation($home->source, $session->display($home->path));
             throw new CompileError("{$lead} at {$located->getMessage()}", $callOffset);
+        } finally {
+            unset($session->compiling[$key]);
+        }
+    }
+
+    /**
+     * Makes sure the browser can render component $c, which markup that re-renders in the browser shows: compiles
+     * it (in its own file's context) into what __pe.c() renders, on first use. See Emitter::compileComponent().
+     *
+     * @param int $tagOffset source offset (in this file) of the tag, for error messages
+     */
+    public function requireComponent(Symbol $c, int $tagOffset): void
+    {
+        $key = $c->key();
+        $session = $this->session;
+        $session->log->recordJs($c); // this file's JavaScript holds the component's: it changes with its body
+        if (isset($session->helperJs[$key]) || isset($session->compiling[$key])) {
+            return;
+        }
+        $home = $c->path === $this->unit->path ? $this->unit : $session->unit($c->path);
+        $decl = null;
+        foreach ($home->declarations as $d) {
+            if ($d['isComponent'] && strcasecmp($d['name'], $c->shortName()) === 0) {
+                $decl = $d;
+            }
+        }
+        if ($decl === null) {
+            throw new CompileError("<{$c->shortName()}> could not be found in " . $session->display($c->path), $tagOffset);
+        }
+
+        $session->compiling[$key] = true;
+        try {
+            $definition = (new ComponentAnalyzer())->browserDefinition($decl, $home->toSource(...));
+            $emitter = new Emitter($session->envFor($home), $definition);
+            $session->helperJs[$key] = $emitter->compileComponent();
+            $session->helperDeps[$key] = $emitter->usedHelpers();
+        } catch (CompileError $e) {
+            $lead = "<{$decl['name']}> is inside markup that re-renders in the browser, so the browser renders it, but";
+            if ($home === $this->unit) {
+                throw new CompileError("{$lead}: {$e->reason}", $e->offset ?? $tagOffset);
+            }
+            $located = $e->withLocation($home->source, $session->display($home->path));
+            throw new CompileError("{$lead} at {$located->getMessage()}", $tagOffset);
         } finally {
             unset($session->compiling[$key]);
         }

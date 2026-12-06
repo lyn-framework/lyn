@@ -18,7 +18,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   // Set when non-template elements or html= are created/patched so hydrateAll() only runs when needed
   let sawNewDom = false;
 
-  /** An element (tag), a text (tag null, text) or an existing DOM node (tag '#node', el). */
+  /**
+   * An element (tag), a text (tag null, text), an existing DOM node (tag '#node', el) or a component with state
+   * (tag '#comp': its props in attrs, the component in tpl, its Instance in vals; see runtime/components.js).
+   */
   function VNode(tag, attrs, children, key, text, ctx) {
     this.tag = tag;
     this.attrs = attrs;
@@ -348,6 +351,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (v.tag === null) return (v.el = document.createTextNode(v.text));
     if (v.tag === '#tpl') return createTpl(v, mounts);
     if (v.tag === '#node') return v.el;
+    if (v.tag === '#comp') return api.comp.create(v, mounts);
     const tag = v.tag;
     const svg = svgNs || tag === 'svg';
     const el = (v.el = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag));
@@ -387,6 +391,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   function canAdopt(node, v) {
     if (v.tag === null) return node.nodeType === 3;
     if (node.nodeType !== 1) return false;
+    if (v.tag === '#comp') return node.hasAttribute('data-pe-s'); // (see ComponentContext::wrapPlain)
     if (node.tagName.toUpperCase() !== v.tag.toUpperCase()) return false; // never for '#tpl' and '#node'
     const type = v.attrs && v.attrs.type !== undefined && v.attrs.type !== null ? php.strval(v.attrs.type) : '';
     return (node.getAttribute('type') || '') === type;
@@ -414,6 +419,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
   /** The first render: makes a server-rendered node match v, keeping it (and its focus, caret, scroll). */
   function adopt(node, v, mounts) {
+    if (v.tag === '#comp') {
+      api.comp.adopt(node, v, mounts);
+      return;
+    }
     v.el = node;
     if (v.tag === null) {
       if (node.nodeValue !== v.text) node.nodeValue = v.text;
@@ -452,8 +461,9 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     for (let i = 0; i < vnodes.length; i++) {
       const v = vnodes[i];
       if (cur && cur !== end && canAdopt(cur, v)) {
+        const next = cur.nextSibling; // (a component may put its own node in cur's place)
         adopt(cur, v, mounts);
-        cur = cur.nextSibling;
+        cur = next;
       } else if (cur && cur !== end) {
         const next = cur.nextSibling;
         const focus = focusPath(cur);
@@ -479,6 +489,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (a.tag === null) return true;
     if (a.tag === '#node') return a.el === b.el;
     if (a.tag === '#tpl') return a.tpl.src === b.tpl.src; // b's may be built for elsewhere (see createTpl)
+    if (a.tag === '#comp') return a.tpl.name === b.tpl.name; // (a hot reload brings new code for the same one)
     const ta = a.attrs && a.attrs.type !== undefined ? a.attrs.type : undefined;
     const tb = b.attrs && b.attrs.type !== undefined ? b.attrs.type : undefined;
     return ta === tb;
@@ -494,6 +505,10 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (v.tag === '#node') return;
     if (v.tag === '#tpl') {
       patchTpl(old, v, mounts);
+      return;
+    }
+    if (v.tag === '#comp') {
+      api.comp.patch(old, v, mounts);
       return;
     }
     const a = old.attrs;
@@ -1561,5 +1576,27 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   global.__pe.t = t;
   global.__pe.l = l;
   global.__pe.eq = equal;
-  return { update };
+  // What the components module uses (runtime/components.js); it sets comp: how '#comp' VNodes are built,
+  // adopted and patched
+  const api = {
+    update, VNode, add, isEvent, create, createIn, same, patch, patchChildren, canAdopt, adopt, adoptChildren, runMounts,
+    comp: null,
+    /** The markup rendering now: its handlers change its state. */
+    context() {
+      return activeContext;
+    },
+    /** The markup rendering now (activeContext): ctx becomes it; returns the one before. */
+    swapContext(ctx) {
+      const prev = activeContext;
+      activeContext = ctx;
+      return prev;
+    },
+    /** sawNewDom becomes seen; returns what it was. */
+    swapNewDom(seen) {
+      const prev = sawNewDom;
+      sawNewDom = seen;
+      return prev;
+    }
+  };
+  return api;
 });

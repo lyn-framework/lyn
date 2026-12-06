@@ -61,7 +61,7 @@ final class BrowserFunctionsTest
     {
         $sources = dirname(__DIR__) . '/runtime';
         $manifest = json_decode((string) file_get_contents($sources . '/dist/manifest.json'), true);
-        foreach (['lyn', 'nav', 'hmr', 'blocks', 'context', 'server', 'php'] as $name) {
+        foreach (['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'server', 'php'] as $name) {
             Assert::same(
                 $manifest['sources'][$name . '.js'] ?? null,
                 hash_file('sha256', "{$sources}/{$name}.js"),
@@ -90,6 +90,9 @@ final class BrowserFunctionsTest
         Assert::same(['blocks'], BrowserRuntime::modulesFor($list), 'a list brings blocks');
         Assert::true(str_starts_with(BrowserRuntime::withComponents($list), rtrim((string) file_get_contents(BrowserRuntime::path('blocks')))), 'before the components');
         Assert::true(!str_starts_with((string) file_get_contents(dirname(__DIR__) . '/runtime/dist/blocks.js'), '/*!'), 'without a license line');
+
+        $nested = $compile('function Row(int $x): mixed { $on = state(false); return <li onClick={() => $on = !$on}>{$x}</li>; } function N(): mixed { $xs = state([1]); return <ul>{array_map(fn($x) => <Row x={$x} />, $xs)}</ul>; }');
+        Assert::same(['blocks', 'components'], BrowserRuntime::modulesFor($nested), 'components in such markup bring their module, after blocks');
 
         $shared = $compile('function S(): mixed { $c = context(\'cart\', []); return <p>{count($c)}</p>; }');
         Assert::same(['context'], BrowserRuntime::modulesFor($shared));

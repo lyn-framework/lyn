@@ -242,14 +242,13 @@ final class FileCompiler
     /**
      * Calls of the server functions markup calls in the browser (see Emitter::serverValue) go through
      * ComponentRegistry::remember, so the page carries their results: name(args) becomes
-     * \Lyn\Runtime\ComponentRegistry::remember('fqn', name(...), args).
+     * \Lyn\Runtime\ComponentRegistry::remember('fqn', name(...), args). So do the calls of the other functions
+     * that can't run in the browser, through rememberIfTakenOver: when the component is rendered inside markup
+     * the browser re-renders, the browser renders it again, and calls them on the server.
      */
     private function rememberServerValues(string $body, CompileState $state, ClientEnv $env): string
     {
         $wanted = $state->client?->usedServerValues() ?? [];
-        if ($wanted === []) {
-            return $body;
-        }
         $tokens = token_get_all('<?php ' . $body);
         $names = [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE];
         $skip = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT];
@@ -270,9 +269,10 @@ final class FileCompiler
                 $symbol = $env->resolve($text);
                 $after = $next($open + 1);
                 $firstClass = is_array($tokens[$after] ?? null) && $tokens[$after][0] === T_ELLIPSIS && ($tokens[$next($after + 1)] ?? null) === ')';
-                if ($symbol !== null && isset($wanted[$symbol->key()]) && !$firstClass) {
+                $method = $symbol === null || $firstClass ? null : (isset($wanted[$symbol->key()]) ? 'remember' : (self::serverOnly($symbol, $env) ? 'rememberIfTakenOver' : null));
+                if ($method !== null) {
                     // name(  →  remember('fqn', name(...),   (a call without arguments keeps a trailing comma)
-                    $out .= '\\Lyn\\Runtime\\ComponentRegistry::remember(' . var_export($symbol->fqn, true) . ", {$text}(...), ";
+                    $out .= "\\Lyn\\Runtime\\ComponentRegistry::{$method}(" . var_export($symbol->fqn, true) . ", {$text}(...), ";
                     $k = $open; // past the original '('
                     $prev = '(';
                     continue;
@@ -284,6 +284,19 @@ final class FileCompiler
             }
         }
         return $out;
+    }
+
+    /** Whether $symbol is a file function the browser can't run (see ClientEnv::compilesToJs()). */
+    private static function serverOnly(Symbol $symbol, ClientEnv $env): bool
+    {
+        if ($symbol->isComponent()) {
+            return false;
+        }
+        try {
+            return !$env->compilesToJs($symbol, 0);
+        } catch (CompileError) {
+            return true; // (a mistake in it is reported where the browser needs it)
+        }
     }
 
     /**

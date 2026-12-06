@@ -27,7 +27,7 @@ that path, and suite names work as they do for `tests/run.php`.
 
 ## The browser runtime
 
-The files in `runtime/` (`lyn.js`, `nav.js`, `hmr.js`, `blocks.js`, `context.js`, `server.js`, `php.js`) are
+The files in `runtime/` (`lyn.js`, `nav.js`, `hmr.js`, `blocks.js`, `components.js`, `context.js`, `server.js`, `php.js`) are
 the sources. Pages get the minified build in `runtime/dist`, which is committed so that apps using Lyn don't
 need Node. After changing a source, build it and commit both:
 

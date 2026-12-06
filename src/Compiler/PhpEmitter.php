@@ -88,6 +88,14 @@ final class PhpEmitter
         $propsPairs = [];
         foreach ($node->attributes as $attr) {
             $key = var_export($attr->name, true);
+            if ($attr->name === 'key') {
+                continue; // identifies list rows in the browser; not a prop
+            }
+            if ($attr->isEventHandler() && $insideReactiveBlock) {
+                // The browser renders this component and gives it the handler itself
+                $propsPairs[] = "{$key} => new \\Lyn\\Runtime\\Handler('', -1)";
+                continue;
+            }
             if ($attr->isEventHandler() && $attr->expr !== null && !self::isBareVariable($attr->expr)) {
                 $propsPairs[] = "{$key} => " . $this->handlerProp($node, $attr, $state, $insideReactiveBlock);
                 continue;
@@ -116,7 +124,9 @@ final class PhpEmitter
         }
 
         $namePhp = var_export($name, true);
-        return "\\Lyn\\Runtime\\ComponentRegistry::render({$namePhp}, {$propsPhp}, {$childrenArg})";
+        // Inside markup the browser re-renders, the browser takes the component over (see ComponentContext::$plain)
+        $inBlock = $insideReactiveBlock ? ', true' : '';
+        return "\\Lyn\\Runtime\\ComponentRegistry::render({$namePhp}, {$propsPhp}, {$childrenArg}{$inBlock})";
     }
 
     /**
@@ -132,7 +142,6 @@ final class PhpEmitter
                 $attr->offset,
             );
         }
-        // Never inside markup that re-renders in the browser: the browser compiler rejects components there first
         $client->beginCapture();
         $js = $client->handler($attr->expr, new Scope(), $attr->name);
         $captures = $client->endCapture();
@@ -173,7 +182,7 @@ final class PhpEmitter
         $given = [];
         foreach ($node->attributes as $attr) {
             $given[$attr->name] = true;
-            if (isset($byName[$attr->name]) || $variadic) {
+            if (isset($byName[$attr->name]) || $variadic || $attr->name === 'key') {
                 continue;
             }
             $props = array_values(array_filter(array_keys($byName), static fn (string $n): bool => $n !== 'children'));
@@ -293,8 +302,8 @@ final class PhpEmitter
         }
 
         if ($elementId !== null) {
-            $call = "\$__pe->element({$elementId}" . self::capturesArg($captures) . ')';
-            $attrParts['e'] = [[[self::STATIC, ' data-pe-e="'], [self::DYNAMIC, $call], [self::STATIC, '"']], "'data-pe-e' => {$call}"]; // (an id: digits)
+            $args = $elementId . self::capturesArg($captures);
+            $attrParts['e'] = [[[self::DYNAMIC, "\$__pe->elementAttribute({$args})"]], "'data-pe-e' => \$__pe->elementId({$args})"];
         }
         if ($forwarded !== []) {
             $call = '\\Lyn\\Runtime\\Handler::attribute([' . implode(', ', $forwarded) . '])';

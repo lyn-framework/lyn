@@ -118,6 +118,9 @@ final class Emitter
     public function handler(JsxExprNode $expr, Scope $scope, string $attrName, ?string $rowParamJs = null, ?string $rowParamName = null): string
     {
         $ast = $this->parse($expr)->parseExpressionOnly();
+        if ($ast['k'] === 'var' && $this->component !== null && $this->component->browser && in_array($ast['name'], $this->component->paramNames, true)) {
+            return 'p.' . $ast['name']; // a handler prop, passed on (__pe.c() makes it call its owner's handler)
+        }
         if ($ast['k'] === 'var') {
             throw new CompileError(
                 "{$attrName}={\${$ast['name']}} passes on a handler received as a prop, which can't be done inside markup that re-renders in the browser",
@@ -237,6 +240,62 @@ final class Emitter
             $body = $this->withLets($frame, $lines, 1);
             $js = 'function (' . $params . ") {\n" . implode("\n", $body) . "\n}";
             return [$js, $this->usedHelpers()];
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
+    /**
+     * A component as the browser renders it (see ComponentAnalyzer::browserDefinition()), for __pe.c():
+     *
+     *     { name: "App\\Ui\\Card", d: () => ({ size: 1 }), init: (p) => { ... }, context: {...}, render: (s, p) => ... }
+     *
+     * d gives the defaults of its props, init its state from its props (only a component with state has it: one
+     * without is rendered in place, as part of its parent's markup), render its markup.
+     */
+    public function compileComponent(): string
+    {
+        $c = $this->component;
+        $map = $this->env->templateToSource;
+        $this->jsxStack[] = $this->env->topNodes;
+        $this->pushFrame('render', false);
+        try {
+            $entries = ['name: ' . self::json($this->env->unit->qualify($c->name))];
+
+            if ($c->paramNames === ['props']) {
+                $entries[] = 'all: 1'; // receives every prop as one array
+            } else {
+                $offset = $c->paramsOffset;
+                $ast = (new Parser('function (' . $c->signatureParams . ') {}', static fn (int $pos): int => $map($offset + max(0, $pos - 10))))->parseExpressionOnly();
+                $defaults = [];
+                foreach ($ast['params'] as $param) {
+                    if ($param['default'] !== null) {
+                        $defaults[] = self::json($param['name']) . ': ' . $this->expr($param['default'], new Scope())[0];
+                    }
+                }
+                if ($defaults !== []) {
+                    $entries[] = 'd: () => ({ ' . implode(', ', $defaults) . ' })';
+                }
+            }
+
+            if ($c->states !== []) {
+                $lines = [];
+                foreach ($c->states as $var => $init) {
+                    $at = $c->stateOffsets[$var] ?? $c->bodyStartOffset;
+                    $ast = (new Parser($init, static fn (int $pos): int => $map($at + $pos)))->parseExpressionOnly();
+                    $lines[] = '  s[' . self::json($var) . '] = ' . $this->mark($map($at)) . $this->expr($ast, new Scope())[0] . ';';
+                }
+                $entries[] = "init: (p) => {\n  const s = {};\n" . implode("\n", $lines) . "\n  return s;\n}";
+            }
+            if ($c->contexts !== []) {
+                $entries[] = 'context: ' . self::json($c->contexts);
+            }
+
+            $root = $c->root ?? ['tree' => ['expr' => 'null', 'offset' => $c->bodyStartOffset], 'at' => 0];
+            $render = $this->expr($this->treeAst($root['tree']), new Scope())[0];
+            $entries[] = 'render: (s, p) => ' . $this->mark($map($c->bodyStartOffset + $root['at'])) . $render;
+            return "{\n  " . str_replace("\n", "\n  ", implode(",\n", $entries)) . "\n}";
         } finally {
             array_pop($this->frames);
             array_pop($this->jsxStack);
@@ -796,6 +855,13 @@ final class Emitter
         if (isset($c->derived[$name])) {
             return $this->inlineDerived($name, $pos);
         }
+        if (isset($c->dependents[$name]) && $c->browser) {
+            throw new CompileError(
+                "\${$name} is changed in a loop, with an operator like .= or ++, or read between two of its assignments, so the browser can't compute it."
+                . " Compute it with = in one assignment or in the branches of an if/else at the top of {$this->componentLabel()}, or inline the expression here",
+                $pos,
+            );
+        }
         if (isset($c->dependents[$name])) {
             throw new CompileError(
                 "\${$name} depends on state, but it is changed in a loop, with an operator like .= or ++, or read between two of its assignments,"
@@ -811,6 +877,13 @@ final class Emitter
                 . " (onClick={\${$name}}), not called or read in code that runs in the browser",
                 $pos,
             );
+        }
+        if ($c->browser) {
+            if (!in_array($name, $c->paramNames, true)) {
+                throw new CompileError("\${$name} isn't assigned at the top of {$this->componentLabel()}, so the browser has no value for it", $pos);
+            }
+            $this->rowRead('p.' . $name);
+            return ['p.' . $name, 'any'];
         }
         if (isset($c->locals[$name]) || in_array($name, $c->paramNames, true)) {
             $top = count($this->captureStack) - 1;
@@ -1760,11 +1833,7 @@ final class Emitter
     private function jsxElement(JsxElementNode $node, Scope $scope): string
     {
         if ($node->isComponent) {
-            throw new CompileError(
-                "<{$node->tag}> is inside markup that re-renders in the browser, where components can't be rendered yet."
-                . " Use plain HTML elements here, or move the repeated markup into <{$node->tag}> itself",
-                $node->offset,
-            );
+            return $this->componentCall($node, $scope);
         }
 
         $template = $node->isFragment ? null : $this->jsxTemplate($node, $scope);
@@ -1803,6 +1872,69 @@ final class Emitter
         $attrsJs = $attrs === [] ? 'null' : '{ ' . implode(', ', $attrs) . ' }';
 
         return '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+    }
+
+    /**
+     * A component in markup the browser re-renders: __pe.c(component, props, children, key). The component is
+     * compiled for the browser (see ClientEnv::requireComponent()) and comes with this code.
+     */
+    private function componentCall(JsxElementNode $node, Scope $scope): string
+    {
+        $symbol = $this->env->resolve($node->tag);
+        if ($symbol === null || !$symbol->isComponent()) {
+            $hint = $symbol === null ? $this->env->unknownHint($node->tag, Symbol::COMPONENT) : '';
+            throw new CompileError("Unknown component <{$node->tag}>." . ($hint !== '' ? $hint : " Declare it with `function {$node->tag}(...)` in a .lyn file of the project."), $node->offset);
+        }
+        $this->env->requireComponent($symbol, $node->offset);
+        $this->usedHelpers[$symbol->key()] = true;
+        $this->rowImpure(); // (it may have state of its own)
+
+        $props = [];
+        $key = 'undefined';
+        foreach ($node->attributes as $attr) {
+            $name = self::json($attr->name);
+            if ($attr->name === 'key') {
+                $key = $attr->kind === JsxAttributeNode::KIND_STRING ? self::json($attr->value) : $this->renderExpr($attr->expr, $scope);
+            } elseif ($attr->kind === JsxAttributeNode::KIND_BOOL) {
+                $props[] = "{$name}: true";
+            } elseif ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                $props[] = "{$name}: " . self::json($attr->value);
+            } elseif ($attr->isEventHandler()) {
+                $props[] = "{$name}: " . $this->handler($attr->expr, $scope, $attr->name);
+            } else {
+                $props[] = "{$name}: " . $this->renderExpr($attr->expr, $scope);
+            }
+        }
+
+        // As the server passes them: a lone text as a string, a lone value as it is, anything else as markup
+        $children = 'undefined';
+        $only = count($node->children) === 1 ? $node->children[0] : null;
+        if ($only instanceof JsxTextNode) {
+            $children = self::json($only->text);
+        } elseif ($only instanceof JsxExprNode) {
+            $children = $this->renderExpr($only, $scope);
+        } elseif ($node->children !== []) {
+            $parts = [];
+            foreach ($node->children as $child) {
+                if ($child instanceof JsxTextNode) {
+                    $parts[] = self::json($child->text);
+                } elseif ($child instanceof JsxExprNode) {
+                    $parts[] = $this->renderExpr($child, $scope);
+                } elseif ($child instanceof JsxElementNode) {
+                    $parts[] = $this->jsxElement($child, $scope);
+                }
+            }
+            $children = '__pe.frag(' . implode(', ', $parts) . ')';
+        }
+
+        $args = [ClientEnv::fnRef($symbol->fqn), $props === [] ? '{}' : '{ ' . implode(', ', $props) . ' }'];
+        if ($children !== 'undefined' || $key !== 'undefined') {
+            $args[] = $children;
+        }
+        if ($key !== 'undefined') {
+            $args[] = $key;
+        }
+        return '__pe.c(' . implode(', ', $args) . ')';
     }
 
     /** Attributes a template can't hold: they are set after the children, compared with the DOM, or run once. */

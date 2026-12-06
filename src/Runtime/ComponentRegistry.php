@@ -33,6 +33,9 @@ final class ComponentRegistry
 
     private static bool $expectingRenderEntry = false;
 
+    /** How many components being rendered are inside markup the browser re-renders (see ComponentContext::$plain) */
+    private static int $plainDepth = 0;
+
     public static function reset(): void
     {
         self::$components = [];
@@ -43,6 +46,7 @@ final class ComponentRegistry
         self::$instanceCounter = 0;
         self::$idPrefix = 'pe-';
         self::$expectingRenderEntry = false;
+        self::$plainDepth = 0;
     }
 
     public static function resetRenderSession(string $idPrefix = 'pe-'): void
@@ -52,6 +56,7 @@ final class ComponentRegistry
         self::$instanceCounter = 0;
         self::$idPrefix = $idPrefix;
         self::$expectingRenderEntry = false;
+        self::$plainDepth = 0;
     }
 
     public static function consumeRenderEntry(): bool
@@ -123,7 +128,25 @@ final class ComponentRegistry
         return $result;
     }
 
-    public static function render(string $name, array $props = [], mixed $children = null): RawHtml
+    /**
+     * @param bool $inBlock rendered inside markup the browser re-renders: the browser takes it over, and every
+     *        component inside it (see ComponentContext::$plain)
+     */
+    /**
+     * remember() for a component the browser takes over (see ComponentContext::$plain): the function can't run in the
+     * browser, which renders the component again, so the page carries what it gave. Elsewhere, just the call.
+     */
+    public static function rememberIfTakenOver(string $fqn, callable $fn, mixed ...$args): mixed
+    {
+        $result = $fn(...$args);
+        $context = self::currentContext();
+        if ($context !== null && $context->plain) {
+            $context->recordCall($fqn, $args, $result);
+        }
+        return $result;
+    }
+
+    public static function render(string $name, array $props = [], mixed $children = null, bool $inBlock = false): RawHtml
     {
         if (!self::isCapitalizedComponentName($name)) {
             throw new RuntimeException("Component '{$name}' must start with an uppercase letter.");
@@ -144,16 +167,22 @@ final class ComponentRegistry
         }
 
         $instanceId = self::$idPrefix . self::$instanceCounter++;
-        $context = new ComponentContext($name, $instanceId);
+        $plain = $inBlock || self::$plainDepth > 0;
+        $context = new ComponentContext($name, $instanceId, plain: $plain);
 
         self::$contextStack[] = $context;
+        self::$plainDepth += $plain ? 1 : 0;
         try {
             $args = self::bindArguments($fn, $props, $children, $context);
             self::$expectingRenderEntry = true;
             $result = $fn(...$args);
         } finally {
             self::$expectingRenderEntry = false;
+            self::$plainDepth -= $plain ? 1 : 0;
             array_pop(self::$contextStack);
+        }
+        if ($plain && $context->calls() !== []) {
+            self::currentContext()?->mergeCalls($context->calls()); // the browser's first render uses them too
         }
 
         if ($result instanceof RawHtml) {
@@ -164,8 +193,8 @@ final class ComponentRegistry
             $raw = new RawHtml(Html::text($result));
         }
 
-        if ($context->isInteractive()) {
-            self::$usedComponents[$name] = true;
+        if ($context->isInteractive() && !$plain) {
+            self::$usedComponents[$name] = true; // (the browser code of one it takes over comes with its parent's)
         }
 
         return $context->wrapOutput($raw);

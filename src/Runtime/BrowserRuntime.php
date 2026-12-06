@@ -16,17 +16,18 @@ use InvalidArgumentException;
  *  - Parts are files of their own, loaded after it with ?part=: nav (navigation on 'spa' pages) and hmr (hot
  *    reloading, development only; it uses nav).
  *  - Modules come inline, in front of the components that use them: blocks (markup built in the browser),
- *    context and server (server function calls). So do the PHP functions those components call
+ *    components (components in that markup; it builds on blocks), context and server (server function calls). So do the PHP functions those components call
  *    (BrowserFunctions, from dist/php.json).
  */
 final class BrowserRuntime
 {
     public const PARTS = ['nav', 'hmr'];
-    public const MODULES = ['blocks', 'context', 'server'];
+    public const MODULES = ['blocks', 'components', 'context', 'server'];
 
-    /** @var array<string, string> module => a pattern compiled component code matches when it needs it */
+    /** @var array<string, string> module => a pattern compiled component code matches when it needs it, in the order they come */
     private const USES = [
-        'blocks' => '/__pe\.(?:h|frag|l|t)\(|\bblocks: ?\{/',
+        'blocks' => '/__pe\.(?:h|frag|l|t|c)\(|\bblocks: ?\{/',
+        'components' => '/__pe\.c\(/',
         'context' => '/\bcontext: ?\{/',
         'server' => '/__lyn\.(?:callServer|serverValue)\(/',
     ];

@@ -450,8 +450,8 @@ function Reset(int $initial, string $label): mixed {
 }
 PHP;
         $compiled = Lyn::compileSource($src);
-        Assert::contains("\$__pe->element(0, ['initial' => \$initial])", $compiled->phpCode, 'Only what the handler reads is captured');
-        Assert::contains("\$__pe->element(1, ['step' => \$step])", $compiled->phpCode);
+        Assert::contains("\$__pe->elementAttribute(0, ['initial' => \$initial])", $compiled->phpCode, 'Only what the handler reads is captured');
+        Assert::contains("\$__pe->elementAttribute(1, ['step' => \$step])", $compiled->phpCode);
         Assert::notContains("'label' =>", $compiled->phpCode, 'Static props are not sent to the browser');
         Assert::contains('s.count = p.initial;', $compiled->jsCode);
         Assert::contains('s.count = __pe.php.add(s.count, p.step);', $compiled->jsCode);

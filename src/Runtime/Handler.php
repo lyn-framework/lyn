@@ -42,6 +42,9 @@ final readonly class Handler
             if (!$handler instanceof self) {
                 throw new RuntimeException("{$name} must be an event handler, such as {$name}={() => ...}, but it is " . get_debug_type($handler));
             }
+            if ($handler->instanceId === '') {
+                continue; // in markup the browser renders, which attaches the handler itself
+            }
             $parts[] = "{$handler->instanceId}:{$handler->id}:{$event}";
         }
         return $parts === [] ? null : implode(' ', $parts);

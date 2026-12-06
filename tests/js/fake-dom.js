@@ -24,6 +24,12 @@ class FakeNode {
   get parentElement() {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
   }
+  get isConnected() {
+    let root = this;
+    while (root.parentNode) root = root.parentNode;
+    const doc = global.document;
+    return !!doc && (root === doc || root === doc.body); // (fake-browser.js: a document above <html>)
+  }
   contains(node) {
     for (let cur = node; cur; cur = cur.parentNode) if (cur === this) return true;
     return false;
@@ -185,13 +191,18 @@ function walk(root, visit) {
   }
 }
 
-// Supports: tag, [attr], [attr="v"], and compounds of them (no combinators).
+// Supports: tag, .class, [attr], [attr="v"], and compounds of them (no combinators).
 function matches(el, selector) {
   return selector.split(',').some((part) => {
-    const re = /^([a-zA-Z][\w-]*)?((?:\[[\w-]+(?:="[^"]*")?\])*)$/;
+    const re = /^([a-zA-Z][\w-]*)?((?:\.[\w-]+)*)((?:\[[\w-]+(?:="[^"]*")?\])*)$/;
     const m = part.trim().match(re);
     if (!m) throw new Error('fake-dom: unsupported selector ' + selector);
     if (m[1] && el.tagName.toUpperCase() !== m[1].toUpperCase()) return false;
+    const classes = (el.getAttribute('class') || '').split(/\s+/);
+    for (const c of m[2].split('.').slice(1)) {
+      if (!classes.includes(c)) return false;
+    }
+    m[2] = m[3];
     for (const a of m[2].matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) {
       if (!el.hasAttribute(a[1])) return false;
       if (a[2] !== undefined && el.getAttribute(a[1]) !== a[2]) return false;

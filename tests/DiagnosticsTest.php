@@ -46,9 +46,9 @@ final class DiagnosticsTest
             "<?php\nfunction row() { return <button onClick={() => alert(1)}>x</button>; }",
             2, 33, 'Event handlers only work inside components',
         ],
-        'component inside a reactive list' => [
-            "<?php\nfunction Item(string \$t): mixed { return <li>{\$t}</li>; }\nfunction C(): mixed {\n    \$items = state([\"a\"]);\n    return <ul>{array_map(fn(\$t) => <Item t={\$t} />, \$items)}</ul>;\n}",
-            5, 37, '<Item> is inside markup that re-renders in the browser',
+        'component inside a reactive list that the browser cannot render' => [
+            "<?php\nfunction Item(string \$t): mixed { \$u = \$_SERVER['X'] ?? ''; return <li>{\$t}{\$u}</li>; }\nfunction C(): mixed {\n    \$items = state([\"a\"]);\n    return <ul>{array_map(fn(\$t) => <Item t={\$t} />, \$items)}</ul>;\n}",
+            2, 40, '<Item> is inside markup that re-renders in the browser, so the browser renders it, but: $_SERVER is not available in the browser',
         ],
         'old server keyword' => [
             "<?php\nserver function save() {}",

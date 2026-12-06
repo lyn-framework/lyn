@@ -1,7 +1,7 @@
 // Minifies the browser runtime into runtime/dist, which is what pages get. The files in runtime/ are the
 // sources: edit those, then run `npm run build` (or `npm run watch`) and commit both.
 //
-//  - lyn.js, nav.js, hmr.js (served as files) and blocks.js, context.js, server.js (sent inline): one
+//  - lyn.js, nav.js, hmr.js (served as files) and blocks.js, components.js, context.js, server.js (sent inline): one
 //    minified file each.
 //  - php.js: each helper and each function minified on its own, into php.json with what each one calls, so
 //    a page can still get only the functions it uses (Lyn\Runtime\BrowserFunctions).
@@ -20,7 +20,7 @@ const plainAt = process.argv.indexOf('--plain');
 const plain = plainAt !== -1;
 const dist = plain ? process.argv[plainAt + 1] : join(here, 'dist');
 if (plain && !dist) throw new Error('--plain needs a directory');
-const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'context', 'server'];
+const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'server'];
 const SERVED = new Set(['lyn', 'nav', 'hmr']);
 const OPTIONS = { ecma: 2020, compress: { passes: 2 }, mangle: true, format: { comments: false } };
 

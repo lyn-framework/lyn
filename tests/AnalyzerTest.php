@@ -74,11 +74,6 @@ final class AnalyzerTest
             "<?php\nfunction rows(array \$xs): mixed {\n    return <ul>{array_map(fn(\$x) => <li onClick={() => print(\$x)}>{\$x}</li>, \$xs)}</ul>;\n}",
             3, 41, 'Event handlers only work inside components',
         ],
-        'handler inside markup given as a prop, in an expression' => [
-            // The handler makes the expression render in the browser, where components can't be rendered
-            "<?php\nfunction Panel(mixed \$actions = null): mixed { return <div>{\$actions}</div>; }\nfunction C(array \$items): mixed {\n    \$n = state(0);\n    return <div>{count(\$items) > 0 ? <Panel actions={<button onClick={() => \$n++}>Add</button>} /> : ''}</div>;\n}",
-            5, 38, '<Panel> is inside markup that re-renders in the browser',
-        ],
     ];
 
     /** @var list<string> */
