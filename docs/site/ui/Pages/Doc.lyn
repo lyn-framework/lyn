@@ -5,6 +5,7 @@ use function Docs\Ui\Components\Article;
 use Lyn\Page;
 use Lyn\Route;
 
+use function Docs\Ui\Lib\base;
 use function Docs\Ui\Lib\docsIndex;
 use function Docs\Ui\Lib\renderDoc;
 
@@ -22,10 +23,10 @@ function Doc(string $slug): mixed
 
     // Previous and next, in the order of the index
     $links = array_merge(...array_column(docsIndex(), 'links'));
-    $at = array_search("/{$slug}", array_column($links, 'href'), true);
-    $prev = $at === false ? null : ($at === 0 ? ['href' => '/', 'label' => 'Lyn'] : $links[$at - 1]);
+    $at = array_search(base() . "/{$slug}", array_column($links, 'href'), true);
+    $prev = $at === false ? null : ($at === 0 ? ['href' => base() . '/', 'label' => 'Lyn'] : $links[$at - 1]);
     $next = $at === false ? null : ($links[$at + 1] ?? null);
-    if ($next !== null && !str_starts_with($next['href'], '/')) {
+    if ($next !== null && !str_starts_with($next['href'], base() . '/')) {
         $next = null; // the index's last links lead out of the docs
     }
 

@@ -5,6 +5,15 @@ namespace Docs\Ui\Lib;
 
 const REPO = 'https://github.com/lyn-framework/lyn';
 
+/**
+ * Where the site is served from: '' at a domain's root, '/lyn' on GitHub Pages (LYN_DOCS_BASE, set by export.php).
+ * Every link of the site starts with it.
+ */
+function base(): string
+{
+    return rtrim((string) getenv('LYN_DOCS_BASE'), '/');
+}
+
 /** The repository's root folder (docs/site/public is the document root). */
 function repoRoot(): string
 {
@@ -43,7 +52,7 @@ function docsIndex(): array
             $sections[count($sections) - 1]['links'][] = [
                 'href' => docHref($m[2], 'docs'),
                 'label' => str_replace('`', '', $m[1]),
-                'hint' => strip_tags(inline($m[3] ?? '', 'docs')),
+                'hint' => html_entity_decode(strip_tags(inline($m[3] ?? '', 'docs')), ENT_QUOTES), // a title is escaped once, when rendered
             ];
         }
     }
@@ -68,10 +77,10 @@ function docHref(string $url, string $dir): string
     $resolved = implode('/', $parts);
     $fragment = $hash !== null ? '#' . $hash : '';
     if ($resolved === 'README.md' || $resolved === 'docs/README.md') {
-        return '/' . $fragment;
+        return base() . '/' . $fragment;
     }
     if (preg_match('~^docs/([a-z0-9-]+)\.md$~', $resolved, $m)) {
-        return '/' . $m[1] . $fragment;
+        return base() . '/' . $m[1] . $fragment;
     }
     return REPO . '/blob/main/' . $resolved . $fragment;
 }

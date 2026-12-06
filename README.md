@@ -85,7 +85,7 @@ composer require lyn/lyn:^0.3
 
 ## Documentation
 
-Everything is in [docs](docs/README.md):
+Everything is in [docs](docs/README.md), and on the web at [lyn-framework.github.io/lyn](https://lyn-framework.github.io/lyn/):
 
 - [Getting started](docs/getting-started.md)
 - [Components, state and server functions](docs/components.md)

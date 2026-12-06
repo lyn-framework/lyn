@@ -4,22 +4,23 @@ namespace Docs\Ui\Pages;
 use function Docs\Ui\Components\Sidebar;
 use Lyn\Page;
 
+use function Docs\Ui\Lib\base;
 use function Docs\Ui\Lib\docsIndex;
 
 function Layout(mixed $children = null): mixed
 {
     Page::title('Lyn');
     Page::head('<meta name="viewport" content="width=device-width, initial-scale=1">');
-    Page::head('<link rel="stylesheet" href="/docs.css">');
-    Page::head('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
+    Page::head('<link rel="stylesheet" href="' . base() . '/docs.css">');
+    Page::head('<link rel="icon" href="' . base() . '/favicon.svg" type="image/svg+xml">');
 
     return (
         <div class="shell">
             <header class="top">
-                <a class="brand" href="/"><span class="logo" aria-hidden="true">◆</span> Lyn</a>
+                <a class="brand" href={base() . '/'}><span class="logo" aria-hidden="true">◆</span> Lyn</a>
                 <span class="tagline">Reclaiming Old Glory of PHP</span>
                 <nav class="top-links">
-                    <a href="/getting-started">Get started</a>
+                    <a href={base() . '/getting-started'}>Get started</a>
                     <a href="https://github.com/lyn-framework/lyn" rel="noopener">GitHub</a>
                 </nav>
             </header>

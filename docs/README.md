@@ -1,6 +1,7 @@
 # Lyn documentation
 
-To read them as a site, run `php bin/lyn serve docs/site` and open http://127.0.0.1:8080.
+They are also a site, at [lyn-framework.github.io/lyn](https://lyn-framework.github.io/lyn/), published from `main` by `.github/workflows/docs.yml`.
+To read it locally, run `php bin/lyn serve docs/site` and open http://127.0.0.1:8080.
 
 ## Start here
 
