@@ -200,6 +200,19 @@ final class StudioAndScaffoldTest
             Assert::same(200, $expResp->status, 'Studio ui/export 200');
             $expData = json_decode($expResp->body, true);
             Assert::same('lyn-ui/v1', $expData['bundle']['schema'] ?? null, 'Studio exported lyn-ui/v1 bundle');
+
+            // Starter presets: minimal, api, saas all compile with 0 problems
+            foreach (['minimal', 'api', 'saas'] as $preset) {
+                $pDir = sys_get_temp_dir() . '/lyn_preset_' . $preset . '_' . bin2hex(random_bytes(4));
+                try {
+                    $pFiles = AppScaffold::createApp($pDir, $preset);
+                    Assert::true(in_array('lyn.json', $pFiles, true), "preset {$preset} creates lyn.json");
+                    $pProj = Project::fromConfigFile($pDir . '/lyn.json');
+                    Assert::same([], $pProj->check(), "preset {$preset} passes lyn check with 0 problems");
+                } finally {
+                    self::rmDir($pDir);
+                }
+            }
         } finally {
             self::rmDir($dir);
             Db::reset();

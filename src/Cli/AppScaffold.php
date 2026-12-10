@@ -11,17 +11,35 @@ use RuntimeException;
  */
 final class AppScaffold
 {
+    /** @var list<string> */
+    public const PRESETS = ['default', 'minimal', 'api', 'saas'];
+
     /**
-     * Scaffolds a ready-to-run full-stack Lyn app with .env, SQLite DB, migrations,
-     * Auth, Validation, SecurityHeaders, Pages, and Lyn Studio.
+     * Scaffolds a ready-to-run Lyn app using one of the built-in presets:
+     * - `default`: Full-stack app (.env, SQLite DB, migrations, Auth, Validation, SecurityHeaders, Pages, Studio)
+     * - `minimal`: Lean starter with zero DB/Auth boilerplate (Layout + reactive Index page)
+     * - `api`: Headless JSON REST API starter (SQLite, migrations, Cors, RateLimit, CRUD endpoints)
+     * - `saas`: Multi-page SaaS starter (default + Projects CRUD, ORM model, Settings & Billing pages)
      *
      * @return list<string> created relative file paths
      */
-    public static function createApp(string $targetDir): array
+    public static function createApp(string $targetDir, string $preset = 'default'): array
     {
+        $preset = strtolower(trim($preset));
+        if (!in_array($preset, self::PRESETS, true)) {
+            throw new RuntimeException("Unknown starter preset '{$preset}'. Valid presets: " . implode(', ', self::PRESETS));
+        }
+
         $targetDir = rtrim($targetDir, '/\\');
         if (is_dir($targetDir) && count(scandir($targetDir) ?: []) > 2) {
             throw new RuntimeException("Directory '{$targetDir}' already exists and is not empty.");
+        }
+
+        if ($preset === 'minimal') {
+            return self::writeFiles($targetDir, self::minimalFiles());
+        }
+        if ($preset === 'api') {
+            return self::writeFiles($targetDir, self::apiFiles());
         }
 
         $appKey = bin2hex(random_bytes(32));
@@ -227,6 +245,19 @@ function Dashboard(): mixed
 PHP,
         ];
 
+        if ($preset === 'saas') {
+            $files = array_merge($files, self::saasOverlayFiles());
+        }
+
+        return self::writeFiles($targetDir, $files);
+    }
+
+    /**
+     * @param array<string, string> $files
+     * @return list<string>
+     */
+    private static function writeFiles(string $targetDir, array $files): array
+    {
         $created = [];
         foreach ($files as $rel => $content) {
             $full = $targetDir . DIRECTORY_SEPARATOR . $rel;
@@ -238,6 +269,327 @@ PHP,
             $created[] = $rel;
         }
         return $created;
+    }
+
+    /** @return array<string, string> */
+    private static function minimalFiles(): array
+    {
+        return [
+            '.gitignore' => ".lyn-cache/\nvendor/\n",
+            'lyn.json' => "{\n    \"sources\": {\n        \"ui\": \"App\\\\Ui\"\n    },\n    \"cache\": \".lyn-cache\",\n    \"pages\": \"ui/Pages\",\n    \"navigation\": \"spa\"\n}\n",
+            'public/index.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+$vendor = dirname(__DIR__) . '/vendor/autoload.php';
+if (is_file($vendor)) {
+    require $vendor;
+}
+\Lyn\Http\App::fromConfig(dirname(__DIR__) . '/lyn.json')
+    ->use(new \Lyn\Http\SecurityHeaders())
+    ->run();
+PHP,
+            'ui/Pages/Layout.lyn' => <<<'PHP'
+<?php
+
+namespace App\Ui\Pages;
+
+function Layout(mixed $children): mixed
+{
+    return (
+        <html lang="en">
+            <head>
+                <meta charset="utf-8" />
+                <meta name="viewport" content="width=device-width, initial-scale=1" />
+                <title>Lyn App</title>
+            </head>
+            <body style="margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a">
+                <main style="max-width:720px;margin:56px auto;padding:0 20px">{$children}</main>
+            </body>
+        </html>
+    );
+}
+PHP,
+            'ui/Pages/Index.lyn' => <<<'PHP'
+<?php
+
+namespace App\Ui\Pages;
+
+function Index(): mixed
+{
+    $count = state(0);
+
+    return (
+        <section style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:28px">
+            <h1 style="margin:0 0 8px">Welcome to Lyn</h1>
+            <p style="margin:0 0 18px;color:#475569">Minimal zero-dependency PHP 8.2+ reactive starter.</p>
+            <div style="display:flex;align-items:center;gap:12px">
+                <button type="button" onClick={() => { if ($count > 0) { $count--; } }} style="padding:8px 14px;cursor:pointer">− 1</button>
+                <strong style="font-size:20px;min-width:32px;text-align:center">{$count}</strong>
+                <button type="button" onClick={() => { $count++; }} style="padding:8px 14px;cursor:pointer">+ 1</button>
+            </div>
+        </section>
+    );
+}
+PHP,
+        ];
+    }
+
+    /** @return array<string, string> */
+    private static function apiFiles(): array
+    {
+        $appKey = bin2hex(random_bytes(32));
+        return [
+            '.env' => "APP_NAME=\"Lyn API\"\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_KEY={$appKey}\nDB_DSN=sqlite:database/api.sqlite\n",
+            '.gitignore' => ".lyn-cache/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\n.env\nvendor/\n",
+            'lyn.json' => "{\n    \"sources\": {\n        \"ui\": \"App\\\\Api\"\n    },\n    \"cache\": \".lyn-cache\",\n    \"pages\": false,\n    \"bootstrap\": \"app/boot.php\"\n}\n",
+            'app/boot.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Lyn\Config\Env;
+use Lyn\Db\Db;
+use Lyn\Db\Migrator;
+
+$root = dirname(__DIR__);
+Env::load($root . '/.env');
+
+$dsn = (string) Env::get('DB_DSN', 'sqlite:' . $root . '/database/api.sqlite');
+if (str_starts_with($dsn, 'sqlite:') && !str_starts_with($dsn, 'sqlite:/') && $dsn !== 'sqlite::memory:') {
+    $dsn = 'sqlite:' . $root . '/' . substr($dsn, 7);
+}
+if (!Db::hasConnection()) {
+    Db::connect($dsn);
+    (new Migrator($root . '/database/migrations'))->migrate();
+}
+PHP,
+            'database/migrations/2026_01_01_000001_create_items_table.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Lyn\Db\Schema;
+use Lyn\Db\Table;
+
+return [
+    'up' => static function (): void {
+        Schema::create('items', static function (Table $t): void {
+            $t->id();
+            $t->string('title');
+            $t->string('status')->default('open');
+            $t->timestamps();
+        }, ifNotExists: true);
+    },
+    'down' => static function (): void {
+        Schema::dropIfExists('items');
+    },
+];
+PHP,
+            'public/index.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+$vendor = dirname(__DIR__) . '/vendor/autoload.php';
+if (is_file($vendor)) {
+    require $vendor;
+}
+\Lyn\Http\App::fromConfig(dirname(__DIR__) . '/lyn.json')
+    ->use(new \Lyn\Http\SecurityHeaders())
+    ->use(new \Lyn\Http\Cors(['*']))
+    ->run();
+PHP,
+            'ui/Api/Health.lyn' => <<<'PHP'
+<?php
+
+namespace App\Api\Api;
+
+use Lyn\Route;
+
+#[Route('/api/health', method: 'GET')]
+function health(): array
+{
+    return ['ok' => true, 'service' => 'lyn-api', 'php' => PHP_VERSION];
+}
+PHP,
+            'ui/Api/Items.lyn' => <<<'PHP'
+<?php
+
+namespace App\Api\Api;
+
+use Lyn\Db\Db;
+use Lyn\RateLimit;
+use Lyn\Route;
+use Lyn\Validation\Validator;
+
+#[Route('/api/items', method: 'GET')]
+function listItems(): array
+{
+    return ['items' => Db::table('items')->orderBy('id', 'desc')->get()];
+}
+
+#[Route('/api/items', method: 'POST')]
+#[RateLimit(max: 60, per: 60)]
+function createItem(string $title, string $status = 'open'): array
+{
+    $data = Validator::validate(['title' => trim($title), 'status' => $status], [
+        'title' => 'required|min:2|max:120',
+        'status' => 'in:open,done',
+    ]);
+    $id = Db::table('items')->insert([
+        'title' => $data['title'],
+        'status' => $data['status'],
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    return ['ok' => true, 'id' => $id];
+}
+
+#[Route('/api/items/{id}', method: 'DELETE')]
+function deleteItem(int $id): array
+{
+    $deleted = Db::table('items')->where('id', $id)->delete();
+    return ['ok' => $deleted > 0, 'deleted' => $deleted];
+}
+PHP,
+        ];
+    }
+
+    /** @return array<string, string> */
+    private static function saasOverlayFiles(): array
+    {
+        return [
+            'database/migrations/2026_01_01_000002_create_projects_table.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Lyn\Db\Schema;
+use Lyn\Db\Table;
+
+return [
+    'up' => static function (): void {
+        Schema::create('projects', static function (Table $t): void {
+            $t->id();
+            $t->string('name');
+            $t->string('plan')->default('free');
+            $t->string('status')->default('active');
+            $t->timestamps();
+        }, ifNotExists: true);
+    },
+    'down' => static function (): void {
+        Schema::dropIfExists('projects');
+    },
+];
+PHP,
+            'app/Models/ProjectRecord.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Models;
+
+use Lyn\Db\Model;
+
+final class ProjectRecord extends Model
+{
+    protected static string $table = 'projects';
+    protected static array $fillable = ['name', 'plan', 'status'];
+}
+PHP,
+            'ui/Pages/Projects.lyn' => <<<'PHP'
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Db\Db;
+
+function fetchProjects(): array
+{
+    return Db::table('projects')->orderBy('id', 'desc')->get();
+}
+
+function addProject(string $name, string $plan = 'free'): array
+{
+    $clean = trim($name);
+    if ($clean === '') {
+        return ['ok' => false, 'error' => 'Project name is required.'];
+    }
+    Db::table('projects')->insert([
+        'name' => $clean,
+        'plan' => in_array($plan, ['free', 'pro', 'enterprise'], true) ? $plan : 'free',
+        'status' => 'active',
+        'created_at' => date('Y-m-d H:i:s'),
+        'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+    return ['ok' => true, 'items' => fetchProjects()];
+}
+
+function Projects(): mixed
+{
+    $items = state(fetchProjects());
+    $name = state('');
+    $plan = state('pro');
+    $err = state('');
+
+    return (
+        <main style="max-width:780px;margin:40px auto;font-family:system-ui,sans-serif;padding:0 16px">
+            <h1>Projects</h1>
+            <div style="display:flex;gap:8px;margin-bottom:16px">
+                <input type="text" value={$name} onInput={($e) => { $name = $e->target->value; }} placeholder="New project name..." style="flex:1;padding:8px 10px" />
+                <select value={$plan} onChange={($e) => { $plan = $e->target->value; }} style="padding:8px 10px">
+                    <option value="free">Free</option>
+                    <option value="pro">Pro</option>
+                    <option value="enterprise">Enterprise</option>
+                </select>
+                <button type="button" onClick={() => {
+                    $res = addProject($name, $plan);
+                    if ($res['ok']) {
+                        $items = $res['items'];
+                        $name = '';
+                        $err = '';
+                    } else {
+                        $err = $res['error'] ?? 'Failed';
+                    }
+                }} style="padding:8px 14px;cursor:pointer">Create</button>
+            </div>
+            {$err !== '' ? <p style="color:#b91c1c">{$err}</p> : null}
+            <ul style="list-style:none;padding:0;display:grid;gap:8px">
+                {array_map(fn($p) => (
+                    <li style="border:1px solid #e2e8f0;border-radius:6px;padding:12px 14px;display:flex;justify-content:space-between">
+                        <strong>{$p['name']}</strong>
+                        <span style="color:#475569;font-size:13px">{$p['plan']} · {$p['status']}</span>
+                    </li>
+                ), $items)}
+            </ul>
+        </main>
+    );
+}
+PHP,
+            'ui/Pages/Settings.lyn' => <<<'PHP'
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Auth;
+
+#[Auth]
+function Settings(): mixed
+{
+    $user = Auth::user() ?? [];
+
+    return (
+        <main style="max-width:640px;margin:40px auto;font-family:system-ui,sans-serif;padding:0 16px">
+            <h1>Workspace Settings</h1>
+            <p>Signed in as <strong>{$user['email'] ?? 'member'}</strong>.</p>
+            <p><a href="/projects">Manage Projects →</a></p>
+        </main>
+    );
+}
+PHP,
+        ];
     }
 
     /**

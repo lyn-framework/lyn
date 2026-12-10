@@ -3,8 +3,11 @@
 Commands take a project (a directory, or a `lyn.json`; the current directory's by default) or a single file.
 
 ```bash
-# Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, Pages, Lyn Studio)
+# Scaffold a Lyn app (presets: default full-stack, --minimal, --api, --saas)
 ./bin/lyn new my-app
+./bin/lyn new my-site --minimal
+./bin/lyn new my-api --api
+./bin/lyn new my-saas --saas
 
 # Every problem in every file, with file:line:column; exit code 1 if any.
 # --format=github turns them into annotations on the pull request; --format=json for other tools.

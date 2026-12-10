@@ -515,14 +515,25 @@ PHP,
 
     private function handleNew(array $args): int
     {
-        [$positional] = $this->parseArgs($args);
+        [$positional, $flags] = $this->parseArgs($args);
         $dir = $positional[0] ?? null;
         if ($dir === null) {
-            fwrite(STDERR, "Usage: lyn new <directory>\n");
+            fwrite(STDERR, "Usage: lyn new <directory> [--minimal|--api|--saas|--preset=default|minimal|api|saas]\n");
             return 1;
         }
-        $created = AppScaffold::createApp($dir);
-        echo "Created full-stack Lyn app in {$dir}/:\n";
+        $preset = 'default';
+        if (isset($flags['minimal'])) {
+            $preset = 'minimal';
+        } elseif (isset($flags['api'])) {
+            $preset = 'api';
+        } elseif (isset($flags['saas'])) {
+            $preset = 'saas';
+        } elseif (isset($flags['preset']) && is_string($flags['preset'])) {
+            $preset = $flags['preset'];
+        }
+
+        $created = AppScaffold::createApp($dir, $preset);
+        echo "Created Lyn app ({$preset} preset) in {$dir}/:\n";
         foreach ($created as $rel) {
             echo "  + {$rel}\n";
         }
