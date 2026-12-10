@@ -1,0 +1,186 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Ui;
+
+/**
+ * Helper used in both PHP and the browser to filter rows by a search query across columns.
+ *
+ * @param list<array<string, mixed>> $rows
+ * @param list<array{key: string, label: string}> $columns
+ * @return list<array<string, mixed>>
+ */
+function dt_filter(array $rows, array $columns, string $search): array
+{
+    $needle = strtolower(trim($search));
+    if ($needle === '') {
+        return $rows;
+    }
+    $out = [];
+    foreach ($rows as $row) {
+        foreach ($columns as $col) {
+            $val = strtolower((string) ($row[$col['key']] ?? ''));
+            if (str_contains($val, $needle)) {
+                $out[] = $row;
+                break;
+            }
+        }
+    }
+    return $out;
+}
+
+/**
+ * Helper used in both PHP and the browser to sort rows by a column key.
+ *
+ * @param list<array<string, mixed>> $rows
+ * @return list<array<string, mixed>>
+ */
+function dt_sort(array $rows, string $sortBy, string $sortDir): array
+{
+    if ($sortBy === '' || count($rows) <= 1) {
+        return $rows;
+    }
+    $asc = strtoupper($sortDir) !== 'DESC';
+    usort($rows, static function (array $a, array $b) use ($sortBy, $asc): int {
+        $va = $a[$sortBy] ?? '';
+        $vb = $b[$sortBy] ?? '';
+        $cmp = (is_numeric($va) && is_numeric($vb))
+            ? ((float) $va <=> (float) $vb)
+            : strcmp(strtolower((string) $va), strtolower((string) $vb));
+        return $asc ? $cmp : -$cmp;
+    });
+    return $rows;
+}
+
+/**
+ * Shareable Advanced DataTable component with live search, column sorting,
+ * multi-row selection, per-page selector, and built-in pagination.
+ *
+ * @param list<array<string, mixed>> $rows
+ * @param list<array{key: string, label: string}> $columns
+ */
+function DataTable(
+    array $rows,
+    array $columns,
+    int $perPage = 15,
+    string $title = '',
+    string $searchPlaceholder = 'Search...',
+): mixed {
+    $search = state('');
+    $sortBy = state($columns[0]['key'] ?? 'id');
+    $sortDir = state('ASC');
+    $page = state(1);
+    $pageSize = state(max(1, $perPage));
+    $selected = state([]);
+
+    $filtered = dt_filter($rows, $columns, $search);
+    $sorted = dt_sort($filtered, $sortBy, $sortDir);
+    $total = count($sorted);
+    $lastPage = max(1, (int) ceil($total / $pageSize));
+    $curPage = max(1, min($lastPage, $page));
+    $offset = ($curPage - 1) * $pageSize;
+    $visible = array_slice($sorted, $offset, $pageSize);
+    $from = $total === 0 ? 0 : ($offset + 1);
+    $to = min($total, $offset + $pageSize);
+    $selectedCount = count($selected);
+
+    return (
+        <section style="font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+                <div style="display:flex;align-items:center;gap:10px">
+                    {$title !== '' ? <strong style="font-size:15px">{$title}</strong> : null}
+                    {$selectedCount > 0
+                        ? <span style="font-size:12px;padding:2px 8px;border-radius:999px;background:#d1fae5;color:#065f46;font-weight:600">{$selectedCount} selected</span>
+                        : null}
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <input
+                        type="search"
+                        value={$search}
+                        placeholder={$searchPlaceholder}
+                        onInput={(e) => { $search = e.target.value; $page = 1; }}
+                        style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px"
+                    />
+                    <select
+                        value={(string) $pageSize}
+                        onChange={(e) => { $pageSize = max(1, (int) e.target.value); $page = 1; }}
+                        style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff"
+                    >
+                        <option value="10">10 / page</option>
+                        <option value="15">15 / page</option>
+                        <option value="25">25 / page</option>
+                        <option value="50">50 / page</option>
+                    </select>
+                </div>
+            </div>
+            <div style="overflow-x:auto">
+                <table style="width:100%;border-collapse:collapse;font-size:13px">
+                    <thead>
+                        <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+                            <th style="width:36px;padding:10px 12px;text-align:left"></th>
+                            {array_map(fn (array $col) => (
+                                <th
+                                    key={$col['key']}
+                                    onClick={() => {
+                                        if ($sortBy === $col['key']) {
+                                            $sortDir = $sortDir === 'ASC' ? 'DESC' : 'ASC';
+                                        } else {
+                                            $sortBy = $col['key'];
+                                            $sortDir = 'ASC';
+                                        }
+                                        $page = 1;
+                                    }}
+                                    style="padding:10px 14px;text-align:left;cursor:pointer;user-select:none;color:#475569;font-weight:600"
+                                >
+                                    {$col['label']}{$sortBy === $col['key'] ? ($sortDir === 'ASC' ? ' ▲' : ' ▼') : ''}
+                                </th>
+                            ), $columns)}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {count($visible) === 0
+                            ? <tr><td colspan={count($columns) + 1} style="padding:24px;text-align:center;color:#64748b">No matching records.</td></tr>
+                            : array_map(fn (array $row) => (
+                                <tr key={$row['id'] ?? json_encode($row)} style="border-bottom:1px solid #f1f5f9">
+                                    <td style="padding:10px 12px">
+                                        <input
+                                            type="checkbox"
+                                            checked={in_array($row['id'] ?? '', $selected, true)}
+                                            onChange={() => {
+                                                $rid = $row['id'] ?? '';
+                                                if (in_array($rid, $selected, true)) {
+                                                    $selected = array_values(array_filter($selected, fn ($x) => $x !== $rid));
+                                                } else {
+                                                    $selected = [...$selected, $rid];
+                                                }
+                                            }}
+                                        />
+                                    </td>
+                                    {array_map(fn (array $col) => (
+                                        <td key={$col['key']} style="padding:10px 14px">{(string) ($row[$col['key']] ?? '')}</td>
+                                    ), $columns)}
+                                </tr>
+                            ), $visible)}
+                    </tbody>
+                </table>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+                <span style="color:#64748b">Showing <strong>{$from}</strong>–<strong>{$to}</strong> of <strong>{$total}</strong></span>
+                <div style="display:flex;align-items:center;gap:8px">
+                    <button
+                        disabled={$curPage <= 1}
+                        onClick={() => $page = max(1, $curPage - 1)}
+                        style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+                    >Prev</button>
+                    <span>Page <strong>{$curPage}</strong> / {$lastPage}</span>
+                    <button
+                        disabled={$curPage >= $lastPage}
+                        onClick={() => $page = min($lastPage, $curPage + 1)}
+                        style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+                    >Next</button>
+                </div>
+            </div>
+        </section>
+    );
+}

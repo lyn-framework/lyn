@@ -54,6 +54,12 @@ Rules that matter when writing Lyn code:
 - `navigate($url)` goes to another page from a handler; `navigate($url, reload: true)` reloads the whole page (after signing in or out).
 - Pages: `Pages/Products/Show.lyn` with `Show(string $sku)` answers `/products/show/{sku}`; `#[Route('/path/{param}')]` sets any URL. `Layout.lyn` wraps its folder; `NotFound.lyn` handles 404s. `Lyn\Page` sets the title, head, status and redirects.
 - `#[Route('/api/...')]` on a lowercase function makes a JSON endpoint; return arrays or `Lyn\Http\Response::json()/text()/make()`.
+- Full-stack backend (zero dependencies):
+  - Config & `.env`: `Lyn\Config\Env::load()`, `env('KEY', $default)`, `Lyn\Config\Config`, `config('a.b')`.
+  - Database, Migrations & ORM: `Lyn\Db\Db::connect($dsn)`, `db('table')` / `Db::table()`, `Db::transaction(fn)` (nested savepoints), `Lyn\Db\Schema` / `Table`, `Lyn\Db\Migrator`, and `Lyn\Db\Model` (`$fillable`, `$hidden`, `$casts`, dirty tracking, `$softDeletes`, `hasOne`/`hasMany`/`belongsTo`/`belongsToMany` with `with('a.b')` batched eager loading, `findOrFail()` -> 404 `RpcError`).
+  - Validation: `validate($data, $rules)` returns only validated keys and throws `Lyn\Validation\ValidationError` (HTTP 422 `RpcError` with field errors).
+  - Auth, Rate Limiting & Middleware: `#[Auth]` / `#[Auth('ability')]` + `Lyn\Auth::attempt()/login()/logout()/user()/can()/issueToken()/impersonate()`, `Lyn\Auth\Session` (CSRF + flash), `#[RateLimit(max: 60, decaySeconds: 60)]`, `#[Middleware(MyMw::class)]`, `$app->use(new SecurityHeaders(), new Cors())`.
+  - Dev UI: `lyn serve` enables Lyn Studio at `/_lyn/studio` (Overview, Routes & RPC Playground, Auth & Middleware with Account Impersonation, Database & Migrations, Request & SQL Profiler, Diagnostics) and a `.lyn`-mapped dev error page.
 - PHP function names ignore case: don't name a component after a PHP built-in or a function you import (`Time` vs `time()`, `Leaderboard` vs `use function ...\leaderboard`), and not after a reserved word (`New`, `List`, `Match`). `lyn check` reports these.
 - State and values captured by handlers must be JSON: scalars and arrays, no objects or closures.
 
@@ -64,6 +70,9 @@ Rules that matter when writing Lyn code:
 - [PHP in the browser](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/php-in-the-browser.md): the PHP functions available in the browser, JavaScript interop, what a page downloads
 - [Pages and navigation](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/pages.md): file-based URLs, `#[Route]`, layouts, `Lyn\Page`, SPA navigation
 - [JSON endpoints](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/endpoints.md): `#[Route]` on a function, arguments, responses, errors
+- [Database, Migrations & ORM](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/database.md): `Db`, hardened `Query` builder, `Schema`, `Migrator`, and `Model` ORM
+- [Config, Validation, Auth & Middleware](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/auth-and-middleware.md): `.env`, `validate()`, `Session`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`
+- [Lyn Studio & Dev Error Page](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/studio.md): `/_lyn/studio` management UI (RPC playground, impersonation, middleware audit, DB/migrations, profiler)
 - [Context](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/context.md): request-wide values, state shared across islands, the bootstrap file
 - [Limits](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/limits.md): what Lyn doesn't do yet; read before a big build
 
@@ -71,7 +80,7 @@ Rules that matter when writing Lyn code:
 
 - [Lyn in Laravel](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/laravel.md): Blade `@lyn(...)`, pages as routes, middleware, validation, configuration
 - [Running Lyn without a framework](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/standalone.md): `public/index.php`, keeping server functions safe
-- [The lyn command](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/cli.md): `check`, `list`, `serve`, `build`, `cache`, `make`, `compile`, `hmr`
+- [The lyn command](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/cli.md): `new`, `check`, `list`, `serve`, `migrate`, `make`, `make:model`, `make:migration`, `build`, `cache`, `compile`, `hmr`
 - [Projects](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/projects.md): `lyn.json`, namespaces, cross-file checks
 
 ## Optional

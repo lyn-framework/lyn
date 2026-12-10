@@ -454,7 +454,123 @@ final class Project implements SymbolSource
                 $out[] = $source === false ? $error->withPath($this->display($symbol->path)) : $error->withLocation($source, $this->display($symbol->path));
             }
         }
+        foreach ($this->checkContextPolicies() as $problem) {
+            $out[] = $problem;
+        }
         return $out;
+    }
+
+    /**
+     * Verifies context('key', ...) bindings across all components against Context policies
+     * (serverOnly, allow-lists, readonly mutations, and strict-mode typo detection).
+     *
+     * @return list<CompileError>
+     */
+    private function checkContextPolicies(): array
+    {
+        if (Context::policies() === [] && !Context::isStrict()) {
+            return [];
+        }
+        $out = [];
+        $fileCache = [];
+
+        foreach ($this->table?->all() ?? [] as $symbol) {
+            if (!$symbol->isComponent()) {
+                continue;
+            }
+            $source = $fileCache[$symbol->path] ??= (string) (@file_get_contents($symbol->path) ?: '');
+            if ($source === '' || !str_contains($source, 'context(')) {
+                continue;
+            }
+
+            $bodyStart = $symbol->offset;
+            $brace = strpos($source, '{', $bodyStart);
+            if ($brace === false) {
+                continue;
+            }
+            $bodyEnd = self::findMatchingBrace($source, $brace);
+            $body = substr($source, $brace, $bodyEnd - $brace + 1);
+
+            if (preg_match_all('/\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*context\(\s*([\'"])([^\'"]+)\2/', $body, $matches, PREG_OFFSET_CAPTURE)) {
+                foreach ($matches[0] as $i => $fullMatch) {
+                    $var = $matches[1][$i][0];
+                    $key = $matches[3][$i][0];
+                    $offset = $brace + (int) $fullMatch[1];
+                    $afterDeclOffset = (int) $fullMatch[1] + strlen($fullMatch[0]);
+
+                    if (Context::isStrict() && !Context::has($key)) {
+                        $out[] = (new CompileError(
+                            "Unknown context key '{$key}'" . Context::suggest($key),
+                            $offset,
+                        ))->withLocation($source, $this->display($symbol->path));
+                        continue;
+                    }
+
+                    $policy = Context::policy($key);
+                    if ($policy === null) {
+                        continue;
+                    }
+
+                    if ($policy['serverOnly']) {
+                        $out[] = (new CompileError(
+                            "Context '{$key}' is server-only and cannot be bound with context() in <{$symbol->fqn}>",
+                            $offset,
+                        ))->withLocation($source, $this->display($symbol->path));
+                        continue;
+                    }
+
+                    if ($policy['allow'] !== [] && !Context::matchesAllow($symbol->fqn, $policy['allow'])) {
+                        $out[] = (new CompileError(
+                            "<{$symbol->fqn}> is not allowed to access context '{$key}' (allowed: " . implode(', ', $policy['allow']) . ')',
+                            $offset,
+                        ))->withLocation($source, $this->display($symbol->path));
+                    }
+
+                    if ($policy['readonly']) {
+                        $rest = substr($body, $afterDeclOffset);
+                        $qVar = preg_quote($var, '/');
+                        if (preg_match('/\$' . $qVar . '(?:\s*(?:\+=|-=|\.=|\+\+|--|=(?!=))|\s*\[[^\]]*\]\s*=)/', $rest, $mut, PREG_OFFSET_CAPTURE)) {
+                            $mutOffset = $brace + $afterDeclOffset + (int) $mut[0][1];
+                            $out[] = (new CompileError(
+                                "Context '{$key}' is read-only and cannot be modified in <{$symbol->fqn}>",
+                                $mutOffset,
+                            ))->withLocation($source, $this->display($symbol->path));
+                        }
+                    }
+                }
+            }
+        }
+        return $out;
+    }
+
+    private static function findMatchingBrace(string $source, int $openPos): int
+    {
+        $depth = 0;
+        $len = strlen($source);
+        $inSingle = false;
+        $inDouble = false;
+        for ($i = $openPos; $i < $len; $i++) {
+            $ch = $source[$i];
+            if ($ch === '\\' && ($inSingle || $inDouble)) {
+                $i++;
+                continue;
+            }
+            if ($ch === "'" && !$inDouble) {
+                $inSingle = !$inSingle;
+            } elseif ($ch === '"' && !$inSingle) {
+                $inDouble = !$inDouble;
+            } elseif (!$inSingle && !$inDouble) {
+                if ($ch === '{') {
+                    $depth++;
+                } elseif ($ch === '}') {
+                    $depth--;
+                    if ($depth === 0) {
+                        return $i;
+                    }
+                }
+            }
+        }
+        return $len - 1;
     }
 
     /**

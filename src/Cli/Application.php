@@ -22,6 +22,7 @@ final class Application
 
         try {
             return match ($command) {
+                'new' => $this->handleNew($rest),
                 'compile' => $this->handleCompile($rest),
                 'build' => $this->handleBuild($rest),
                 'serve' => $this->handleServe($rest),
@@ -30,6 +31,16 @@ final class Application
                 'cache' => $this->handleCache($rest),
                 'clear' => $this->handleClear($rest),
                 'make' => $this->handleMake($rest),
+                'make:model' => $this->handleMakeModel($rest),
+                'make:crud' => $this->handleMakeCrud($rest),
+                'make:migration' => $this->handleMakeMigration($rest),
+                'ui:list' => $this->handleUiList(),
+                'ui:add' => $this->handleUiAdd($rest),
+                'ui:export' => $this->handleUiExport($rest),
+                'ui:install' => $this->handleUiInstall($rest),
+                'migrate' => $this->handleMigrate($rest),
+                'migrate:rollback' => $this->handleMigrateRollback($rest),
+                'migrate:status' => $this->handleMigrateStatus($rest),
                 'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
                 default => $this->handleUnknown($command),
@@ -254,6 +265,9 @@ final class Application
 
         echo "Lyn dev server running at http://{$host}:{$port} ({$label}"
             . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . $reload . ")\n";
+        if ($hot && $project !== null && $rootComponent === null) {
+            echo "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
+        }
         if ($hot && $binary === null && !isset($flags['poll'])) {
             echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
         }
@@ -499,6 +513,239 @@ PHP,
         return 0;
     }
 
+    private function handleNew(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $dir = $positional[0] ?? null;
+        if ($dir === null) {
+            fwrite(STDERR, "Usage: lyn new <directory>\n");
+            return 1;
+        }
+        $created = AppScaffold::createApp($dir);
+        echo "Created full-stack Lyn app in {$dir}/:\n";
+        foreach ($created as $rel) {
+            echo "  + {$rel}\n";
+        }
+        echo "\nNext steps:\n  cd {$dir}\n  lyn serve\n  Open http://127.0.0.1:8080 and http://127.0.0.1:8080/_lyn/studio\n";
+        return 0;
+    }
+
+    private function handleMakeModel(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $name = $positional[0] ?? null;
+        if ($name === null) {
+            fwrite(STDERR, "Usage: lyn make:model <Name> [target] [--migration] [--dir=app/Models]\n");
+            return 1;
+        }
+        [$project] = $this->open($positional[1] ?? null, preferProject: true);
+        $root = $project !== null ? $project->basePath() : (getcwd() ?: '.');
+        $modelsDir = $flags['dir'] ?? ($root . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'Models');
+        $path = AppScaffold::createModel($name, $modelsDir);
+        echo "Created model: {$path}\n";
+
+        if (isset($flags['migration']) || isset($flags['m'])) {
+            $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $name));
+            $mig = AppScaffold::createMigration("create_{$snake}s_table", $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+            echo "Created migration: {$mig}\n";
+        }
+        return 0;
+    }
+
+    private function handleMakeCrud(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $model = $positional[0] ?? null;
+        if ($model === null) {
+            fwrite(STDERR, "Usage: lyn make:crud <Model> [target] [--fields=name:string,price:float] [--virtual] [--auth] [--force]\n");
+            return 1;
+        }
+        [$project] = $this->open($positional[1] ?? null, preferProject: true);
+        if ($project !== null) {
+            $project->runBootstrap();
+            $sources = $project->sources();
+            $firstDir = array_key_first($sources);
+            $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
+            $pagesDir = $project->pagesDir() ?? (($firstDir ?? ($project->basePath() . '/ui')) . '/Pages');
+            $namespace = rtrim($baseNs, '\\') . '\\Pages';
+        } else {
+            $pagesDir = (getcwd() ?: '.') . '/ui/Pages';
+            $namespace = 'App\\Ui\\Pages';
+        }
+
+        $fields = isset($flags['fields']) ? UiScaffold::parseFields($flags['fields']) : null;
+        $res = UiScaffold::generateCrud(
+            modelOrName: $model,
+            pagesDir: $pagesDir,
+            namespace: $namespace,
+            fields: $fields,
+            virtual: isset($flags['virtual']),
+            auth: isset($flags['auth']),
+            overwrite: isset($flags['force']),
+        );
+
+        echo "Generated CRUD page: {$res['path']}\n";
+        echo "  Component: {$res['component']}\n";
+        echo "  Table:     {$res['table']}\n";
+        echo "  Mode:      " . (isset($flags['virtual']) ? 'VirtualList' : 'Paginated DataTable') . "\n";
+        return 0;
+    }
+
+    private function handleUiList(): int
+    {
+        echo "Shareable Lyn UI Components:\n\n";
+        foreach (\Lyn\Ui\UiKit::catalog() as $item) {
+            echo sprintf("  %-14s v%-6s %s\n", $item['name'], $item['version'], $item['description']);
+            echo "  " . str_repeat(' ', 22) . 'Tags: ' . implode(', ', $item['tags']) . "\n\n";
+        }
+        echo "Install into your project: lyn ui:add <Component> [target]\n";
+        echo "Export your own to share:  lyn ui:export <file.lyn> [--out=dist/ui/Name.lyn-ui.json]\n";
+        echo "Install a shared bundle:   lyn ui:install <bundle.lyn-ui.json> [target]\n";
+        return 0;
+    }
+
+    private function handleUiAdd(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $name = $positional[0] ?? null;
+        if ($name === null) {
+            fwrite(STDERR, "Usage: lyn ui:add <Component> [target] [--force]\n");
+            return 1;
+        }
+        [$destDir, $namespace] = $this->componentsTarget($positional[1] ?? null);
+        $path = \Lyn\Ui\UiKit::add($name, $destDir, $namespace, overwrite: isset($flags['force']));
+        echo "Added UI component: {$path} (namespace {$namespace})\n";
+        return 0;
+    }
+
+    private function handleUiExport(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $file = $positional[0] ?? null;
+        if ($file === null) {
+            fwrite(STDERR, "Usage: lyn ui:export <file.lyn> [--out=path.lyn-ui.json] [--version=1.0.0] [--author=...] [--description=...]\n");
+            return 1;
+        }
+        $name = $flags['name'] ?? basename($file, '.lyn');
+        $out = $flags['out'] ?? ((getcwd() ?: '.') . '/dist/ui/' . $name . '.lyn-ui.json');
+        $meta = array_filter([
+            'name' => $name,
+            'version' => $flags['version'] ?? null,
+            'author' => $flags['author'] ?? null,
+            'description' => $flags['description'] ?? null,
+            'tags' => isset($flags['tags']) ? array_map('trim', explode(',', $flags['tags'])) : null,
+        ], static fn (mixed $v): bool => $v !== null);
+
+        $bundle = \Lyn\Ui\UiKit::export($file, $out, $meta);
+        echo "Exported shareable UI bundle: {$out}\n";
+        echo '  Components: ' . implode(', ', $bundle['components']) . "\n";
+        return 0;
+    }
+
+    private function handleUiInstall(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $bundle = $positional[0] ?? null;
+        if ($bundle === null) {
+            fwrite(STDERR, "Usage: lyn ui:install <bundle.lyn-ui.json> [target] [--force]\n");
+            return 1;
+        }
+        [$destDir, $namespace] = $this->componentsTarget($positional[1] ?? null);
+        $path = \Lyn\Ui\UiKit::install($bundle, $destDir, $namespace, overwrite: isset($flags['force']));
+        echo "Installed UI component: {$path} (namespace {$namespace})\n";
+        return 0;
+    }
+
+    /** @return array{0: string, 1: string} [destDir, namespace] */
+    private function componentsTarget(?string $target): array
+    {
+        [$project] = $this->open($target, preferProject: true);
+        if ($project !== null) {
+            $sources = $project->sources();
+            $firstDir = array_key_first($sources);
+            $baseDir = $firstDir ?? ($project->basePath() . '/ui');
+            $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
+            return [rtrim($baseDir, '/\\') . '/Components', rtrim($baseNs, '\\') . '\\Components'];
+        }
+        return [(getcwd() ?: '.') . '/ui/Components', 'App\\Ui\\Components'];
+    }
+
+    private function handleMakeMigration(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $name = $positional[0] ?? null;
+        if ($name === null) {
+            fwrite(STDERR, "Usage: lyn make:migration <name> [target] [--dir=database/migrations]\n");
+            return 1;
+        }
+        $dir = $flags['dir'] ?? $this->migrationsDir($positional[1] ?? null);
+        $path = AppScaffold::createMigration($name, $dir);
+        echo "Created migration: {$path}\n";
+        return 0;
+    }
+
+    private function handleMigrate(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $migrator = $this->openMigrator($positional[0] ?? null, $flags['dir'] ?? null);
+        $applied = $migrator->migrate();
+        if ($applied === []) {
+            echo "Nothing to migrate.\n";
+            return 0;
+        }
+        foreach ($applied as $m) {
+            echo "  Migrated: {$m}\n";
+        }
+        return 0;
+    }
+
+    private function handleMigrateRollback(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $migrator = $this->openMigrator($positional[0] ?? null, $flags['dir'] ?? null);
+        $steps = max(1, (int) ($flags['steps'] ?? 1));
+        $rolled = $migrator->rollback($steps);
+        if ($rolled === []) {
+            echo "Nothing to roll back.\n";
+            return 0;
+        }
+        foreach ($rolled as $m) {
+            echo "  Rolled back: {$m}\n";
+        }
+        return 0;
+    }
+
+    private function handleMigrateStatus(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $migrator = $this->openMigrator($positional[0] ?? null, $flags['dir'] ?? null);
+        $rows = $migrator->status();
+        if ($rows === []) {
+            echo "No migrations found.\n";
+            return 0;
+        }
+        foreach ($rows as $r) {
+            $batch = $r['batch'] !== null ? "batch {$r['batch']}" : 'pending';
+            echo sprintf("  [%-7s] %s (%s)\n", $r['status'], $r['migration'], $batch);
+        }
+        return 0;
+    }
+
+    private function openMigrator(?string $target, ?string $dir): \Lyn\Db\Migrator
+    {
+        [$project] = $this->open($target, preferProject: true, requireProject: true);
+        $project->runBootstrap();
+        $migrationsDir = $dir ?? ($project->basePath() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        return new \Lyn\Db\Migrator($migrationsDir);
+    }
+
+    private function migrationsDir(?string $target): string
+    {
+        [$project] = $this->open($target, preferProject: true);
+        $root = $project !== null ? $project->basePath() : (getcwd() ?: '.');
+        return $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+    }
+
     private function handleHelp(): int
     {
         echo <<<TEXT
@@ -533,6 +780,30 @@ Usage:
 
   lyn clear [target]
       Delete the compiled cache.
+
+  lyn new <directory>
+      Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, and Lyn Studio).
+
+  lyn migrate [target] [--dir=database/migrations]
+      Run pending database migrations.
+
+  lyn migrate:rollback [target] [--steps=1]
+      Roll back the last migration batch(es).
+
+  lyn migrate:status [target]
+      Show the status of every migration.
+
+  lyn make:model <Name> [target] [--migration]
+      Create a Lyn ORM Model in app/Models/ (and optionally its migration).
+
+  lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]
+      Generate a full-stack database CRUD page (Paginated DataTable or VirtualList) from a Model or --fields.
+
+  lyn ui:list | ui:add <Component> | ui:export <file.lyn> | ui:install <bundle.lyn-ui.json>
+      Browse, add, export, and install shareable `.lyn` UI library components (DataTable, Pagination, VirtualList, CrudPanel).
+
+  lyn make:migration <name> [target]
+      Create a timestamped migration file in database/migrations/.
 
   lyn make <Folder/Name> [target] [--island]
       Create a component file in the first source directory, with the namespace its folder maps to.

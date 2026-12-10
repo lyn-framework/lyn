@@ -1,0 +1,164 @@
+# Database, Migrations & ORM
+
+Lyn ships a zero-dependency PDO database layer (`Lyn\Db\Db`), a SQL-injection-hardened fluent query builder (`Lyn\Db\Query`), cross-driver schema migrations (`Schema`, `Migrator`), and an Active Record ORM (`Model`, `ModelQuery`, `Relation`). It works with SQLite, MySQL, and PostgreSQL.
+
+## Connecting
+
+Connect once in your `bootstrap` file (referenced by `"bootstrap": "app/boot.php"` in `lyn.json`):
+
+```php
+use Lyn\Config\Env;
+use Lyn\Db\Db;
+
+Env::load(__DIR__ . '/../.env');
+Db::connect((string) Env::get('DB_DSN', 'sqlite:' . __DIR__ . '/../database/app.sqlite'));
+```
+
+SQLite connections automatically enable `PRAGMA foreign_keys = ON`, `busy_timeout = 5000`, and `journal_mode = WAL` (for file databases) and create missing parent directories.
+
+Named connections are supported via `Db::connect($dsn, $user, $pass, name: 'analytics')` and `Db::table('events', 'analytics')`.
+
+### Raw queries & nested transactions
+
+```php
+$rows = Db::select('SELECT * FROM users WHERE active = ?', [1]);
+$one  = Db::selectOne('SELECT * FROM users WHERE id = ?', [$id]);
+$n    = Db::statement('UPDATE users SET active = 0 WHERE id = ?', [$id]);
+
+// Nested transactions use SQL SAVEPOINTs automatically
+Db::transaction(function () use ($orderId): void {
+    Db::table('orders')->where('id', $orderId)->update(['status' => 'paid']);
+    Db::transaction(function () use ($orderId): void {
+        Db::table('ledger')->insert(['order_id' => $orderId, 'amount' => 100]);
+    });
+});
+```
+
+## Fluent Query Builder
+
+Use `Db::table('users')` or the `db('users')` helper. Every table and column identifier is strictly validated against SQL injection, and all values use PDO prepared statements.
+
+```php
+$active = db('users')
+    ->select('id', 'name', 'email')
+    ->where('active', 1)
+    ->where(fn ($q) => $q->where('role', 'admin')->orWhere('score', '>=', 100))
+    ->whereNotNull('verified_at')
+    ->orderBy('id', 'DESC')
+    ->paginate(perPage: 20, page: 1);
+// ['items' => [...], 'total' => ..., 'page' => 1, 'perPage' => 20, 'lastPage' => ..., 'hasMore' => ...]
+```
+
+Supported methods:
+- **Clauses**: `select()`, `distinct()`, `where()`, `orWhere()`, `whereIn()` (safely emits `1 = 0` on empty arrays), `whereNotIn()`, `whereNull()`, `whereNotNull()`, `join()`, `leftJoin()`, `groupBy()`, `orderBy()`, `limit()`, `offset()`.
+- **Reads**: `get()`, `first()`, `find($id)`, `value($col)`, `pluck($col, $key)`, `count()`, `exists()`, `paginate($perPage, $page)`.
+- **Writes**: `insert($rowOrRows)`, `insertGetId($row)`, `update($data)`, `increment($col, $n)`, `decrement($col, $n)`, `upsert($data, $uniqueBy, $updateCols)`, `delete()`.
+
+## Schema & Migrations
+
+Generate a migration:
+
+```bash
+php bin/lyn make:migration create_posts_table
+```
+
+```php
+<?php
+
+use Lyn\Db\Schema;
+use Lyn\Db\Table;
+
+return [
+    'up' => static function (): void {
+        Schema::create('posts', static function (Table $t): void {
+            $t->id();
+            $t->integer('user_id');
+            $t->string('title');
+            $t->text('body');
+            $t->boolean('published')->default(false);
+            $t->json('meta')->nullable();
+            $t->timestamps();
+            $t->timestamp('deleted_at')->nullable();
+            $t->foreign('user_id', 'users', 'id', 'CASCADE');
+            $t->index('user_id');
+        }, ifNotExists: true);
+    },
+    'down' => static function (): void {
+        Schema::dropIfExists('posts');
+    },
+];
+```
+
+Plain `.sql` migrations are also supported (use a `-- down` comment line to separate rollback SQL).
+
+Run migrations from the CLI (or with one click from [Lyn Studio](studio.md)):
+
+```bash
+php bin/lyn migrate
+php bin/lyn migrate:status
+php bin/lyn migrate:rollback --steps=1
+```
+
+## Lyn ORM (`Lyn\Db\Model`)
+
+Generate a model (and optional migration):
+
+```bash
+php bin/lyn make:model Post --migration
+```
+
+```php
+<?php
+
+declare(strict_types=1);
+
+namespace App\Models;
+
+use Lyn\Db\Model;
+use Lyn\Db\Relation;
+
+final class User extends Model
+{
+    protected static array $fillable = ['name', 'email', 'password', 'meta'];
+    protected static array $hidden = ['password'];
+    protected static array $casts = ['is_admin' => 'bool', 'meta' => 'json'];
+    protected static bool $softDeletes = true;
+
+    public function profile(): Relation { return $this->hasOne(Profile::class); }
+    public function posts(): Relation { return $this->hasMany(Post::class); }
+}
+
+final class Post extends Model
+{
+    protected static array $fillable = ['user_id', 'title', 'body'];
+
+    public function author(): Relation { return $this->belongsTo(User::class, 'user_id'); }
+    public function comments(): Relation { return $this->hasMany(Comment::class); }
+    public function tags(): Relation { return $this->belongsToMany(Tag::class, 'post_tag'); }
+}
+```
+
+### Key ORM features
+
+- **Mass-assignment protection**: `$fillable` allow-list (or `$guarded = ['id']` when `$fillable` is empty) silently strips disallowed columns in `fill()`, `create()`, and `update()`.
+- **Safe JSON serialization**: `Model` implements `JsonSerializable`. `$hidden` columns are automatically omitted in `toArray()` and `json_encode($model)`, keeping passwords out of `.lyn` component props and JSON APIs.
+- **Typed casts**: `int`, `float`, `bool`, `string`, `array`, `json` cast on read and serialize automatically on write.
+- **Dirty tracking**: `$user->isDirty()`, `$user->getDirty()`, `$user->getOriginal()`. `save()` emits no SQL if clean and updates only changed columns.
+- **Automatic 404s**: `User::findOrFail($id)` and `->firstOrFail()` throw `RpcError('User not found', 404)`, which pages, JSON endpoints, and server functions translate to HTTP 404 automatically.
+- **Soft deletes**: set `protected static bool $softDeletes = true;` to scope queries to `deleted_at IS NULL`, with `withTrashed()`, `onlyTrashed()`, `$model->restore()`, and `$model->forceDelete()`.
+- **Lifecycle hooks**: override `creating()`, `created()`, `updating()`, `updated()`, `deleting()`, or `deleted()`.
+
+### Relationships & N+1-free eager loading
+
+```php
+// Batched eager loading (supports nested dot notation — constant query count, zero N+1)
+$users = User::with('profile', 'posts.comments', 'posts.tags')
+    ->where('is_admin', false)
+    ->latest()
+    ->paginate(20, $page);
+
+// Many-to-many pivot helpers
+$post->tags()->attach([$tagA->getKey(), $tagB->getKey()]); // deduplicates automatically
+$post->tags()->detach($tagA->getKey());
+$post->tags()->sync([$tagB->getKey(), $tagC->getKey()]);   // transactional replace
+```

@@ -1,0 +1,187 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Ui;
+
+/**
+ * Browser-safe filter for CrudPanel.
+ *
+ * @param list<array<string, mixed>> $rows
+ * @param list<array{key: string, label: string}> $columns
+ * @return list<array<string, mixed>>
+ */
+function cp_filter(array $rows, array $columns, string $q): array
+{
+    $needle = strtolower(trim($q));
+    if ($needle === '') {
+        return $rows;
+    }
+    $out = [];
+    foreach ($rows as $row) {
+        foreach ($columns as $c) {
+            if (str_contains(strtolower((string) ($row[$c['key']] ?? '')), $needle)) {
+                $out[] = $row;
+                break;
+            }
+        }
+    }
+    return $out;
+}
+
+/**
+ * Shareable interactive CRUD Panel component (Create, Read, Update, Delete, Search & Pagination).
+ * Use standalone for prototyping or pair with `lyn make:crud <Model>` for full database persistence.
+ *
+ * @param list<array{key: string, label: string, required?: bool}> $columns
+ * @param list<array<string, mixed>> $initialRows
+ */
+function CrudPanel(
+    string $title,
+    array $columns,
+    array $initialRows = [],
+    int $perPage = 10,
+): mixed {
+    $rows = state($initialRows);
+    $nextId = state(count($initialRows) + 1);
+    $search = state('');
+    $page = state(1);
+    $editingId = state(0);
+    $showForm = state(false);
+    $draft = state([]);
+    $error = state('');
+
+    $filtered = cp_filter($rows, $columns, $search);
+    $total = count($filtered);
+    $lastPage = max(1, (int) ceil($total / max(1, $perPage)));
+    $curPage = max(1, min($lastPage, $page));
+    $visible = array_slice($filtered, ($curPage - 1) * $perPage, $perPage);
+
+    return (
+        <section style="font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+                <strong style="font-size:16px">{$title}</strong>
+                <div style="display:flex;gap:8px;align-items:center">
+                    <input
+                        type="search"
+                        value={$search}
+                        placeholder="Search..."
+                        onInput={(e) => { $search = e.target.value; $page = 1; }}
+                        style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit"
+                    />
+                    <button
+                        onClick={() => { $editingId = 0; $draft = []; $error = ''; $showForm = true; }}
+                        style="padding:7px 12px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer"
+                    >+ New</button>
+                </div>
+            </div>
+
+            {$showForm ? (
+                <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+                        <strong>{$editingId > 0 ? ('Edit #' . $editingId) : 'Create New'}</strong>
+                        <button onClick={() => $showForm = false} style="background:none;border:none;cursor:pointer;color:#64748b">✕</button>
+                    </div>
+                    {$error !== '' ? <p style="color:#dc2626;margin:0 0 8px;font-size:13px">{$error}</p> : null}
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px">
+                        {array_map(fn (array $col) => (
+                            <label key={$col['key']} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
+                                <span>{$col['label']}</span>
+                                <input
+                                    value={(string) ($draft[$col['key']] ?? '')}
+                                    onInput={(e) => {
+                                        $next = $draft;
+                                        $next[$col['key']] = e.target.value;
+                                        $draft = $next;
+                                    }}
+                                    style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff"
+                                />
+                            </label>
+                        ), $columns)}
+                    </div>
+                    <div style="display:flex;gap:8px">
+                        <button
+                            onClick={() => {
+                                $err = '';
+                                foreach ($columns as $c) {
+                                    if (!empty($c['required']) && trim((string) ($draft[$c['key']] ?? '')) === '') {
+                                        $err = $c['label'] . ' is required.';
+                                        break;
+                                    }
+                                }
+                                if ($err !== '') {
+                                    $error = $err;
+                                    return;
+                                }
+                                if ($editingId > 0) {
+                                    $updated = [];
+                                    foreach ($rows as $r) {
+                                        if ((int) ($r['id'] ?? 0) === $editingId) {
+                                            $updated[] = ['id' => $editingId] + $draft;
+                                        } else {
+                                            $updated[] = $r;
+                                        }
+                                    }
+                                    $rows = $updated;
+                                } else {
+                                    $rows = [...$rows, ['id' => $nextId] + $draft];
+                                    $nextId = $nextId + 1;
+                                }
+                                $showForm = false;
+                                $error = '';
+                            }}
+                            style="padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer"
+                        >Save</button>
+                        <button onClick={() => $showForm = false} style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Cancel</button>
+                    </div>
+                </div>
+            ) : null}
+
+            <div style="overflow-x:auto">
+                <table style="width:100%;border-collapse:collapse;font-size:13px">
+                    <thead>
+                        <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+                            {array_map(fn (array $col) => (
+                                <th key={$col['key']} style="padding:10px 14px;text-align:left;color:#475569">{$col['label']}</th>
+                            ), $columns)}
+                            <th style="padding:10px 14px;text-align:right;color:#475569">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {count($visible) === 0
+                            ? <tr><td colspan={count($columns) + 1} style="padding:20px;text-align:center;color:#64748b">No records yet.</td></tr>
+                            : array_map(fn (array $row) => (
+                                <tr key={$row['id'] ?? json_encode($row)} style="border-bottom:1px solid #f1f5f9">
+                                    {array_map(fn (array $col) => (
+                                        <td key={$col['key']} style="padding:10px 14px">{(string) ($row[$col['key']] ?? '')}</td>
+                                    ), $columns)}
+                                    <td style="padding:10px 14px;text-align:right;white-space:nowrap">
+                                        <button
+                                            onClick={() => { $editingId = (int) ($row['id'] ?? 0); $draft = $row; $error = ''; $showForm = true; }}
+                                            style="padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:6px"
+                                        >Edit</button>
+                                        <button
+                                            onClick={() => {
+                                                $rid = (int) ($row['id'] ?? 0);
+                                                $rows = array_values(array_filter($rows, fn ($r) => (int) ($r['id'] ?? 0) !== $rid));
+                                            }}
+                                            style="padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer"
+                                        >Delete</button>
+                                    </td>
+                                </tr>
+                            ), $visible)}
+                    </tbody>
+                </table>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+                <span style="color:#64748b">{$total} total</span>
+                <div style="display:flex;gap:8px;align-items:center">
+                    <button disabled={$curPage <= 1} onClick={() => $page = max(1, $curPage - 1)} style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Prev</button>
+                    <span>{$curPage} / {$lastPage}</span>
+                    <button disabled={$curPage >= $lastPage} onClick={() => $page = min($lastPage, $curPage + 1)} style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Next</button>
+                </div>
+            </div>
+        </section>
+    );
+}

@@ -46,10 +46,11 @@ final class ComponentContext
     /**
      * $var = context('cart', []): state shared by every component that names the context. On the server it
      * holds the value the app set (Context::set) or the first default; in the browser, one value per page.
+     * Access policies (serverOnly, allow, guard, strict) are enforced for $this->componentName.
      */
     public function context(string $name, string $key, mixed $default = null): mixed
     {
-        return $this->state($name, \Lyn\Context::use($key, $default));
+        return $this->state($name, \Lyn\Context::use($key, $default, $this->componentName));
     }
 
     /**

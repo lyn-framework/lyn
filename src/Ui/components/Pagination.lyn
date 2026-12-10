@@ -1,0 +1,60 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Ui;
+
+/**
+ * Reusable windowed Pagination component for server-rendered and SPA-navigated Lyn pages.
+ *
+ * @param int $page Current 1-based page number
+ * @param int $lastPage Total number of pages (>= 1)
+ * @param int $total Total matching records
+ * @param int $perPage Items per page
+ * @param string $baseUrl URL prefix ending with the page parameter, e.g. '/posts?page='
+ */
+function Pagination(
+    int $page,
+    int $lastPage,
+    int $total,
+    int $perPage = 20,
+    string $baseUrl = '?page=',
+): mixed {
+    $page = max(1, min($lastPage, $page));
+    $from = $total === 0 ? 0 : (($page - 1) * $perPage + 1);
+    $to = min($total, $page * $perPage);
+
+    $start = max(1, $page - 2);
+    $end = min($lastPage, $page + 2);
+    $pages = $lastPage >= 1 ? range($start, $end) : [1];
+
+    return (
+        <nav aria-label="Pagination" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 0;font:13px/1.4 ui-sans-serif,system-ui,sans-serif">
+            <span style="color:#64748b">
+                Showing <strong>{$from}</strong>–<strong>{$to}</strong> of <strong>{$total}</strong>
+            </span>
+            <div style="display:flex;align-items:center;gap:6px">
+                {$page > 1
+                    ? <a href={$baseUrl . ($page - 1)} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:inherit">Prev</a>
+                    : <span style="padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;color:#94a3b8">Prev</span>}
+                {$start > 1 ? <a href={$baseUrl . '1'} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:inherit">1</a> : null}
+                {$start > 2 ? <span style="padding:0 4px;color:#94a3b8">…</span> : null}
+                {array_map(fn (int $p) => (
+                    <a
+                        key={$p}
+                        href={$baseUrl . $p}
+                        aria-current={$p === $page ? 'page' : null}
+                        style={$p === $page
+                            ? 'padding:6px 10px;border:1px solid #10b981;background:#10b981;color:#fff;border-radius:6px;text-decoration:none;font-weight:600'
+                            : 'padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:inherit'}
+                    >{$p}</a>
+                ), $pages)}
+                {$end < $lastPage - 1 ? <span style="padding:0 4px;color:#94a3b8">…</span> : null}
+                {$end < $lastPage ? <a href={$baseUrl . $lastPage} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:inherit">{$lastPage}</a> : null}
+                {$page < $lastPage
+                    ? <a href={$baseUrl . ($page + 1)} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:inherit">Next</a>
+                    : <span style="padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;color:#94a3b8">Next</span>}
+            </div>
+        </nav>
+    );
+}

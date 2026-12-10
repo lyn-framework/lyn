@@ -81,6 +81,24 @@ final class Pages
      */
     public function render(RouteTable $routes, string $path, string $component, array $props, array $layouts, int $status = 200): Response
     {
+        // Enforce #[Auth], #[RateLimit], and #[Middleware] on the page component before rendering
+        if (!function_exists($component)) {
+            $this->islands->project()->requireSymbol($component);
+        }
+        if (function_exists($component)) {
+            $ref = new \ReflectionFunction($component);
+            $req = new \Lyn\Http\Request('GET', $path, [], [], '', [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
+            return \Lyn\Http\Attributes::wrapHttp($ref, $req, fn (): Response => $this->renderDocument($routes, $path, $component, $props, $layouts, $status), isPage: true);
+        }
+        return $this->renderDocument($routes, $path, $component, $props, $layouts, $status);
+    }
+
+    /**
+     * @param array<string, mixed> $props
+     * @param list<string> $layouts outermost first
+     */
+    private function renderDocument(RouteTable $routes, string $path, string $component, array $props, array $layouts, int $status = 200): Response
+    {
         Page::begin($routes, $path);
         if ($status !== 200) {
             Page::status($status);

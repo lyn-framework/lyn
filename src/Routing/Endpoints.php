@@ -156,7 +156,38 @@ final class Endpoints
         try {
             $this->islands->project()->requireSymbol($endpoint->function);
             $ref = new ReflectionFunction($endpoint->function);
-            $result = $ref->invokeArgs(ServerRegistry::bindNamed($label, $ref, $args));
+            $req = new \Lyn\Http\Request($endpoint->method, $endpoint->path, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
+            return \Lyn\Http\Attributes::wrapHttp($ref, $req, function () use ($label, $ref, $args, $endpoint): Response {
+                try {
+                    $result = $ref->invokeArgs(ServerRegistry::bindNamed($label, $ref, $args));
+                } catch (RpcError $e) {
+                    return self::rpcError($e);
+                } catch (Throwable $e) {
+                    $mapped = ServerRegistry::mapException($e);
+                    if ($mapped !== null) {
+                        return self::rpcError($mapped);
+                    }
+                    ServerRegistry::report($e, $endpoint->function);
+                    return self::error(500, ServerRegistry::isDebug()
+                        ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
+                        : 'Internal Server Error');
+                }
+
+                if ($result instanceof Response) {
+                    return $result;
+                }
+                if ($result === null) {
+                    return new Response(204, ['Cache-Control' => 'no-store'], '');
+                }
+                try {
+                    return Response::json($result);
+                } catch (JsonException $e) {
+                    ServerRegistry::report($e, $endpoint->function);
+                    return self::error(500, ServerRegistry::isDebug()
+                        ? "The return value of {$endpoint->function}() can't be encoded as JSON: {$e->getMessage()}"
+                        : 'Internal Server Error');
+                }
+            }, isPage: false);
         } catch (RpcError $e) {
             return self::rpcError($e);
         } catch (Throwable $e) {
@@ -167,21 +198,6 @@ final class Endpoints
             ServerRegistry::report($e, $endpoint->function);
             return self::error(500, ServerRegistry::isDebug()
                 ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
-                : 'Internal Server Error');
-        }
-
-        if ($result instanceof Response) {
-            return $result;
-        }
-        if ($result === null) {
-            return new Response(204, ['Cache-Control' => 'no-store'], '');
-        }
-        try {
-            return Response::json($result);
-        } catch (JsonException $e) {
-            ServerRegistry::report($e, $endpoint->function);
-            return self::error(500, ServerRegistry::isDebug()
-                ? "The return value of {$endpoint->function}() can't be encoded as JSON: {$e->getMessage()}"
                 : 'Internal Server Error');
         }
     }

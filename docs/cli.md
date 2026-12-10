@@ -3,6 +3,9 @@
 Commands take a project (a directory, or a `lyn.json`; the current directory's by default) or a single file.
 
 ```bash
+# Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, Pages, Lyn Studio)
+./bin/lyn new my-app
+
 # Every problem in every file, with file:line:column; exit code 1 if any.
 # --format=github turns them into annotations on the pull request; --format=json for other tools.
 ./bin/lyn check examples/team-app
@@ -11,14 +14,21 @@ Commands take a project (a directory, or a `lyn.json`; the current directory's b
 # handlers that call it
 ./bin/lyn list examples/site
 
-# Development server: hot reloading (saved files update open pages, which keep their state), server function
-# errors in the browser console, components' code with source maps to the .lyn files (breakpoints, debugger;).
+# Development server: hot reloading (saved files update open pages, which keep their state), Lyn Studio UI
+# at /_lyn/studio, dev error page, server function errors in the browser console, and source maps to .lyn files.
 # A project with pages or endpoints is served whole, with public/ for static files; otherwise --root=App is
 # rendered at /.
 ./bin/lyn serve examples/site --port=8080
 
-# New component file in the right folder with the right namespace
+# Database migrations
+./bin/lyn migrate
+./bin/lyn migrate:status
+./bin/lyn migrate:rollback --steps=1
+
+# Generators: component, ORM model (with optional migration), migration
 ./bin/lyn make Cart/LineItem examples/team-app --island
+./bin/lyn make:model Post --migration
+./bin/lyn make:migration create_posts_table
 
 # Production: compile everything and freeze the cache; clear to undo
 ./bin/lyn cache examples/team-app

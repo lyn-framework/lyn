@@ -13,6 +13,9 @@ To read it locally, run `php bin/lyn serve docs/site` and open http://127.0.0.1:
 
 - [Pages and navigation](pages.md): file-based URLs, `#[Route]`, layouts, SSR then SPA.
 - [JSON endpoints](endpoints.md): `#[Route]` on a function, for mobile apps, partners and scripts.
+- [Database, Migrations & ORM](database.md): `Db`, hardened `Query` builder, `Schema`, `Migrator`, and `Model` ORM with N+1-free eager loading.
+- [Config, Validation, Auth & Middleware](auth-and-middleware.md): `.env`, `validate()`, `Session`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, `Cors`.
+- [Lyn Studio & Dev Error Page](studio.md): `/_lyn/studio` management UI (RPC playground, Account Impersonation, Middleware matrix, DB/Migrations, SQL profiler, Diagnostics).
 - [Context](context.md): values every component can reach, and state every island shares.
 - [Projects: many files, many people](projects.md): `lyn.json`, namespaces, cross-file checks.
 - [Lyn for large teams](teams.md): folder ownership, reviewing server functions, CI.
@@ -22,7 +25,7 @@ To read it locally, run `php bin/lyn serve docs/site` and open http://127.0.0.1:
 
 - [Lyn in Laravel](laravel.md): Blade, pages as routes, middleware, validation, configuration.
 - [Running Lyn without a framework](standalone.md): your own `index.php`, and keeping server functions safe.
-- [The `lyn` command](cli.md): `check`, `list`, `serve`, `build`, `cache`, `make`, `compile`, `hmr`.
+- [The `lyn` command](cli.md): `new`, `check`, `list`, `serve`, `migrate`, `make`, `make:model`, `make:migration`, `build`, `cache`, `compile`, `hmr`.
 
 ## Reference
 

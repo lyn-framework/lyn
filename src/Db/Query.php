@@ -1,0 +1,549 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Db;
+
+use Closure;
+use InvalidArgumentException;
+
+/**
+ * SQL-injection-hardened fluent query builder.
+ *
+ * Every table and column identifier is strictly validated; every value is bound via PDO prepared statements.
+ */
+final class Query
+{
+    private const OPERATORS = ['=', '!=', '<>', '<', '<=', '>', '>=', 'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE'];
+
+    /** @var list<string> */
+    private array $columns = ['*'];
+
+    private bool $distinct = false;
+
+    /** @var list<array{type: string, table: string, first: string, op: string, second: string}> */
+    private array $joins = [];
+
+    /** @var list<array{bool: string, sql: string, bindings: list<mixed>}> */
+    private array $wheres = [];
+
+    /** @var list<string> */
+    private array $groups = [];
+
+    /** @var list<array{column: string, direction: string}> */
+    private array $orders = [];
+
+    private ?int $limitValue = null;
+    private ?int $offsetValue = null;
+    private ?string $lockMode = null;
+
+    public function __construct(
+        private readonly string $table,
+        private readonly string $connection = 'default',
+    ) {
+        // Validate table name immediately
+        Db::quoteIdentifier($table, $connection);
+    }
+
+    /**
+     * @param string|list<string> $columns
+     */
+    public function select(string|array ...$columns): self
+    {
+        $list = [];
+        foreach ($columns as $col) {
+            if (is_array($col)) {
+                foreach ($col as $c) {
+                    $list[] = $c;
+                }
+            } else {
+                $list[] = $col;
+            }
+        }
+        $clone = clone $this;
+        $clone->columns = $list === [] ? ['*'] : $list;
+        return $clone;
+    }
+
+    public function distinct(): self
+    {
+        $clone = clone $this;
+        $clone->distinct = true;
+        return $clone;
+    }
+
+    /**
+     * Adds a WHERE condition:
+     *   ->where('status', 'active')
+     *   ->where('age', '>=', 18)
+     *   ->where(fn(Query $q) => $q->where('a', 1)->orWhere('b', 2))
+     */
+    public function where(string|Closure $column, mixed $operator = null, mixed $value = null, string $boolean = 'AND'): self
+    {
+        $bool = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
+        $clone = clone $this;
+
+        if ($column instanceof Closure) {
+            $sub = new self($this->table, $this->connection);
+            $returned = $column($sub);
+            if ($returned instanceof self) {
+                $sub = $returned;
+            }
+            if ($sub->wheres !== []) {
+                [$subSql, $subBindings] = $sub->compileWheres();
+                $clone->wheres[] = ['bool' => $bool, 'sql' => '(' . $subSql . ')', 'bindings' => $subBindings];
+            }
+            return $clone;
+        }
+
+        if (func_num_args() === 2) {
+            $value = $operator;
+            $operator = '=';
+        }
+
+        $op = strtoupper(trim((string) $operator));
+        if (!in_array($op, self::OPERATORS, true)) {
+            throw new InvalidArgumentException("Unsupported SQL operator: '{$operator}'");
+        }
+
+        $qCol = Db::quoteIdentifier($column, $this->connection);
+        if ($value === null && ($op === '=' || $op === '!=' || $op === '<>')) {
+            $clone->wheres[] = ['bool' => $bool, 'sql' => $qCol . ($op === '=' ? ' IS NULL' : ' IS NOT NULL'), 'bindings' => []];
+            return $clone;
+        }
+
+        $clone->wheres[] = ['bool' => $bool, 'sql' => "{$qCol} {$op} ?", 'bindings' => [$value]];
+        return $clone;
+    }
+
+    public function orWhere(string|Closure $column, mixed $operator = null, mixed $value = null): self
+    {
+        if (func_num_args() === 2 && is_string($column)) {
+            return $this->where($column, '=', $operator, 'OR');
+        }
+        return $this->where($column, $operator, $value, 'OR');
+    }
+
+    /** @param list<mixed> $values */
+    public function whereIn(string $column, array $values, string $boolean = 'AND', bool $not = false): self
+    {
+        $bool = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
+        $clone = clone $this;
+        $qCol = Db::quoteIdentifier($column, $this->connection);
+
+        if ($values === []) {
+            // Safe SQL for empty list: IN () is a syntax error in SQL
+            $clone->wheres[] = ['bool' => $bool, 'sql' => $not ? '1 = 1' : '1 = 0', 'bindings' => []];
+            return $clone;
+        }
+
+        $values = array_values($values);
+        $placeholders = implode(', ', array_fill(0, count($values), '?'));
+        $op = $not ? 'NOT IN' : 'IN';
+        $clone->wheres[] = ['bool' => $bool, 'sql' => "{$qCol} {$op} ({$placeholders})", 'bindings' => $values];
+        return $clone;
+    }
+
+    /** @param list<mixed> $values */
+    public function whereNotIn(string $column, array $values, string $boolean = 'AND'): self
+    {
+        return $this->whereIn($column, $values, $boolean, true);
+    }
+
+    public function whereNull(string $column, string $boolean = 'AND', bool $not = false): self
+    {
+        $bool = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
+        $clone = clone $this;
+        $qCol = Db::quoteIdentifier($column, $this->connection);
+        $clone->wheres[] = ['bool' => $bool, 'sql' => $qCol . ($not ? ' IS NOT NULL' : ' IS NULL'), 'bindings' => []];
+        return $clone;
+    }
+
+    public function whereNotNull(string $column, string $boolean = 'AND'): self
+    {
+        return $this->whereNull($column, $boolean, true);
+    }
+
+    public function join(string $table, string $first, string $operator, string $second, string $type = 'INNER'): self
+    {
+        $op = strtoupper(trim($operator));
+        if (!in_array($op, self::OPERATORS, true)) {
+            throw new InvalidArgumentException("Unsupported join operator: '{$operator}'");
+        }
+        $type = strtoupper($type);
+        if (!in_array($type, ['INNER', 'LEFT', 'RIGHT', 'CROSS'], true)) {
+            throw new InvalidArgumentException("Unsupported join type: '{$type}'");
+        }
+        $clone = clone $this;
+        $clone->joins[] = [
+            'type' => $type,
+            'table' => Db::quoteIdentifier($table, $this->connection),
+            'first' => Db::quoteIdentifier($first, $this->connection),
+            'op' => $op,
+            'second' => Db::quoteIdentifier($second, $this->connection),
+        ];
+        return $clone;
+    }
+
+    public function leftJoin(string $table, string $first, string $operator, string $second): self
+    {
+        return $this->join($table, $first, $operator, $second, 'LEFT');
+    }
+
+    public function groupBy(string ...$columns): self
+    {
+        $clone = clone $this;
+        foreach ($columns as $col) {
+            $clone->groups[] = Db::quoteIdentifier($col, $this->connection);
+        }
+        return $clone;
+    }
+
+    public function orderBy(string $column, string $direction = 'ASC'): self
+    {
+        $dir = strtoupper(trim($direction));
+        if ($dir !== 'ASC' && $dir !== 'DESC') {
+            throw new InvalidArgumentException("Order direction must be ASC or DESC, got '{$direction}'");
+        }
+        $clone = clone $this;
+        $clone->orders[] = ['column' => Db::quoteIdentifier($column, $this->connection), 'direction' => $dir];
+        return $clone;
+    }
+
+    public function limit(int $limit): self
+    {
+        if ($limit < 0) {
+            throw new InvalidArgumentException('Limit must be non-negative');
+        }
+        $clone = clone $this;
+        $clone->limitValue = $limit;
+        return $clone;
+    }
+
+    public function offset(int $offset): self
+    {
+        if ($offset < 0) {
+            throw new InvalidArgumentException('Offset must be non-negative');
+        }
+        $clone = clone $this;
+        $clone->offsetValue = $offset;
+        return $clone;
+    }
+
+    /**
+     * Pessimistic row-level exclusive lock (emits `FOR UPDATE` on MySQL/PostgreSQL;
+     * on SQLite pair with `Db::transaction(..., immediate: true)`).
+     */
+    public function lockForUpdate(): self
+    {
+        $clone = clone $this;
+        $clone->lockMode = 'FOR UPDATE';
+        return $clone;
+    }
+
+    /**
+     * Pessimistic row-level shared lock (emits `FOR SHARE` on PostgreSQL/MySQL 8+).
+     */
+    public function sharedLock(): self
+    {
+        $clone = clone $this;
+        $clone->lockMode = 'FOR SHARE';
+        return $clone;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function get(): array
+    {
+        [$sql, $bindings] = $this->toSql();
+        return Db::select($sql, $bindings, $this->connection);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function first(): ?array
+    {
+        $rows = $this->limit(1)->get();
+        return $rows[0] ?? null;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function find(int|string $id, string $primaryKey = 'id'): ?array
+    {
+        return $this->where($primaryKey, $id)->first();
+    }
+
+    public function value(string $column): mixed
+    {
+        $row = $this->select($column)->first();
+        if ($row === null) {
+            return null;
+        }
+        $key = str_contains($column, '.') ? substr($column, strrpos($column, '.') + 1) : $column;
+        return $row[$key] ?? null;
+    }
+
+    /**
+     * @return array<int|string, mixed>
+     */
+    public function pluck(string $column, ?string $keyColumn = null): array
+    {
+        $cols = $keyColumn !== null ? [$column, $keyColumn] : [$column];
+        $rows = $this->select($cols)->get();
+        $valKey = str_contains($column, '.') ? substr($column, strrpos($column, '.') + 1) : $column;
+        $idxKey = $keyColumn !== null && str_contains($keyColumn, '.')
+            ? substr($keyColumn, strrpos($keyColumn, '.') + 1)
+            : $keyColumn;
+
+        $out = [];
+        foreach ($rows as $row) {
+            if ($idxKey !== null) {
+                $out[(string) $row[$idxKey]] = $row[$valKey] ?? null;
+            } else {
+                $out[] = $row[$valKey] ?? null;
+            }
+        }
+        return $out;
+    }
+
+    public function count(string $column = '*'): int
+    {
+        $qCol = $column === '*' ? '*' : Db::quoteIdentifier($column, $this->connection);
+        [$whereSql, $bindings] = $this->compileWheres();
+        $sql = 'SELECT COUNT(' . $qCol . ') AS _lyn_count FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+        $sql .= $this->compileJoins();
+        if ($whereSql !== '') {
+            $sql .= ' WHERE ' . $whereSql;
+        }
+        $row = Db::selectOne($sql, $bindings, $this->connection);
+        return (int) ($row['_lyn_count'] ?? 0);
+    }
+
+    public function exists(): bool
+    {
+        return $this->count() > 0;
+    }
+
+    /**
+     * Paginates results safely (clamping page >= 1 and perPage >= 1).
+     *
+     * @return array{items: list<array<string, mixed>>, total: int, page: int, perPage: int, lastPage: int, hasMore: bool}
+     */
+    public function paginate(int $perPage = 15, int $page = 1): array
+    {
+        $perPage = max(1, min(1000, $perPage));
+        $page = max(1, $page);
+        $total = $this->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $items = $this->limit($perPage)->offset(($page - 1) * $perPage)->get();
+
+        return [
+            'items' => $items,
+            'total' => $total,
+            'page' => $page,
+            'perPage' => $perPage,
+            'lastPage' => $lastPage,
+            'hasMore' => $page < $lastPage,
+        ];
+    }
+
+    /**
+     * Inserts one row or a list of rows.
+     *
+     * @param array<string, mixed>|list<array<string, mixed>> $data
+     */
+    public function insert(array $data): int
+    {
+        if ($data === []) {
+            return 0;
+        }
+        $rows = array_is_list($data) ? $data : [$data];
+        $first = $rows[0];
+        if (!is_array($first) || $first === []) {
+            throw new InvalidArgumentException('Insert data must be a non-empty associative array or list of rows');
+        }
+        $keys = array_keys($first);
+        $qCols = array_map(fn (string $k): string => Db::quoteIdentifier($k, $this->connection), $keys);
+        $rowPlaceholder = '(' . implode(', ', array_fill(0, count($keys), '?')) . ')';
+
+        $bindings = [];
+        $tuples = [];
+        foreach ($rows as $row) {
+            $tuples[] = $rowPlaceholder;
+            foreach ($keys as $k) {
+                $bindings[] = $row[$k] ?? null;
+            }
+        }
+
+        $sql = 'INSERT INTO ' . Db::quoteIdentifier($this->table, $this->connection)
+            . ' (' . implode(', ', $qCols) . ') VALUES ' . implode(', ', $tuples);
+        return Db::statement($sql, $bindings, $this->connection);
+    }
+
+    /**
+     * Inserts one row and returns its auto-increment ID.
+     *
+     * @param array<string, mixed> $data
+     */
+    public function insertGetId(array $data): string
+    {
+        $this->insert($data);
+        return (string) Db::pdo($this->connection)->lastInsertId();
+    }
+
+    /**
+     * Updates matching rows.
+     *
+     * @param array<string, mixed> $data
+     */
+    public function update(array $data): int
+    {
+        if ($data === []) {
+            return 0;
+        }
+        $sets = [];
+        $bindings = [];
+        foreach ($data as $col => $val) {
+            $sets[] = Db::quoteIdentifier((string) $col, $this->connection) . ' = ?';
+            $bindings[] = $val;
+        }
+        [$whereSql, $whereBindings] = $this->compileWheres();
+        $sql = 'UPDATE ' . Db::quoteIdentifier($this->table, $this->connection) . ' SET ' . implode(', ', $sets);
+        if ($whereSql !== '') {
+            $sql .= ' WHERE ' . $whereSql;
+        }
+        return Db::statement($sql, array_merge($bindings, $whereBindings), $this->connection);
+    }
+
+    public function increment(string $column, int|float $amount = 1): int
+    {
+        $qCol = Db::quoteIdentifier($column, $this->connection);
+        [$whereSql, $whereBindings] = $this->compileWheres();
+        $sql = 'UPDATE ' . Db::quoteIdentifier($this->table, $this->connection) . " SET {$qCol} = {$qCol} + ?";
+        if ($whereSql !== '') {
+            $sql .= ' WHERE ' . $whereSql;
+        }
+        return Db::statement($sql, array_merge([$amount], $whereBindings), $this->connection);
+    }
+
+    public function decrement(string $column, int|float $amount = 1): int
+    {
+        return $this->increment($column, -$amount);
+    }
+
+    public function delete(): int
+    {
+        [$whereSql, $whereBindings] = $this->compileWheres();
+        $sql = 'DELETE FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+        if ($whereSql !== '') {
+            $sql .= ' WHERE ' . $whereSql;
+        }
+        return Db::statement($sql, $whereBindings, $this->connection);
+    }
+
+    /**
+     * Inserts or updates on conflict (SQLite/PostgreSQL ON CONFLICT, MySQL ON DUPLICATE KEY UPDATE).
+     *
+     * @param array<string, mixed> $data
+     * @param list<string> $uniqueBy
+     * @param list<string>|null $updateColumns defaults to all non-unique columns
+     */
+    public function upsert(array $data, array $uniqueBy, ?array $updateColumns = null): int
+    {
+        if ($data === [] || $uniqueBy === []) {
+            throw new InvalidArgumentException('Upsert requires non-empty $data and $uniqueBy columns');
+        }
+        $keys = array_keys($data);
+        $qCols = array_map(fn (string $k): string => Db::quoteIdentifier($k, $this->connection), $keys);
+        $placeholders = implode(', ', array_fill(0, count($keys), '?'));
+        $updateCols = $updateColumns ?? array_values(array_diff($keys, $uniqueBy));
+        $driver = Db::driver($this->connection);
+
+        $sql = 'INSERT INTO ' . Db::quoteIdentifier($this->table, $this->connection)
+            . ' (' . implode(', ', $qCols) . ") VALUES ({$placeholders})";
+
+        if ($driver === 'mysql') {
+            $updates = array_map(function (string $c): string {
+                $q = Db::quoteIdentifier($c, $this->connection);
+                return "{$q} = VALUES({$q})";
+            }, $updateCols);
+            $sql .= ' ON DUPLICATE KEY UPDATE ' . implode(', ', $updates);
+        } else {
+            $qUnique = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $uniqueBy);
+            if ($updateCols === []) {
+                $sql .= ' ON CONFLICT (' . implode(', ', $qUnique) . ') DO NOTHING';
+            } else {
+                $updates = array_map(function (string $c): string {
+                    $q = Db::quoteIdentifier($c, $this->connection);
+                    return "{$q} = excluded.{$q}";
+                }, $updateCols);
+                $sql .= ' ON CONFLICT (' . implode(', ', $qUnique) . ') DO UPDATE SET ' . implode(', ', $updates);
+            }
+        }
+
+        return Db::statement($sql, array_values($data), $this->connection);
+    }
+
+    /**
+     * Builds the SELECT SQL and bindings (useful for debugging and tests).
+     *
+     * @return array{0: string, 1: list<mixed>}
+     */
+    public function toSql(): array
+    {
+        $cols = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $this->columns);
+        $sql = 'SELECT ' . ($this->distinct ? 'DISTINCT ' : '') . implode(', ', $cols)
+            . ' FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+        $sql .= $this->compileJoins();
+
+        [$whereSql, $bindings] = $this->compileWheres();
+        if ($whereSql !== '') {
+            $sql .= ' WHERE ' . $whereSql;
+        }
+        if ($this->groups !== []) {
+            $sql .= ' GROUP BY ' . implode(', ', $this->groups);
+        }
+        if ($this->orders !== []) {
+            $parts = array_map(static fn (array $o): string => "{$o['column']} {$o['direction']}", $this->orders);
+            $sql .= ' ORDER BY ' . implode(', ', $parts);
+        }
+        if ($this->limitValue !== null) {
+            $sql .= ' LIMIT ' . $this->limitValue;
+        }
+        if ($this->offsetValue !== null) {
+            $sql .= ' OFFSET ' . $this->offsetValue;
+        }
+        if ($this->lockMode !== null && Db::driver($this->connection) !== 'sqlite') {
+            $sql .= ' ' . $this->lockMode;
+        }
+
+        return [$sql, $bindings];
+    }
+
+    private function compileJoins(): string
+    {
+        if ($this->joins === []) {
+            return '';
+        }
+        $sql = '';
+        foreach ($this->joins as $j) {
+            $sql .= " {$j['type']} JOIN {$j['table']} ON {$j['first']} {$j['op']} {$j['second']}";
+        }
+        return $sql;
+    }
+
+    /** @return array{0: string, 1: list<mixed>} */
+    private function compileWheres(): array
+    {
+        if ($this->wheres === []) {
+            return ['', []];
+        }
+        $parts = [];
+        $bindings = [];
+        foreach ($this->wheres as $i => $w) {
+            $parts[] = ($i === 0 ? '' : $w['bool'] . ' ') . $w['sql'];
+            foreach ($w['bindings'] as $b) {
+                $bindings[] = $b;
+            }
+        }
+        return [implode(' ', $parts), $bindings];
+    }
+}

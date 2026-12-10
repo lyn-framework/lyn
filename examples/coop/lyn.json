@@ -3,5 +3,6 @@
         "ui": "Coop\\Ui"
     },
     "cache": ".lyn-cache",
-    "navigation": "spa"
+    "navigation": "spa",
+    "bootstrap": "bootstrap.php"
 }

@@ -1358,40 +1358,212 @@ function encodeDb(mixed $db): string
     return $json;
 }
 
+function ensureSqliteReady(): void
+{
+    if (!\Lyn\Db\Db::hasConnection()) {
+        ensureDataDir();
+        \Lyn\Db\Db::connect('sqlite:' . dataDir() . '/coop.sqlite');
+        $migDir = dirname(__DIR__, 2) . '/database/migrations';
+        if (is_dir($migDir)) {
+            (new \Lyn\Db\Migrator($migDir))->migrate();
+        }
+    }
+}
+
 function loadDb(): object
 {
     if (DbState::$db !== null) {
         return DbState::$db;
     }
-    $path = dbPath();
-    clearstatcache(true, $path);
-    if (!is_file($path)) {
+    ensureSqliteReady();
+
+    $hasState = \Lyn\Db\Db::table('coop_state')->where('key', 'nextIds')->exists();
+    if (!$hasState) {
         $lock = DbLock::acquire();
-        clearstatcache(true, $path);
-        if (!is_file($path)) {
-            $db = createSeedData();
+        if (!\Lyn\Db\Db::table('coop_state')->where('key', 'nextIds')->exists()) {
+            $legacy = dbPath();
+            if (is_file($legacy) && ($raw = file_get_contents($legacy)) !== false) {
+                $db = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+            } else {
+                $db = createSeedData();
+            }
             saveDb($db);
             return $db;
         }
     }
-    $raw = file_get_contents($path);
-    if ($raw === false) {
-        throw new \RuntimeException("Cannot read {$path}");
+
+    $stateRows = \Lyn\Db\Db::select('SELECT "key", "value" FROM "coop_state"');
+    $state = [];
+    foreach ($stateRows as $r) {
+        $state[(string) $r['key']] = json_decode((string) $r['value'], false, 512, JSON_THROW_ON_ERROR);
     }
-    DbState::$db = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+
+    $decodeList = static function (string $table): array {
+        $rows = \Lyn\Db\Db::select('SELECT "payload" FROM "' . $table . '" ORDER BY "id" ASC');
+        $out = [];
+        foreach ($rows as $r) {
+            $out[] = json_decode((string) $r['payload'], false, 512, JSON_THROW_ON_ERROR);
+        }
+        return $out;
+    };
+
+    $sessions = new \stdClass();
+    foreach (\Lyn\Db\Db::select('SELECT "sid", "payload" FROM "sessions"') as $r) {
+        $sessions->{(string) $r['sid']} = json_decode((string) $r['payload'], false, 512, JSON_THROW_ON_ERROR);
+    }
+
+    $pettyCash = $state['pettyCash'] ?? (object) [
+        'fundLimit' => 25000, 'balance' => 25000, 'lowThreshold' => 5000, 'custodianName' => '',
+    ];
+    $pettyCash->vouchers = $decodeList('petty_cash_vouchers');
+    $pettyCash->replenishments = $decodeList('petty_cash_replenishments');
+
+    DbState::$db = (object) [
+        'nextIds' => $state['nextIds'] ?? new \stdClass(),
+        'treasury' => $state['treasury'] ?? new \stdClass(),
+        'sessions' => $sessions,
+        'members' => $decodeList('members'),
+        'loanConfigs' => $decodeList('loan_configs'),
+        'loans' => $decodeList('loans'),
+        'coMakerRequests' => $decodeList('co_maker_requests'),
+        'storeProducts' => $decodeList('store_products'),
+        'storeOrders' => $decodeList('store_orders'),
+        'pettyCash' => $pettyCash,
+        'boardResolutions' => $decodeList('board_resolutions'),
+        'raffles' => $decodeList('raffles'),
+        'savingsTxns' => $decodeList('savings_txns'),
+        'auditLogs' => $decodeList('audit_logs'),
+    ];
     return DbState::$db;
 }
 
 function saveDb(object $db): void
 {
     DbState::$db = $db;
-    ensureDataDir();
-    $path = dbPath();
-    $tmpPath = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
-    if (file_put_contents($tmpPath, encodeDb($db)) === false || !rename($tmpPath, $path)) {
-        @unlink($tmpPath);
-        throw new \RuntimeException("Cannot write {$path}");
-    }
+    ensureSqliteReady();
+
+    $enc = static fn (mixed $v): string => json_encode(jsonSafe($v), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+    \Lyn\Db\Db::transaction(static function () use ($db, $enc): void {
+        $pdo = \Lyn\Db\Db::pdo();
+
+        // Key-value state
+        $pettyMeta = clone ($db->pettyCash ?? new \stdClass());
+        unset($pettyMeta->vouchers, $pettyMeta->replenishments);
+        $pdo->exec('DELETE FROM "coop_state"');
+        $stState = $pdo->prepare('INSERT INTO "coop_state" ("key", "value") VALUES (?, ?)');
+        $stState->execute(['nextIds', $enc($db->nextIds ?? new \stdClass())]);
+        $stState->execute(['treasury', $enc($db->treasury ?? new \stdClass())]);
+        $stState->execute(['pettyCash', $enc($pettyMeta)]);
+
+        // Sessions
+        $pdo->exec('DELETE FROM "sessions"');
+        $stSess = $pdo->prepare('INSERT INTO "sessions" ("sid", "member_id", "created_at", "payload") VALUES (?, ?, ?, ?)');
+        foreach ((array) ($db->sessions ?? []) as $sid => $s) {
+            $stSess->execute([
+                (string) $sid,
+                is_object($s) ? ($s->memberId ?? null) : null,
+                is_object($s) ? ($s->createdAt ?? null) : null,
+                $enc($s),
+            ]);
+        }
+
+        // Members
+        $pdo->exec('DELETE FROM "members"');
+        $stMem = $pdo->prepare('INSERT INTO "members" ("id", "member_no", "full_name", "email", "status", "is_director", "board_role", "is_employee", "staff_role", "share_capital", "savings_balance", "payload") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($db->members ?? [] as $m) {
+            $stMem->execute([
+                (int) ($m->id ?? 0),
+                $m->memberNo ?? null,
+                $m->fullName ?? null,
+                $m->email ?? null,
+                $m->status ?? null,
+                !empty($m->isDirector) ? 1 : 0,
+                $m->boardRole ?? null,
+                !empty($m->isEmployee) ? 1 : 0,
+                $m->staffRole ?? null,
+                (float) ($m->shareCapital ?? 0),
+                (float) ($m->savingsBalance ?? 0),
+                $enc($m),
+            ]);
+        }
+
+        // Loan configs
+        $pdo->exec('DELETE FROM "loan_configs"');
+        $stLc = $pdo->prepare('INSERT INTO "loan_configs" ("id", "code", "name", "category", "interest_rate", "max_amount", "payload") VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($db->loanConfigs ?? [] as $c) {
+            $stLc->execute([(int) ($c->id ?? 0), $c->code ?? null, $c->name ?? null, $c->category ?? null, (float) ($c->interestRate ?? 0), (float) ($c->maxAmount ?? 0), $enc($c)]);
+        }
+
+        // Loans
+        $pdo->exec('DELETE FROM "loans"');
+        $stLoan = $pdo->prepare('INSERT INTO "loans" ("id", "loan_no", "member_id", "config_id", "principal", "balance", "status", "payload") VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($db->loans ?? [] as $l) {
+            $stLoan->execute([(int) ($l->id ?? 0), $l->loanNo ?? null, $l->memberId ?? null, $l->configId ?? null, (float) ($l->principal ?? 0), (float) ($l->balance ?? 0), $l->status ?? null, $enc($l)]);
+        }
+
+        // Co-maker requests
+        $pdo->exec('DELETE FROM "co_maker_requests"');
+        $stCm = $pdo->prepare('INSERT INTO "co_maker_requests" ("id", "loan_id", "co_maker_id", "status", "payload") VALUES (?, ?, ?, ?, ?)');
+        foreach ($db->coMakerRequests ?? [] as $cm) {
+            $stCm->execute([(int) ($cm->id ?? 0), $cm->loanId ?? null, $cm->coMakerId ?? null, $cm->status ?? null, $enc($cm)]);
+        }
+
+        // Store products
+        $pdo->exec('DELETE FROM "store_products"');
+        $stProd = $pdo->prepare('INSERT INTO "store_products" ("id", "sku", "name", "category", "price", "stock", "payload") VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($db->storeProducts ?? [] as $p) {
+            $stProd->execute([(int) ($p->id ?? 0), $p->sku ?? null, $p->name ?? null, $p->category ?? null, (float) ($p->price ?? 0), (int) ($p->stock ?? 0), $enc($p)]);
+        }
+
+        // Store orders
+        $pdo->exec('DELETE FROM "store_orders"');
+        $stOrd = $pdo->prepare('INSERT INTO "store_orders" ("id", "order_no", "member_id", "total", "status", "payload") VALUES (?, ?, ?, ?, ?, ?)');
+        foreach ($db->storeOrders ?? [] as $o) {
+            $stOrd->execute([(int) ($o->id ?? 0), $o->orderNo ?? null, $o->memberId ?? null, (float) ($o->total ?? 0), $o->status ?? null, $enc($o)]);
+        }
+
+        // Petty cash vouchers & replenishments
+        $pdo->exec('DELETE FROM "petty_cash_vouchers"');
+        $stV = $pdo->prepare('INSERT INTO "petty_cash_vouchers" ("id", "voucher_no", "amount", "status", "payload") VALUES (?, ?, ?, ?, ?)');
+        foreach ($db->pettyCash->vouchers ?? [] as $v) {
+            $stV->execute([(int) ($v->id ?? 0), $v->voucherNo ?? null, (float) ($v->amount ?? 0), $v->status ?? null, $enc($v)]);
+        }
+
+        $pdo->exec('DELETE FROM "petty_cash_replenishments"');
+        $stRep = $pdo->prepare('INSERT INTO "petty_cash_replenishments" ("id", "amount", "status", "payload") VALUES (?, ?, ?, ?)');
+        foreach ($db->pettyCash->replenishments ?? [] as $r) {
+            $stRep->execute([(int) ($r->id ?? 0), (float) ($r->amount ?? 0), $r->status ?? null, $enc($r)]);
+        }
+
+        // Board resolutions
+        $pdo->exec('DELETE FROM "board_resolutions"');
+        $stBr = $pdo->prepare('INSERT INTO "board_resolutions" ("id", "resolution_no", "title", "status", "payload") VALUES (?, ?, ?, ?, ?)');
+        foreach ($db->boardResolutions ?? [] as $b) {
+            $stBr->execute([(int) ($b->id ?? 0), $b->resolutionNo ?? null, $b->title ?? null, $b->status ?? null, $enc($b)]);
+        }
+
+        // Raffles
+        $pdo->exec('DELETE FROM "raffles"');
+        $stRaf = $pdo->prepare('INSERT INTO "raffles" ("id", "title", "ticket_price", "status", "payload") VALUES (?, ?, ?, ?, ?)');
+        foreach ($db->raffles ?? [] as $raf) {
+            $stRaf->execute([(int) ($raf->id ?? 0), $raf->title ?? null, (float) ($raf->ticketPrice ?? 0), $raf->status ?? null, $enc($raf)]);
+        }
+
+        // Savings txns
+        $pdo->exec('DELETE FROM "savings_txns"');
+        $stSav = $pdo->prepare('INSERT INTO "savings_txns" ("id", "member_id", "type", "amount", "balance_after", "created_at", "payload") VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($db->savingsTxns ?? [] as $tx) {
+            $stSav->execute([(int) ($tx->id ?? 0), $tx->memberId ?? null, $tx->type ?? null, (float) ($tx->amount ?? 0), (float) ($tx->balanceAfter ?? 0), $tx->createdAt ?? null, $enc($tx)]);
+        }
+
+        // Audit logs
+        $pdo->exec('DELETE FROM "audit_logs"');
+        $stAud = $pdo->prepare('INSERT INTO "audit_logs" ("id", "actor_id", "action", "entity", "created_at", "payload") VALUES (?, ?, ?, ?, ?, ?)');
+        foreach ($db->auditLogs ?? [] as $al) {
+            $stAud->execute([(int) ($al->id ?? 0), $al->actorId ?? null, $al->action ?? null, $al->entity ?? null, $al->createdAt ?? null, $enc($al)]);
+        }
+    });
 }
 
 function sanitizeMember(?object $m): ?object

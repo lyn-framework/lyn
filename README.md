@@ -63,8 +63,15 @@ That's the whole feature:
   so renaming one lists every call site that breaks.
 - **Hot reloading that keeps your place.** Save a file and the open page updates in about 90 ms. Open menus,
   half-filled forms and the scroll position stay as they were.
+- **Full-stack batteries, zero dependencies.** Built-in `.env`/config, PDO query builder, schema migrations,
+  Active Record ORM (`Model` with `$fillable`, `$hidden`, `$casts`, soft deletes, and N+1-free eager loading),
+  declarative `validate()` (auto HTTP 422), sessions/CSRF, `#[Auth]`, `#[RateLimit]`, and HTTP middleware.
+- **Lyn Studio (`/_lyn/studio`).** Built-in dev management UI with an RPC playground, one-click Account
+  Impersonation, Route & Middleware audit matrix, Database & Migrations manager, live Request & SQL Profiler,
+  `lyn check` diagnostics, and a `.lyn`-mapped dev error page.
 - **Laravel, or no framework.** In Laravel, components drop into Blade and server functions get the session,
-  `auth()`, validation and middleware. Without a framework, one `index.php` serves the whole app.
+  `auth()`, validation and middleware. Without a framework, `lyn new my-app` scaffolds a complete app served by
+  one `index.php`.
 
 ## Try it
 
@@ -91,6 +98,9 @@ Everything is in [docs](docs/README.md), and on the web at [lyn-framework.github
 - [Components, state and server functions](docs/components.md)
 - [Pages and navigation](docs/pages.md)
 - [JSON endpoints](docs/endpoints.md)
+- [Database, Migrations & ORM](docs/database.md)
+- [Config, Validation, Auth & Middleware](docs/auth-and-middleware.md)
+- [Lyn Studio & Dev Error Page](docs/studio.md)
 - [Lyn in Laravel](docs/laravel.md)
 - [Hot reloading](docs/hot-reloading.md)
 - [Limits](docs/limits.md): what Lyn doesn't do yet.

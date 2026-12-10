@@ -153,7 +153,9 @@ final class ServerRegistry
         }
         $fn = self::$functions[$lower];
         $declared = self::$names[$lower];
-        $bound = self::bindArguments("{$declared}()", new ReflectionFunction($fn), $args);
+        $ref = new ReflectionFunction($fn);
+        \Lyn\Http\Attributes::enforceForRpc($ref, (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
+        $bound = self::bindArguments("{$declared}()", $ref, $args);
         return $fn(...$bound);
     }
 

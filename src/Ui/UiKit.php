@@ -1,0 +1,196 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Ui;
+
+use JsonException;
+use Lyn\Lyn;
+use RuntimeException;
+
+/**
+ * Shareable UI Component Library manager (`lyn ui:list`, `lyn ui:add`, `lyn ui:export`, `lyn ui:install`).
+ *
+ * Developers can install built-in components directly into their project's `ui/Components/` folder
+ * (with namespaces rewritten automatically), or package any `.lyn` component into a portable
+ * `.lyn-ui.json` bundle to share on GitHub or online UI libraries.
+ */
+final class UiKit
+{
+    public const SCHEMA = 'lyn-ui/v1';
+
+    /**
+     * Built-in shareable UI components.
+     *
+     * @return array<string, array{name: string, version: string, description: string, tags: list<string>, file: string}>
+     */
+    public static function catalog(): array
+    {
+        $dir = __DIR__ . DIRECTORY_SEPARATOR . 'components';
+        return [
+            'DataTable' => [
+                'name' => 'DataTable',
+                'version' => '1.0.0',
+                'description' => 'Advanced data table with live search, column sorting, row selection, per-page selector, and pagination.',
+                'tags' => ['table', 'list', 'sort', 'search', 'pagination'],
+                'file' => $dir . DIRECTORY_SEPARATOR . 'DataTable.lyn',
+            ],
+            'Pagination' => [
+                'name' => 'Pagination',
+                'version' => '1.0.0',
+                'description' => 'Windowed page navigation bar with ellipsis, Prev/Next, and item range summary.',
+                'tags' => ['pagination', 'navigation', 'ssr', 'spa'],
+                'file' => $dir . DIRECTORY_SEPARATOR . 'Pagination.lyn',
+            ],
+            'VirtualList' => [
+                'name' => 'VirtualList',
+                'version' => '1.0.0',
+                'description' => 'High-performance virtualized list rendering only visible rows (+ overscan) for 10,000+ items.',
+                'tags' => ['virtual', 'list', 'performance', 'scroll'],
+                'file' => $dir . DIRECTORY_SEPARATOR . 'VirtualList.lyn',
+            ],
+            'CrudPanel' => [
+                'name' => 'CrudPanel',
+                'version' => '1.0.0',
+                'description' => 'Interactive CRUD panel with search, pagination, inline Create/Edit form with validation, and Delete.',
+                'tags' => ['crud', 'table', 'form', 'admin'],
+                'file' => $dir . DIRECTORY_SEPARATOR . 'CrudPanel.lyn',
+            ],
+        ];
+    }
+
+    /**
+     * Copies a built-in UI component into $destDir, rewriting its PHP namespace to $namespace.
+     */
+    public static function add(string $component, string $destDir, string $namespace = 'App\\Ui\\Components', bool $overwrite = false): string
+    {
+        $catalog = self::catalog();
+        $found = null;
+        foreach ($catalog as $key => $entry) {
+            if (strcasecmp($key, $component) === 0) {
+                $found = $entry;
+                break;
+            }
+        }
+        if ($found === null) {
+            throw new RuntimeException("Unknown UI component '{$component}'. Available: " . implode(', ', array_keys($catalog)));
+        }
+        $source = (string) file_get_contents($found['file']);
+        return self::writeComponent($found['name'], $source, $destDir, $namespace, $overwrite);
+    }
+
+    /**
+     * Packages any `.lyn` file into a shareable `.lyn-ui.json` bundle (validating compilation first).
+     *
+     * @param array{name?: string, version?: string, description?: string, author?: string, license?: string, tags?: list<string>} $meta
+     * @return array<string, mixed> the bundle payload
+     */
+    public static function export(string $lynFile, ?string $outFile = null, array $meta = []): array
+    {
+        if (!is_file($lynFile)) {
+            throw new RuntimeException("Component file not found: {$lynFile}");
+        }
+        $source = (string) file_get_contents($lynFile);
+        $compiled = Lyn::compileSource($source, $lynFile);
+        if ($compiled->componentNames === []) {
+            throw new RuntimeException("No Lyn components found in {$lynFile}");
+        }
+
+        $name = self::sanitizeName($meta['name'] ?? basename($lynFile, '.lyn'));
+        $bundle = [
+            'schema' => self::SCHEMA,
+            'name' => $name,
+            'version' => (string) ($meta['version'] ?? '1.0.0'),
+            'description' => (string) ($meta['description'] ?? "Shareable Lyn UI component ({$name})"),
+            'author' => (string) ($meta['author'] ?? ''),
+            'license' => (string) ($meta['license'] ?? 'MIT'),
+            'tags' => array_values($meta['tags'] ?? ['lyn-ui']),
+            'components' => $compiled->componentNames,
+            'source' => $source,
+        ];
+
+        if ($outFile !== null) {
+            $dir = dirname($outFile);
+            if (!is_dir($dir)) {
+                mkdir($dir, 0775, true);
+            }
+            file_put_contents(
+                $outFile,
+                json_encode($bundle, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n",
+            );
+        }
+
+        return $bundle;
+    }
+
+    /**
+     * Installs a shareable `.lyn-ui.json` bundle (file path or raw JSON string) into $destDir,
+     * rewriting its namespace to $namespace and validating compilation before writing.
+     */
+    public static function install(string $pathOrJson, string $destDir, string $namespace = 'App\\Ui\\Components', bool $overwrite = false): string
+    {
+        $raw = is_file($pathOrJson) ? (string) file_get_contents($pathOrJson) : $pathOrJson;
+        try {
+            $bundle = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw new RuntimeException("Invalid .lyn-ui.json bundle: {$e->getMessage()}");
+        }
+
+        if (!is_array($bundle) || ($bundle['schema'] ?? null) !== self::SCHEMA) {
+            throw new RuntimeException('Unsupported UI bundle schema (expected ' . self::SCHEMA . ')');
+        }
+        $name = self::sanitizeName((string) ($bundle['name'] ?? ''));
+        $source = (string) ($bundle['source'] ?? '');
+        if ($source === '') {
+            throw new RuntimeException('UI bundle is missing component source');
+        }
+
+        $rewritten = self::rewriteNamespace($source, $namespace);
+        // Validate that the component compiles cleanly before installing
+        Lyn::compileSource($rewritten, "{$name}.lyn");
+
+        return self::writeComponent($name, $rewritten, $destDir, $namespace, $overwrite, alreadyRewritten: true);
+    }
+
+    private static function writeComponent(
+        string $name,
+        string $source,
+        string $destDir,
+        string $namespace,
+        bool $overwrite,
+        bool $alreadyRewritten = false,
+    ): string {
+        $safe = self::sanitizeName($name);
+        if (!is_dir($destDir)) {
+            mkdir($destDir, 0775, true);
+        }
+        $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $safe . '.lyn';
+        if (is_file($path) && !$overwrite) {
+            throw new RuntimeException("Component already exists: {$path} (pass --force to overwrite)");
+        }
+        $final = $alreadyRewritten ? $source : self::rewriteNamespace($source, $namespace);
+        file_put_contents($path, $final);
+        return $path;
+    }
+
+    private static function rewriteNamespace(string $source, string $namespace): string
+    {
+        $ns = trim($namespace, '\\');
+        if (preg_match('/^\s*namespace\s+[^;]+;/m', $source) === 1) {
+            return (string) preg_replace('/^\s*namespace\s+[^;]+;/m', "namespace {$ns};", $source, 1);
+        }
+        return (string) preg_replace('/^<\?php\s*/', "<?php\n\nnamespace {$ns};\n\n", $source, 1);
+    }
+
+    private static function sanitizeName(string $name): string
+    {
+        if (str_contains($name, '/') || str_contains($name, '\\') || str_contains($name, '..')) {
+            throw new RuntimeException("Invalid component name: '{$name}'");
+        }
+        $clean = preg_replace('/[^A-Za-z0-9_]/', '', $name) ?? '';
+        if ($clean === '' || !ctype_alpha($clean[0])) {
+            throw new RuntimeException("Invalid component name: '{$name}'");
+        }
+        return ucfirst($clean);
+    }
+}

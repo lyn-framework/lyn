@@ -518,7 +518,7 @@ final class CliTest
             chdir($site);
             [$code, $out] = self::lyn('serve');
             Assert::same(3, $code);
-            Assert::same("Lyn dev server running at http://127.0.0.1:8080 (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: push)\nPress Ctrl+C to stop.\n", $out);
+            Assert::same("Lyn dev server running at http://127.0.0.1:8080 (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: push)\nLyn Studio UI: http://127.0.0.1:8080/_lyn/studio\nPress Ctrl+C to stop.\n", $out);
             $args = file("{$fake}.args", FILE_IGNORE_NEW_LINES);
             Assert::contains("-css\n{$site}/public\n", implode("\n", $args) . "\n", 'it watches public/');
             $server = array_slice($args, (int) array_search('--', $args, true) + 1);
@@ -551,6 +551,7 @@ final class CliTest
             [$code, $out] = self::lyn('serve', '--port=99999');
             Assert::same(1, $code, 'the exit code of php -S');
             Assert::same("Lyn dev server running at http://127.0.0.1:99999 (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: polling)\n"
+                . "Lyn Studio UI: http://127.0.0.1:99999/_lyn/studio\n"
                 . "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\nPress Ctrl+C to stop.\n", $out);
             Assert::true(glob(sys_get_temp_dir() . '/lyn_dev_router_' . getmypid() . '.php') === [], 'the router is removed');
             // --poll and --no-hot don't look for the binary (it would be used if they did)
