@@ -1,5 +1,5 @@
 {
-    "name": "lyn/lyn",
+    "name": "lyn-framework/lyn",
     "description": "Zero-dependency full-stack PHP framework: reactive JSX-in-PHP components, server functions, PDO query builder & Active Record ORM, migrations, auth/validation/middleware, shareable UI kit, and Lyn Studio dev UI.",
     "type": "library",
     "license": "MIT",
