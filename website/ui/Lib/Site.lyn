@@ -58,6 +58,7 @@ function docCatalog(): array
         'database' => ['slug' => 'database', 'title' => 'Database, ORM & Migrations', 'file' => 'docs/database.md', 'group' => 'Backend'],
         'auth-and-middleware' => ['slug' => 'auth-and-middleware', 'title' => 'Auth, Sessions & Middleware', 'file' => 'docs/auth-and-middleware.md', 'group' => 'Backend'],
         'studio' => ['slug' => 'studio', 'title' => 'Lyn Studio (Dev UI)', 'file' => 'docs/studio.md', 'group' => 'Developer Experience'],
+        'contributing-components' => ['slug' => 'contributing-components', 'title' => 'Contributing Components', 'file' => 'docs/contributing-components.md', 'group' => 'Community'],
         'reference' => ['slug' => 'reference', 'title' => 'Documentation Index', 'file' => 'docs/README.md', 'group' => 'Reference'],
     ];
 }

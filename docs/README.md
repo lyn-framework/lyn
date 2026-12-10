@@ -34,3 +34,4 @@ To read it locally, run `php bin/lyn serve docs/site` and open http://127.0.0.1:
 - [DevTools extension](../devtools/README.md): a Lyn panel in the browser's DevTools, with a page's components, their state, server calls and errors.
 - [Benchmarks](../bench/README.md): the same page in Lyn, Blade and Livewire.
 - [Contributing](contributing.md): running the tests.
+- [Contributing to Lyn Components](contributing-components.md): packaging, documenting, and publishing UI components to `lyn-framework/components`.

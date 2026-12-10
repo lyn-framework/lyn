@@ -16,7 +16,10 @@ function Components(): mixed
         <div>
             <h1 class="sec-title" style="margin-top:0">
                 <span>Lyn UI Component Registry</span>
-                <a class="btn sec" href="https://github.com/lyn-framework/components" target="_blank" rel="noopener noreferrer">lyn-framework/components ↗</a>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <a class="btn" href="/docs/contributing-components">Contribute a Component →</a>
+                    <a class="btn sec" href="https://github.com/lyn-framework/components" target="_blank" rel="noopener noreferrer">lyn-framework/components ↗</a>
+                </div>
             </h1>
             <p style="color:var(--muted);margin:0 0 20px">
                 Install any component directly from <strong>Lyn Studio → UI &amp; Generator → Online Explorer</strong>, or browse the official GitHub registry.
