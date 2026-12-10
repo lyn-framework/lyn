@@ -1,0 +1,113 @@
+<?php
+
+namespace LynSite\Ui\Pages;
+
+use function LynSite\Ui\Components\InteractiveDemo;
+
+function Index(): mixed
+{
+    $ormCode = <<<'PHP'
+// Zero-dependency ActiveRecord ORM + race-safe transactions
+$user = User::where('email', $email)->first();
+
+Db::transaction(function () use ($accountId, $amount) {
+    $acc = Account::where('id', $accountId)->lockForUpdate()->first();
+    $acc->balance += $amount;
+    $acc->save();
+});
+PHP;
+
+    $routeCode = <<<'PHP'
+// File-based pages, JSON endpoints, and PHP 8 attribute guards
+#[Route('/api/orders/{id}', method: 'POST')]
+#[Auth(role: 'staff')]
+#[RateLimit(max: 60, per: 60)]
+function approveOrder(int $id): array {
+    return ['approved' => $id];
+}
+PHP;
+
+    return (
+        <div>
+            <section class="hero">
+                <div>
+                    <h1>Full-Stack PHP 8.2+.<br />Zero Dependencies.</h1>
+                    <p class="lead">
+                        Write reactive UI components, server functions, ActiveRecord ORM models, Auth, Middleware, and Microservices in pure PHP — with a built-in Developer Studio and no Node.js build step.
+                    </p>
+                    <div class="install-box">
+                        <span class="prompt">$</span>
+                        <span>composer require lyn-framework/lyn</span>
+                    </div>
+                    <div class="cta-row">
+                        <a class="btn" href="/docs/overview">Read the Docs →</a>
+                        <a class="btn sec" href="/components">Browse Components</a>
+                        <a class="btn sec" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Star on GitHub ↗</a>
+                    </div>
+                </div>
+                <div>
+                    <InteractiveDemo />
+                </div>
+            </section>
+
+            <section class="stat-row">
+                <div class="stat">
+                    <div class="k">Composer Dependencies</div>
+                    <div class="v">0</div>
+                </div>
+                <div class="stat">
+                    <div class="k">Prod Dispatch (OPcache)</div>
+                    <div class="v">~1.3 ms</div>
+                </div>
+                <div class="stat">
+                    <div class="k">PHP Version</div>
+                    <div class="v">8.2 – 8.6</div>
+                </div>
+                <div class="stat">
+                    <div class="k">Node.js Required</div>
+                    <div class="v">None</div>
+                </div>
+            </section>
+
+            <h2 class="sec-title">Everything You Need in One Cohesive PHP Stack</h2>
+            <section class="grid-3">
+                <div class="card">
+                    <h3>Reactive .lyn Components</h3>
+                    <p>Author UI components in typed PHP with inline JSX-like syntax. Lyn compiles client interactivity directly to lightweight JS and renders full SSR HTML on first load.</p>
+                </div>
+                <div class="card">
+                    <h3>Native ORM &amp; Migrations</h3>
+                    <p>Fluent Query Builder, ActiveRecord Models with relationships, Schema Builder, SQLite/MySQL/PostgreSQL support, <code>BEGIN IMMEDIATE</code> + <code>lockForUpdate()</code> concurrency safety.</p>
+                </div>
+                <div class="card">
+                    <h3>Auth, Sessions &amp; Attributes</h3>
+                    <p>Built-in password hashing, encrypted sessions, CSRF protection, rate limiting, and declarative <code>#[Auth]</code>, <code>#[Middleware]</code>, and <code>#[RateLimit]</code> attributes.</p>
+                </div>
+                <div class="card">
+                    <h3>Lyn Studio (<code>/_lyn/studio</code>)</h3>
+                    <p>Built-in developer UI with live Request &amp; SQL Profiler, Account Impersonation, Route &amp; RPC Playground, Database Browser, CRUD Generator, and Online Component Explorer.</p>
+                </div>
+                <div class="card">
+                    <h3>Shareable UI Component Registry</h3>
+                    <p>Discover and install community components from <code>lyn-framework/components</code> with live rendered demos, Markdown docs, FAQs, and preview cards directly in Studio.</p>
+                </div>
+                <div class="card">
+                    <h3>Microservices &amp; RPC Mesh</h3>
+                    <p>Run server functions locally or distribute them across independent PHP services with HMAC-SHA256 signed requests, replay protection, and transparent failover.</p>
+                </div>
+            </section>
+
+            <h2 class="sec-title">Clean, Idiomatic PHP — No Boilerplate</h2>
+            <section class="grid-2">
+                <div class="card">
+                    <h3>Race-Safe ActiveRecord ORM</h3>
+                    <pre class="demo-code">{$ormCode}</pre>
+                </div>
+                <div class="card">
+                    <h3>Attribute-Driven Endpoints &amp; Guards</h3>
+                    <pre class="demo-code">{$routeCode}</pre>
+                </div>
+            </section>
+        </div>
+    );
+}

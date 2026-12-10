@@ -1,0 +1,47 @@
+<?php
+
+namespace LynSite\Ui\Pages;
+
+use Lyn\Route;
+use Lyn\Runtime\RawHtml;
+use function LynSite\Ui\Lib\docCatalog;
+use function LynSite\Ui\Lib\loadDoc;
+
+function Docs(): mixed
+{
+    return renderDocsPage('overview');
+}
+
+#[Route('/docs/{slug}')]
+function DocsPage(string $slug): mixed
+{
+    return renderDocsPage($slug);
+}
+
+function renderDocsPage(string $slug): mixed
+{
+    $catalog = docCatalog();
+    $doc = loadDoc($slug);
+    $groups = [];
+    foreach ($catalog as $entry) {
+        $groups[$entry['group']][] = $entry;
+    }
+
+    return (
+        <div class="docs-shell">
+            <aside class="docs-side" aria-label="Documentation sections">
+                {array_map(fn($groupName) => (
+                    <div>
+                        <div class="dg">{$groupName}</div>
+                        {array_map(fn($item) => (
+                            <a href={'/docs/' . $item['slug']} class={$doc['slug'] === $item['slug'] ? 'active' : ''}>{$item['title']}</a>
+                        ), $groups[$groupName])}
+                    </div>
+                ), array_keys($groups))}
+            </aside>
+            <article class="docs-body md">
+                {new RawHtml($doc['html'])}
+            </article>
+        </div>
+    );
+}

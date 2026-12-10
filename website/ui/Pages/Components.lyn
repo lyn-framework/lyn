@@ -1,0 +1,90 @@
+<?php
+
+namespace LynSite\Ui\Pages;
+
+use Lyn\Route;
+use function LynSite\Ui\Lib\loadRemoteComponents;
+
+#[Route('/components')]
+function Components(): mixed
+{
+    $data = loadRemoteComponents();
+    $items = $data['items'] ?? [];
+    $error = $data['error'] ?? null;
+
+    return (
+        <div>
+            <h1 class="sec-title" style="margin-top:0">
+                <span>Lyn UI Component Registry</span>
+                <a class="btn sec" href="https://github.com/lyn-framework/components" target="_blank" rel="noopener noreferrer">lyn-framework/components ↗</a>
+            </h1>
+            <p style="color:var(--muted);margin:0 0 20px">
+                Install any component directly from <strong>Lyn Studio → UI &amp; Generator → Online Explorer</strong>, or browse the official GitHub registry.
+            </p>
+
+            {$error !== null ? (
+                <div class="card" style="border-left:3px solid #e11d48">
+                    <p>Could not load registry right now: {$error}</p>
+                </div>
+            ) : (count($items) === 0 ? (
+                <div class="card">
+                    <p>No components published yet.</p>
+                </div>
+            ) : (
+                <div class="grid-2">
+                    {array_map(fn($c) => (
+                        <div class="comp-card">
+                            {!empty($c['imageUrl']) ? (
+                                <div class="comp-img">
+                                    <img src={$c['imageUrl']} alt={$c['name'] . ' preview'} loading="lazy" />
+                                </div>
+                            ) : null}
+                            <div class="comp-pad">
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                                    <strong style="font-size:17px">{$c['name']}</strong>
+                                    <span class="badge b-tag">v{$c['version']}</span>
+                                    <span class="badge" style="background:var(--panel2);color:var(--muted)">{$c['category']}</span>
+                                </div>
+
+                                {!empty($c['author']) || !empty($c['contributedAt']) ? (
+                                    <div style="font-size:12px;color:var(--muted)">
+                                        {!empty($c['author']) ? (
+                                            <span>
+                                                By {' '}
+                                                {!empty($c['website']) ? (
+                                                    <a href={$c['website']} target="_blank" rel="noopener noreferrer">{$c['author']}</a>
+                                                ) : (
+                                                    <span>{$c['author']}</span>
+                                                )}
+                                            </span>
+                                        ) : null}
+                                        {!empty($c['author']) && !empty($c['contributedAt']) ? ' · ' : null}
+                                        {!empty($c['contributedAt']) ? <span>{$c['contributedAt']}</span> : null}
+                                    </div>
+                                ) : null}
+
+                                <p style="margin:0;color:var(--muted);font-size:14px;flex:1">{$c['description']}</p>
+
+                                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                    {array_map(fn($tag) => (
+                                        <span class="badge b-tag">#{$tag}</span>
+                                    ), $c['tags'] ?? [])}
+                                </div>
+
+                                <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px">
+                                    <a class="btn sec" href={'https://github.com/lyn-framework/components/blob/main/' . $c['file']} target="_blank" rel="noopener noreferrer">Source ↗</a>
+                                    {!empty($c['docs']) ? (
+                                        <a class="btn sec" href={'https://github.com/lyn-framework/components/blob/main/' . $c['docs']} target="_blank" rel="noopener noreferrer">Docs ↗</a>
+                                    ) : null}
+                                    {!empty($c['demo']) ? (
+                                        <a class="btn sec" href={'https://github.com/lyn-framework/components/blob/main/' . $c['demo']} target="_blank" rel="noopener noreferrer">Demo ↗</a>
+                                    ) : null}
+                                </div>
+                            </div>
+                        </div>
+                    ), $items)}
+                </div>
+            ))}
+        </div>
+    );
+}

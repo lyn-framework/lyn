@@ -1,0 +1,58 @@
+<?php
+
+namespace LynSite\Ui\Components;
+
+use function LynSite\Ui\Lib\serverPing;
+
+function InteractiveDemo(): mixed
+{
+    $count = state(1);
+    $visitor = state('PHP Developer');
+    $reply = state('Click "Call PHP Server" to run a typed RPC call right on lynphp.com.');
+    $tab = state('component');
+
+    $sampleCode = "function Counter(): mixed {\n    \$count = state(1);\n    return <button onClick={() => { \$count++; }}>{\$count}</button>;\n}";
+
+    return (
+        <div class="demo-card">
+            <div class="demo-head">
+                <div class="demo-title">
+                    <span class="badge b-live">LIVE LYN COMPONENT</span>
+                    <span>Zero Node.js · Zero Bundler · Pure PHP 8.2+</span>
+                </div>
+                <div class="demo-tabs">
+                    <button type="button" class={$tab === 'component' ? 'dtab active' : 'dtab'} onClick={() => { $tab = 'component'; }}>Interactive</button>
+                    <button type="button" class={$tab === 'rpc' ? 'dtab active' : 'dtab'} onClick={() => { $tab = 'rpc'; }}>Server RPC</button>
+                </div>
+            </div>
+
+            {$tab === 'component' ? (
+                <div class="demo-body">
+                    <div class="demo-row">
+                        <div>
+                            <div class="demo-label">Reactive Client State (compiled from PHP)</div>
+                            <div class="demo-count">{$count}</div>
+                        </div>
+                        <div class="demo-actions">
+                            <button type="button" class="btn sec" onClick={() => { if ($count > 0) { $count--; } }}>− 1</button>
+                            <button type="button" class="btn" onClick={() => { $count++; }}>+ 1</button>
+                        </div>
+                    </div>
+                    <pre class="demo-code">{$sampleCode}</pre>
+                </div>
+            ) : (
+                <div class="demo-body">
+                    <div class="demo-label">Call a PHP server function directly from an onClick handler</div>
+                    <div class="demo-row" style="margin-top:8px">
+                        <input type="text" value={$visitor} onInput={($e) => { $visitor = $e->target->value; }} placeholder="Your name" />
+                        <button type="button" class="btn" onClick={() => {
+                            $res = serverPing($visitor);
+                            $reply = $res['message'] . ' (' . $res['serverTime'] . ' · ' . $res['memoryKb'] . ' KB RAM)';
+                        }}>Call PHP Server →</button>
+                    </div>
+                    <div class="demo-reply">{$reply}</div>
+                </div>
+            )}
+        </div>
+    );
+}

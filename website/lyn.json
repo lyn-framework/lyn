@@ -1,0 +1,8 @@
+{
+    "sources": {
+        "ui": "LynSite\\Ui"
+    },
+    "cache": ".lyn-cache",
+    "navigation": "spa",
+    "bootstrap": "bootstrap.php"
+}

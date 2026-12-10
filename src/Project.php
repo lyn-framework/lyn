@@ -35,7 +35,7 @@ use RuntimeException;
  */
 final class Project implements SymbolSource
 {
-    private const MANIFEST_VERSION = 2;
+    private const MANIFEST_VERSION = 3;
     private const SKIP_DIRS = ['vendor', 'node_modules', '.git'];
 
     /** @var array<string, string|null> absolute source directory (or file) => namespace prefix it maps to */
@@ -193,6 +193,17 @@ final class Project implements SymbolSource
             }
             $this->manifest = $manifest;
             $this->table = $this->tableFromManifest($manifest);
+            return;
+        }
+
+        // Fast-path in watch/dev mode: if no source directory mtime changed (no added/deleted/renamed files)
+        // and every tracked file's settled mtime & size match, skip flock, recursive scan, and LookupLog checks.
+        if ($manifest !== null && $this->isManifestFresh($manifest)) {
+            $this->recompiled = [];
+            if ($this->manifest === null || $this->table === null) {
+                $this->manifest = $manifest;
+                $this->table = $this->tableFromManifest($manifest);
+            }
             return;
         }
 
@@ -418,6 +429,8 @@ final class Project implements SymbolSource
         @unlink($this->cacheDir . '/manifest.php');
         $this->manifest = null;
         $this->table = null;
+        $this->routes = null;
+        $this->routesTable = null;
     }
 
     public function isFrozen(): bool
@@ -734,7 +747,13 @@ final class Project implements SymbolSource
     {
         $table = $this->tableOrRefresh();
         if ($this->routes === null || $this->routesTable !== $table) {
-            $this->routes = RouteTable::build($table, $this->pagesDir(), $this->display(...), $this->requireSymbol(...));
+            $cached = $this->manifest['routes'] ?? null;
+            $pagesDir = $this->pagesDir();
+            if (is_array($cached) && ($cached['pagesDir'] ?? false) === $pagesDir && is_array($cached['data'] ?? null)) {
+                $this->routes = RouteTable::fromCacheArray($cached['data'], $this->requireSymbol(...));
+            } else {
+                $this->routes = RouteTable::build($table, $pagesDir, $this->display(...), $this->requireSymbol(...));
+            }
             $this->routesTable = $table;
         }
         return $this->routes;
@@ -824,7 +843,7 @@ final class Project implements SymbolSource
      */
     private function update(array $manifest, bool $frozen): void
     {
-        $signature = Lyn::compilerSignature() . ':' . sha1(serialize($this->sources));
+        $signature = $this->manifestSignature();
         if (($manifest['signature'] ?? null) !== $signature) {
             $manifest = $this->emptyManifest();
         }
@@ -833,8 +852,12 @@ final class Project implements SymbolSource
         $changed = false;
         $this->recompiled = [];
 
-        // 1. Scan: what each file declares
-        $files = $this->files();
+        // 1. Scan: what each file declares (and record directory mtimes for fast-path refresh)
+        [$files, $dirMtimes] = $this->scanSources();
+        if (($manifest['dirMtimes'] ?? null) !== $dirMtimes) {
+            $manifest['dirMtimes'] = $dirMtimes;
+            $changed = true;
+        }
         $present = array_flip($files);
         foreach (array_keys($manifest['files']) as $path) {
             if (!isset($present[$path])) {
@@ -918,12 +941,104 @@ final class Project implements SymbolSource
             $changed = true;
         }
 
+        $pagesDir = $this->pagesDir();
+        $routes = RouteTable::build($table, $pagesDir, $this->display(...), $this->requireSymbol(...));
+        $cachedRoutes = $routes->problems() === [] ? ['pagesDir' => $pagesDir, 'data' => $routes->toCacheArray()] : null;
+        if (($manifest['routes'] ?? null) !== $cachedRoutes) {
+            $manifest['routes'] = $cachedRoutes;
+            $changed = true;
+        }
+
         if ($changed || $this->manifest === null) {
             $this->writeManifest($manifest);
         }
         // Set together, once the manifest is written: every symbol's file is in the manifest
         $this->manifest = $manifest;
         $this->table = $table;
+        $this->routes = $routes;
+        $this->routesTable = $table;
+    }
+
+    private function manifestSignature(): string
+    {
+        return Lyn::compilerSignature() . ':' . sha1(serialize($this->sources));
+    }
+
+    /**
+     * Checks whether the cached manifest is still completely up-to-date without recursive directory traversal or locking.
+     *
+     * @param array<string, mixed> $manifest
+     */
+    private function isManifestFresh(array $manifest): bool
+    {
+        if (($manifest['signature'] ?? null) !== $this->manifestSignature()) {
+            return false;
+        }
+        $dirMtimes = $manifest['dirMtimes'] ?? null;
+        if (!is_array($dirMtimes) || $dirMtimes === []) {
+            return false;
+        }
+        foreach ($dirMtimes as $dir => $mtime) {
+            clearstatcache(true, (string) $dir);
+            if (!is_dir((string) $dir) || (int) @filemtime((string) $dir) !== $mtime) {
+                return false;
+            }
+        }
+        foreach ($manifest['files'] ?? [] as $path => $entry) {
+            if (($entry['error'] ?? null) !== null) {
+                return false;
+            }
+            clearstatcache(true, (string) $path);
+            $mtime = (int) @filemtime((string) $path);
+            $size = (int) @filesize((string) $path);
+            if ($mtime !== ($entry['mtime'] ?? -1) || $size !== ($entry['size'] ?? -1) || $mtime >= ($entry['verifiedAt'] ?? 0) - 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Walks all configured source roots once, returning both the sorted .lyn file list and every scanned
+     * directory's mtime (so subsequent refreshes can detect additions/deletions with O(dirs) stat calls).
+     *
+     * @return array{0: list<string>, 1: array<string, int>}
+     */
+    private function scanSources(): array
+    {
+        $files = [];
+        $dirMtimes = [];
+        foreach (array_keys($this->sources) as $root) {
+            if (is_file($root)) {
+                $files[] = $root;
+                $parent = dirname($root);
+                clearstatcache(true, $parent);
+                $dirMtimes[$parent] = (int) @filemtime($parent);
+                continue;
+            }
+            clearstatcache(true, $root);
+            $dirMtimes[$root] = (int) @filemtime($root);
+            $iterator = new RecursiveIteratorIterator(
+                new \RecursiveCallbackFilterIterator(
+                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+                    static fn (\SplFileInfo $f): bool => !($f->isDir() && (in_array($f->getFilename(), self::SKIP_DIRS, true) || str_starts_with($f->getFilename(), '.'))),
+                ),
+                RecursiveIteratorIterator::SELF_FIRST,
+            );
+            foreach ($iterator as $item) {
+                if ($item->isDir()) {
+                    $d = $item->getPathname();
+                    clearstatcache(true, $d);
+                    $dirMtimes[$d] = (int) @filemtime($d);
+                } elseif ($item->isFile() && str_ends_with($item->getFilename(), '.lyn')) {
+                    $files[] = $item->getPathname();
+                }
+            }
+        }
+        $files = array_values(array_unique($files));
+        sort($files);
+        ksort($dirMtimes);
+        return [$files, $dirMtimes];
     }
 
     /**

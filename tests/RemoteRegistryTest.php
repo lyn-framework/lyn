@@ -39,8 +39,18 @@ PHP;
                                 'name' => 'StatusBadge',
                                 'version' => '1.1.0',
                                 'category' => 'Feedback',
+                                'author' => 'Jane Dev',
+                                'website' => 'https://janedev.example',
+                                'contributedAt' => '2026-12-10',
                                 'description' => 'Compact status pill',
                                 'tags' => ['badge', 'status'],
+                                'file' => 'components/StatusBadge.lyn',
+                            ],
+                            [
+                                'name' => 'UnsafeLink',
+                                'author' => 'Mallory',
+                                'website' => 'javascript:alert(1)',
+                                'contributedAt' => '2026-12-09',
                                 'file' => 'components/StatusBadge.lyn',
                             ],
                             [
@@ -54,14 +64,21 @@ PHP;
             if (str_ends_with($url, '/components/StatusBadge.lyn')) {
                 return ['status' => 200, 'body' => $badgeSrc];
             }
+            if (str_ends_with($url, '/components/StatusBadgeDemo.lyn')) {
+                return ['status' => 200, 'body' => "<?php\nnamespace Remote\\Demo;\nfunction Demo(): mixed { return <StatusBadge label=\"Online\" />; }\n"];
+            }
             return ['status' => 404, 'body' => 'Not Found'];
         });
 
         $list = RemoteRegistry::list('lyn-framework/components', 'main');
         Assert::same('registry.json', $list['source'], 'discovered via registry.json');
         Assert::same(false, $list['empty'], 'not empty');
-        Assert::same(1, count($list['items']), 'filtered out path-traversal entry');
+        Assert::same(2, count($list['items']), 'filtered out path-traversal entry');
         Assert::same('StatusBadge', $list['items'][0]['name'], 'parsed component name');
+        Assert::same('Jane Dev', $list['items'][0]['author'], 'parsed contributor name');
+        Assert::same('https://janedev.example', $list['items'][0]['website'], 'parsed contributor website');
+        Assert::same('2026-12-10', $list['items'][0]['contributedAt'], 'parsed contribution date');
+        Assert::same(null, $list['items'][1]['website'], 'rejected javascript: website URL');
 
         // 2. Preview & Install via Studio endpoints
         $dir = sys_get_temp_dir() . '/lyn_rem_reg_' . bin2hex(random_bytes(4));
@@ -73,12 +90,22 @@ PHP;
             $remResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote', ['repo' => 'lyn-framework/components'], [], '', [], '127.0.0.1'));
             Assert::same(200, $remResp->status, 'Studio ui/remote 200');
             $remData = json_decode($remResp->body, true);
-            Assert::same(1, count($remData['items']), 'Studio lists 1 remote component');
+            Assert::same(2, count($remData['items']), 'Studio lists 2 remote components');
             Assert::same(false, $remData['items'][0]['installed'], 'not installed yet');
 
             $prevResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote/preview', ['file' => 'components/StatusBadge.lyn'], [], '', [], '127.0.0.1'));
             Assert::same(200, $prevResp->status, 'Studio ui/remote/preview 200');
             Assert::contains('function StatusBadge', $prevResp->body, 'preview returns source');
+
+            // Live interactive Demo rendering endpoint
+            $demoResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote/demo', [
+                'file' => 'components/StatusBadge.lyn',
+                'demo' => 'components/StatusBadgeDemo.lyn',
+                'repo' => 'lyn-framework/components',
+            ], [], '', [], '127.0.0.1'));
+            Assert::same(200, $demoResp->status, 'Studio ui/remote/demo renders 200');
+            Assert::same('SAMEORIGIN', $demoResp->headers['X-Frame-Options'] ?? null, 'demo iframe restricted to SAMEORIGIN');
+            Assert::contains('Online', $demoResp->body, 'rendered live Demo component HTML');
 
             $instResp = $studio->handle(new Request('POST', Studio::PREFIX . '/api/ui/remote/install', [], [
                 'x-lyn-studio' => '1',

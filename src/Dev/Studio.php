@@ -110,6 +110,7 @@ final class Studio
                 'ui/catalog' => $this->apiUiCatalog(),
                 'ui/remote' => $this->apiUiRemote($request),
                 'ui/remote/preview' => $this->apiUiRemotePreview($request),
+                'ui/remote/demo' => $this->apiUiRemoteDemo($request),
                 'ui/remote/install' => $this->requireMutation($request, fn (): Response => $this->apiUiRemoteInstall($request)),
                 'ui/add' => $this->requireMutation($request, fn (): Response => $this->apiUiAdd($request)),
                 'ui/crud' => $this->requireMutation($request, fn (): Response => $this->apiUiCrud($request)),
@@ -604,6 +605,59 @@ final class Studio
         return Response::json(RemoteRegistry::preview($file, $repo, $branch));
     }
 
+    /**
+     * Live-compiles and renders a remote component + its Demo.lyn as an interactive HTML page
+     * inside Lyn Studio's same-origin iframe.
+     */
+    private function apiUiRemoteDemo(Request $request): Response
+    {
+        $file = trim((string) ($request->query['file'] ?? ''));
+        $demo = trim((string) ($request->query['demo'] ?? ''));
+        $repo = trim((string) ($request->query['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = trim((string) ($request->query['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
+        if ($file === '' || $demo === '') {
+            return Response::text('Both file and demo parameters are required', 400);
+        }
+
+        $compPrev = RemoteRegistry::preview($file, $repo, $branch);
+        $demoPrev = RemoteRegistry::preview($demo, $repo, $branch);
+
+        $stripHeader = static function (string $src): string {
+            $src = (string) preg_replace('/^\s*<\?php\s*/', '', $src, 1);
+            $src = (string) preg_replace('/^\s*declare\s*\(\s*strict_types\s*=\s*1\s*\)\s*;\s*/m', '', $src, 1);
+            $src = (string) preg_replace('/^\s*namespace\s+[^;]+;\s*/m', '', $src, 1);
+            return trim($src);
+        };
+
+        $ns = 'LynStudioDemo_' . substr(hash('sha256', "{$repo}@{$branch}:{$file}:{$demo}:" . $compPrev['source'] . $demoPrev['source']), 0, 12);
+        $combined = "<?php\n\ndeclare(strict_types=1);\n\nnamespace {$ns};\n\n"
+            . $stripHeader($compPrev['source']) . "\n\n"
+            . $stripHeader($demoPrev['source']) . "\n";
+
+        $demoDir = rtrim($this->project->cacheDir(), '/\\') . DIRECTORY_SEPARATOR . 'studio-demos';
+        if (!is_dir($demoDir)) {
+            @mkdir($demoDir, 0775, true);
+        }
+        $demoPath = $demoDir . DIRECTORY_SEPARATOR . $ns . '.lyn';
+        file_put_contents($demoPath, $combined);
+
+        $html = \Lyn\Lyn::renderPage(
+            $demoPath,
+            "{$ns}\\Demo",
+            title: basename($file, '.lyn') . ' Demo',
+            inlineRuntime: true,
+        );
+        // Add clean padding inside the demo iframe
+        $html = str_replace('<body>', '<body style="margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif">', $html);
+
+        return new Response(200, [
+            'Content-Type' => 'text/html; charset=utf-8',
+            'Cache-Control' => 'no-store',
+            'X-Frame-Options' => 'SAMEORIGIN',
+            'X-Content-Type-Options' => 'nosniff',
+        ], $html);
+    }
+
     private function apiUiRemoteInstall(Request $request): Response
     {
         $payload = $request->json() ?? [];
@@ -775,57 +829,77 @@ final class Studio
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lyn Studio — Developer Management UI</title>
+<script>(()=>{try{const t=localStorage.getItem('lyn_studio_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');document.documentElement.dataset.theme=t;}catch{}})();</script>
 <style>
-  :root{--bg:#0b0e11;--panel:#12161c;--panel2:#1a2028;--border:#262e38;--text:#e6edf3;--muted:#8b949e;--accent:#10b981;--accent2:#14b8a6;--ok:#10b981;--warn:#f59e0b;--err:#f43f5e;--topbar-h:52px}
+  :root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#5c6385;--th-bg:rgba(255,255,255,.04);--text:#e6e6e6;--muted:#a6a6a6;--group:#8c8c8c;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.2);--accent-border:rgba(136,146,191,.45);--btn-text:#ffffff;--link:#99a7e0;--ok:#34d399;--ok-text:#6ee7b7;--warn:#f59e0b;--warn-text:#fcd34d;--err:#f43f5e;--err-text:#fda4af;--info-text:#93c5fd;--teal-text:#c8cff0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.22);--side-bg:#222222;--side-border:#383838;--side-text:#cccccc;--side-muted:#8f8f8f;--side-hover:#2e2e2e;--side-active:#3d4775;--side-active-text:#ffffff;--topbar-h:52px;color-scheme:dark}
+  :root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--th-bg:#eceef6;--text:#333333;--muted:#666666;--group:#999999;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.12);--accent-border:rgba(79,91,147,.35);--btn-text:#ffffff;--link:#336699;--ok:#059669;--ok-text:#047857;--warn:#d97706;--warn-text:#b45309;--err:#cc2244;--err-text:#b91c1c;--info-text:#336699;--teal-text:#4f5b93;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--side-bg:#333333;--side-border:#444444;--side-text:#d4d4d4;--side-muted:#999999;--side-hover:#404040;--side-active:#4f5b93;--side-active-text:#ffffff;color-scheme:light}
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column}
-  .topbar{position:sticky;top:0;z-index:30;height:var(--topbar-h);background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 16px}
-  .tb-left,.tb-center,.tb-right{display:flex;align-items:center;gap:8px;min-width:0}
-  .tb-brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;white-space:nowrap;padding-right:8px}
-  .dot{width:9px;height:9px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));flex-shrink:0}
-  .icon-btn{background:var(--panel2);border:1px solid var(--border);color:var(--text);width:30px;height:30px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:14px}
-  .icon-btn:hover{border-color:#3a4656}
-  .top-nav{background:none;border:1px solid transparent;color:var(--muted);padding:5px 10px;border-radius:7px;cursor:pointer;font:500 13px/1 ui-sans-serif,system-ui;white-space:nowrap}
-  .top-nav:hover{background:var(--panel2);color:var(--text)}
-  .top-nav.active{background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.3);color:#6ee7b7}
-  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;background:var(--panel2);border:1px solid var(--border);color:var(--text);white-space:nowrap;cursor:pointer;text-decoration:none}
-  .pill:hover{border-color:#3a4656}
-  .pill.imp{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.35);color:#fcd34d}
-  .shell{display:flex;flex:1;min-height:calc(100vh - var(--topbar-h))}
-  aside.sidebar{width:236px;background:var(--panel);border-right:1px solid var(--border);padding:14px 12px;display:flex;flex-direction:column;gap:4px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow-y:auto;transition:width .15s ease,padding .15s ease}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Fira Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
+  .topbar{position:sticky;top:0;z-index:30;height:var(--topbar-h);background:var(--tb-bg);border-bottom:4px solid var(--tb-border);display:flex;align-items:stretch;justify-content:space-between;gap:8px;padding:0 14px;color:var(--tb-text);box-shadow:0 2px 6px rgba(0,0,0,.18)}
+  .tb-left,.tb-center,.tb-right{display:flex;align-items:center;gap:6px;min-width:0}
+  .tb-center{align-items:stretch;gap:0;overflow-x:auto;scrollbar-width:none}
+  .tb-center::-webkit-scrollbar{display:none}
+  .tb-right{flex-shrink:0}
+  .tb-brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:15px;white-space:nowrap;padding-right:6px;color:#ffffff;letter-spacing:-.01em}
+  .php-mark{display:inline-flex;align-items:center;justify-content:center;padding:2px 12px 4px;border-radius:999px;background:#4f5b93;border:2px solid rgba(255,255,255,.8);color:#ffffff;font:italic 800 20px/1.05 ui-sans-serif,system-ui,sans-serif;letter-spacing:-.02em;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+  .icon-btn{background:var(--tb-pill-bg);border:1px solid var(--tb-pill-border);color:#ffffff;width:28px;height:28px;padding:0;line-height:1;border-radius:3px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:13px;flex-shrink:0}
+  .icon-btn:hover{background:rgba(0,0,0,.34)}
+  .top-nav{background:none;border:none;color:var(--tb-text);padding:0 11px;border-radius:0;cursor:pointer;font:500 13px/1 "Fira Sans",ui-sans-serif,system-ui;white-space:nowrap;display:inline-flex;align-items:center;opacity:.92;transition:background .12s,opacity .12s}
+  .top-nav:hover{background:rgba(0,0,0,.14);opacity:1;color:#ffffff}
+  .top-nav.active{background:var(--tb-active);color:#ffffff;opacity:1;box-shadow:inset 0 3px 5px rgba(0,0,0,.22)}
+  .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:3px;font-size:12px;line-height:1;background:var(--panel2);border:1px solid var(--border);color:var(--text);white-space:nowrap;cursor:pointer;text-decoration:none}
+  .pill:hover{border-color:var(--border-hover)}
+  .topbar .pill{height:28px;padding:0 9px;line-height:1;background:var(--tb-pill-bg);border-color:var(--tb-pill-border);color:#ffffff;font-family:inherit}
+  .topbar .pill:hover{background:rgba(0,0,0,.34);border-color:rgba(255,255,255,.45)}
+  .topbar #tb-user{max-width:145px;overflow:hidden;text-overflow:ellipsis;display:inline-block;line-height:26px}
+  .pill.imp{background:#883b5d;border-color:rgba(255,255,255,.35);color:#ffffff}
+  .shell{display:flex;flex:1;min-height:calc(100vh - var(--topbar-h));min-width:0}
+  aside.sidebar{width:228px;background:var(--side-bg);color:var(--side-text);border-right:1px solid var(--side-border);padding:14px 10px;display:flex;flex-direction:column;gap:3px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow-y:auto;transition:width .15s ease,padding .15s ease}
   body.sidebar-collapsed aside.sidebar{width:0;padding:0;border-right:none;overflow:hidden}
-  .side-group{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#66707d;padding:12px 10px 4px}
+  .side-group{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--side-muted);padding:12px 10px 4px;border-bottom:1px dotted rgba(255,255,255,.12);margin-bottom:4px}
   .side-group:first-child{padding-top:2px}
-  .nav{background:none;border:none;color:var(--muted);text-align:left;padding:8px 10px;border-radius:8px;cursor:pointer;font:500 13px/1.3 ui-sans-serif,system-ui;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%}
-  .nav:hover{background:var(--panel2);color:var(--text)} .nav.active{background:rgba(16,185,129,.14);color:#6ee7b7}
-  .nav-count{font:600 11px/1 ui-monospace,monospace;padding:2px 6px;border-radius:999px;background:var(--panel2);color:var(--muted)}
-  .nav.active .nav-count{background:rgba(16,185,129,.22);color:#6ee7b7}
-  .side-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px}
-  main{flex:1;padding:22px 26px;overflow:auto;max-width:1320px;min-width:0}
-  h1{margin:0 0 18px;font-size:20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .nav{background:none;border:none;color:var(--side-text);text-align:left;padding:7px 10px;border-radius:3px;cursor:pointer;font:500 13px/1.3 "Fira Sans",ui-sans-serif,system-ui;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%}
+  .nav:hover{background:var(--side-hover);color:#ffffff} .nav.active{background:var(--side-active);color:var(--side-active-text)}
+  .nav-count{font:600 11px/1 ui-monospace,monospace;padding:2px 6px;border-radius:3px;background:rgba(255,255,255,.1);color:var(--side-text)}
+  .nav.active .nav-count{background:rgba(255,255,255,.22);color:#ffffff}
+  .side-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--side-border);display:flex;flex-direction:column;gap:6px}
+  main{flex:1;padding:20px 24px;overflow-x:hidden;min-width:0;max-width:100%}
+  h1{margin:0 0 18px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin-bottom:20px}
-  .stat{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px}
-  .stat .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  .stat{background:var(--panel);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:3px;padding:14px 16px}
+  .stat .label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
   .stat .val{font-size:24px;font-weight:700;margin-top:4px}
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin-bottom:18px;overflow:hidden}
-  .card-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);font-weight:600;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;gap:10px;flex-wrap:wrap}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:3px;margin-bottom:18px;overflow-x:auto}
+  .card-head{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--th-bg);font-weight:600;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;gap:10px;flex-wrap:wrap}
   table{width:100%;border-collapse:collapse;font-size:13px}
-  th,td{padding:10px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
-  th{color:var(--muted);font-weight:600;font-size:12px;background:rgba(255,255,255,.02)}
+  th,td{padding:9px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12px;background:var(--th-bg)}
   tr:last-child td{border-bottom:none}
   code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
-  pre{margin:0;padding:14px;background:#0d1117;overflow:auto;max-height:320px;border-radius:8px;border:1px solid var(--border)}
-  .badge{display:inline-block;padding:2px 7px;border-radius:6px;font-size:11px;font-weight:600;font-family:ui-monospace,monospace}
-  .b-get{background:rgba(16,185,129,.15);color:#6ee7b7} .b-post{background:rgba(14,165,233,.16);color:#7dd3fc}
-  .b-err{background:rgba(244,63,94,.18);color:#fda4af} .b-warn{background:rgba(245,158,11,.18);color:#fcd34d}
-  .b-attr{background:rgba(20,184,166,.14);color:#5eead4;margin-right:4px}
-  .btn{background:var(--accent);color:#06281e;border:none;padding:7px 13px;border-radius:7px;font:600 12px/1 ui-sans-serif,system-ui;cursor:pointer}
-  .btn:hover{filter:brightness(1.1)} .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+  pre{margin:0;padding:14px;background:var(--code-bg);overflow:auto;max-height:320px;border-radius:3px;border:1px solid var(--border)}
+  .badge{display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;font-family:ui-monospace,monospace}
+  .b-get{background:rgba(16,185,129,.15);color:var(--ok-text)} .b-post{background:rgba(59,130,246,.16);color:var(--info-text)}
+  .b-err{background:rgba(244,63,94,.18);color:var(--err-text)} .b-warn{background:rgba(245,158,11,.18);color:var(--warn-text)}
+  .b-attr{background:var(--accent-soft);color:var(--teal-text);margin-right:4px}
+  .btn{background:var(--accent);color:var(--btn-text);border:none;padding:7px 13px;border-radius:3px;font:600 12px/1 "Fira Sans",ui-sans-serif,system-ui;cursor:pointer}
+  .btn:hover{filter:brightness(1.08)} .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
   .btn.danger{background:var(--err);color:#fff}
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-  input,textarea,select{background:#0d1117;border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px 10px;font:13px ui-monospace,monospace}
+  input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}
   textarea{width:100%;min-height:80px;resize:vertical}
   .pad{padding:16px} .muted{color:var(--muted)} .hidden{display:none}
+  .md{line-height:1.65;font-size:14px}
+  .md h1{font-size:20px;margin:0 0 12px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);display:block}
+  .md h2{font-size:16px;margin:18px 0 8px;color:var(--text)}
+  .md h3{font-size:14px;margin:14px 0 6px;color:var(--text)}
+  .md p{margin:0 0 10px}
+  .md ul{margin:0 0 12px;padding-left:20px}
+  .md li{margin:4px 0}
+  .md code{background:var(--code-bg);border:1px solid var(--border);padding:1px 5px;border-radius:3px;font-size:12px}
+  .md pre{margin:10px 0 14px} .md pre code{background:none;border:none;padding:0}
+  .md table{margin:10px 0 14px;border:1px solid var(--border);border-radius:3px;overflow:hidden}
+  .md a{color:var(--link);text-decoration:none;border-bottom:1px solid rgba(51,102,153,.35)} .md a:hover{border-bottom-color:var(--link)}
+  .md blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 3px 3px 0;color:var(--muted)}
   @media (max-width: 960px){.tb-center{display:none}}
 </style>
 </head>
@@ -833,7 +907,7 @@ final class Studio
 <header class="topbar">
   <div class="tb-left">
     <button class="icon-btn" id="toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-    <div class="tb-brand"><span class="dot"></span> Lyn Studio</div>
+    <div class="tb-brand"><span class="php-mark">lyn</span> Studio</div>
   </div>
   <nav class="tb-center" aria-label="Primary sections">
     <button class="top-nav active" data-tab="overview">Overview</button>
@@ -847,8 +921,9 @@ final class Studio
   <div class="tb-right">
     <button class="pill" id="tb-user" onclick="switchTab('auth','impersonation')" title="Account Impersonation">Guest</button>
     <button class="pill" id="tb-db" onclick="switchTab('db','tables')" title="Database status">DB: —</button>
+    <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
     <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
-    <a class="pill" href="/" style="color:#38bdf8">Open App ↗</a>
+    <a class="pill" href="/">App ↗</a>
   </div>
 </header>
 <div class="shell">
@@ -884,6 +959,22 @@ document.querySelectorAll('.top-nav').forEach(btn => {
 document.getElementById('toggle-sidebar').onclick = () => {
   document.body.classList.toggle('sidebar-collapsed');
 };
+
+function syncThemeBtn() {
+  const isLight = document.documentElement.dataset.theme === 'light';
+  const btn = document.getElementById('toggle-theme');
+  if (!btn) return;
+  btn.textContent = isLight ? '☾' : '☀';
+  btn.title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+  btn.setAttribute('aria-label', btn.title);
+}
+document.getElementById('toggle-theme').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('lyn_studio_theme', next); } catch {}
+  syncThemeBtn();
+};
+syncThemeBtn();
 
 function setSidebar(html) {
   document.getElementById('sidebar').innerHTML = html;
@@ -1035,7 +1126,7 @@ async function renderRoutes(sub) {
     return;
   }
 
-  const rows = d.pages.map(p => `<tr><td><span class="badge b-get">GET</span></td><td><a href="${esc(p.path)}" style="color:#38bdf8">${esc(p.path)}</a></td><td><code>${esc(p.component)}</code></td><td>${attrs(p.attributes)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No pages</td></tr>';
+  const rows = d.pages.map(p => `<tr><td><span class="badge b-get">GET</span></td><td><a href="${esc(p.path)}" style="color:var(--link)">${esc(p.path)}</a></td><td><code>${esc(p.component)}</code></td><td>${attrs(p.attributes)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No pages</td></tr>';
   setMain(`<h1>Pages (${d.pages.length}) <button class="btn sec" onclick="renderRoutes('pages')">Refresh</button></h1>
     <div class="card"><table><thead><tr><th>Method</th><th>Path</th><th>Component</th><th>Attributes</th></tr></thead><tbody>${rows}</tbody></table></div>`);
 }
@@ -1282,7 +1373,7 @@ async function renderUi(sub) {
     cache.remCategory = '';
     cache.remTag = '';
     setMain(`
-      <h1>Online Component Explorer <a href="https://github.com/${esc(repo)}" target="_blank" class="pill" style="color:#38bdf8;font-weight:500">${esc(repo)} ↗</a></h1>
+      <h1>Online Component Explorer <a href="https://github.com/${esc(repo)}" target="_blank" class="pill" style="color:var(--link);font-weight:500">${esc(repo)} ↗</a></h1>
       <div class="card"><div class="pad">
         <div class="row" style="margin-bottom:10px">
           <input id="rem-repo" value="${esc(repo)}" placeholder="owner/repo" style="width:220px">
@@ -1403,13 +1494,13 @@ window.loadRemoteCatalog = async (refresh = false) => {
   try {
     const res = await api(`ui/remote?repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}&refresh=${refresh ? '1' : '0'}`);
     if (res.error) {
-      box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+      box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)">${esc(res.error)}</div></div>`;
       return;
     }
     cache.remoteData = res;
     renderRemoteList();
   } catch (e) {
-    box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(e.message)}</div></div>`;
+    box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)">${esc(e.message)}</div></div>`;
   }
 };
 
@@ -1476,32 +1567,122 @@ window.renderRemoteList = () => {
     </div></div>`;
     return;
   }
-  box.innerHTML = items.map(c => {
+  box.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px">' + items.map(c => {
     const idx = (d.items || []).indexOf(c);
     const tags = (c.tags || []).map(t => `<button class="badge b-attr" style="border:none;cursor:pointer" data-tag="${esc(t)}" onclick="cache.remTag=this.dataset.tag;renderRemoteList()">#${esc(t)}</button>`).join('');
-    return `<div class="card" style="margin-bottom:12px"><div class="pad" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
-      <div style="flex:1;min-width:240px">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+    const imgHtml = c.imageUrl
+      ? `<div style="background:var(--code-bg);border-bottom:1px solid var(--border);aspect-ratio:16/9;overflow:hidden;display:flex;align-items:center;justify-content:center;cursor:pointer" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'file')">
+           <img src="${esc(c.imageUrl)}" alt="${esc(c.name)} preview" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">
+         </div>`
+      : '';
+    const byHtml = c.author
+      ? (c.website
+          ? `<a href="${esc(c.website)}" target="_blank" rel="noopener" style="color:var(--link);text-decoration:none">${esc(c.author)}</a>`
+          : `<span>${esc(c.author)}</span>`)
+      : '';
+    const metaLine = (byHtml || c.contributedAt)
+      ? `<div class="muted" style="font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">${byHtml ? 'By ' + byHtml : ''}${byHtml && c.contributedAt ? ' · ' : ''}${c.contributedAt ? esc(c.contributedAt) : ''}</div>`
+      : '';
+    return `<div class="card" style="margin-bottom:0;display:flex;flex-direction:column">
+      ${imgHtml}
+      <div class="pad" style="display:flex;flex-direction:column;gap:8px;flex:1">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <strong style="font-size:15px">${esc(c.name)}</strong>
           <span class="badge b-post">v${esc(c.version)}</span>
           <button class="badge" style="background:var(--panel2);color:var(--muted);border:none;cursor:pointer" data-cat="${esc(c.category)}" onclick="cache.remCategory=this.dataset.cat;renderRemoteList()">${esc(c.category)}</button>
           ${c.installed ? '<span class="badge b-get">Installed</span>' : ''}
         </div>
-        <div class="muted" style="font-size:13px;margin-bottom:8px">${esc(c.description)}</div>
-        <div>${tags} <code class="muted" style="font-size:11px;margin-left:6px">${esc(c.file)}</code></div>
+        ${metaLine}
+        <div class="muted" style="font-size:13px">${esc(c.description)}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px">${tags}</div>
+        <div class="row" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);justify-content:space-between">
+          <div class="row" style="gap:6px">
+            <button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'file')">Source</button>
+            ${c.demo ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'demo')">Demo</button>` : ''}
+            ${c.docs ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'docs')">Docs</button>` : ''}
+            ${c.faq ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'faq')">FAQ</button>` : ''}
+          </div>
+          <button class="btn ${c.installed ? 'sec' : ''}" data-file="${esc(c.file)}" data-force="${c.installed ? '1' : '0'}" onclick="installRemoteComponent(this.dataset.file, this.dataset.force === '1')">
+            ${c.installed ? 'Reinstall' : '+ Install'}
+          </button>
+        </div>
       </div>
-      <div class="row">
-        <button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'file')">Source</button>
-        ${c.demo ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'demo')">Demo</button>` : ''}
-        ${c.docs ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'docs')">Docs</button>` : ''}
-        ${c.faq ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'faq')">FAQ</button>` : ''}
-        <button class="btn ${c.installed ? 'sec' : ''}" data-file="${esc(c.file)}" data-force="${c.installed ? '1' : '0'}" onclick="installRemoteComponent(this.dataset.file, this.dataset.force === '1')">
-          ${c.installed ? 'Reinstall' : '+ Install'}
-        </button>
-      </div>
-    </div></div>`;
-  }).join('');
+    </div>`;
+  }).join('') + '</div>';
 };
+
+function renderMarkdown(md) {
+  const inline = s => {
+    let out = esc(s);
+    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    return out;
+  };
+  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+  let html = '';
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith('```')) {
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i++]);
+      }
+      i++;
+      html += `<pre><code>${esc(codeLines.join('\n'))}</code></pre>`;
+      continue;
+    }
+    if (/^\|.+\|$/.test(line.trim()) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+      const parseRow = r => r.trim().slice(1, -1).split('|').map(c => c.trim());
+      const headers = parseRow(line);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && /^\|.+\|$/.test(lines[i].trim())) {
+        bodyRows.push(parseRow(lines[i++]));
+      }
+      html += '<table><thead><tr>' + headers.map(h => `<th>${inline(h)}</th>`).join('') + '</tr></thead><tbody>'
+        + bodyRows.map(r => '<tr>' + r.map(c => `<td>${inline(c)}</td>`).join('') + '</tr>').join('')
+        + '</tbody></table>';
+      continue;
+    }
+    const h = line.match(/^(#{1,3})\s+(.+)$/);
+    if (h) {
+      const lvl = h[1].length;
+      html += `<h${lvl}>${inline(h[2])}</h${lvl}>`;
+      i++;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i++].replace(/^\s*[-*]\s+/, ''));
+      }
+      html += '<ul>' + items.map(it => `<li>${inline(it)}</li>`).join('') + '</ul>';
+      continue;
+    }
+    if (line.trim().startsWith('> ')) {
+      const q = [];
+      while (i < lines.length && lines[i].trim().startsWith('> ')) {
+        q.push(lines[i++].trim().slice(2));
+      }
+      html += `<blockquote>${inline(q.join(' '))}</blockquote>`;
+      continue;
+    }
+    if (line.trim() === '') {
+      i++;
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() !== '' && !/^(#{1,3}\s|```|\||> |\s*[-*]\s)/.test(lines[i].trim())) {
+      para.push(lines[i++]);
+    }
+    html += `<p>${inline(para.join(' '))}</p>`;
+  }
+  return `<div class="md">${html}</div>`;
+}
 
 window.inspectRemoteComponent = async (idx, section = 'file') => {
   const item = (cache.remoteData?.items || [])[idx];
@@ -1513,7 +1694,7 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
   box.innerHTML = '<div class="card"><div class="pad muted">Fetching ' + esc(targetFile) + '...</div></div>';
   const res = await api(`ui/remote/preview?file=${encodeURIComponent(targetFile)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`);
   if (res.error) {
-    box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+    box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)">${esc(res.error)}</div></div>`;
     return;
   }
   const tabs = [
@@ -1523,12 +1704,38 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
     ...(item.faq ? [['faq', 'FAQ']] : []),
   ].map(([k, label]) => `<button class="btn ${k === section ? '' : 'sec'}" data-idx="${idx}" data-sec="${k}" onclick="inspectRemoteComponent(+this.dataset.idx, this.dataset.sec)">${label}</button>`).join('');
 
+  let content;
+  if (section === 'demo' && item.demo) {
+    const demoUrl = `${API}ui/remote/demo?file=${encodeURIComponent(item.file)}&demo=${encodeURIComponent(item.demo)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`;
+    content = `
+      <iframe src="${esc(demoUrl)}" title="${esc(item.name)} live demo" style="width:100%;height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;display:block"></iframe>
+      <details style="margin-top:12px">
+        <summary style="cursor:pointer;color:var(--muted);font-size:12px;user-select:none">View Demo.lyn source</summary>
+        <pre style="margin-top:8px">${esc(res.source)}</pre>
+      </details>`;
+  } else if (res.kind === 'markdown') {
+    content = renderMarkdown(res.source);
+  } else {
+    content = `<pre>${esc(res.source)}</pre>`;
+  }
+
+  const byName = item.author ? esc(item.author) : '';
+  const byHtml = item.website
+    ? `<a href="${esc(item.website)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">${byName || esc(item.website)}</a>`
+    : byName;
+  const contribMeta = (byHtml || item.contributedAt)
+    ? `<div class="muted" style="font-size:11px;margin-top:2px">${byHtml ? 'By ' + byHtml : ''}${byHtml && item.contributedAt ? ' · ' : ''}${item.contributedAt ? esc(item.contributedAt) : ''}</div>`
+    : '';
+
   box.innerHTML = `<div class="card">
     <div class="card-head">
-      <span>${esc(item.name)} — <code>${esc(res.file)}</code></span>
+      <div>
+        <span>${esc(item.name)} — <code>${esc(res.file)}</code></span>
+        ${contribMeta}
+      </div>
       <div class="row">${tabs}<button class="btn sec" onclick="document.getElementById('rem-preview').innerHTML=''">Close</button></div>
     </div>
-    <div class="pad"><pre>${esc(res.source)}</pre></div>
+    <div class="pad">${content}</div>
   </div>`;
 };
 
@@ -1538,8 +1745,8 @@ window.installRemoteComponent = async (file, force) => {
   const res = await api('ui/remote/install', {method:'POST', body: JSON.stringify({file, repo, branch, force})});
   const msg = document.getElementById('rem-msg');
   msg.innerHTML = res.ok
-    ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:#6ee7b7">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})</div></div>`
-    : `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+    ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:var(--ok-text)">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})</div></div>`
+    : `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)">${esc(res.error)}</div></div>`;
   if (res.ok) loadRemoteCatalog(false);
 };
 
@@ -1548,8 +1755,8 @@ window.addUiComponent = async (name, force) => {
   const msg = document.getElementById('ui-msg');
   if (msg) {
     msg.innerHTML = res.ok
-      ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:#6ee7b7">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})</div></div>`
-      : `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+      ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:var(--ok-text)">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})</div></div>`
+      : `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)">${esc(res.error)}</div></div>`;
   }
   renderUi('catalog');
 };
@@ -1642,7 +1849,7 @@ async function renderProfiler(sub) {
       <h1><span><span class="badge ${cls}" style="margin-right:8px">${e.status}</span>${esc(e.method)} ${esc(e.uri)}</span>
         <button class="btn sec" onclick="renderProfiler('all')">← All Requests</button>
       </h1>
-      ${e.error ? `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af"><strong>Error:</strong> ${esc(e.error)}</div></div>` : ''}
+      ${e.error ? `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)"><strong>Error:</strong> ${esc(e.error)}</div></div>` : ''}
       <div class="grid">
         <div class="stat"><div class="label">Duration</div><div class="val">${e.durationMs} ms</div></div>
         <div class="stat"><div class="label">SQL Queries</div><div class="val">${e.queryCount} <span class="muted" style="font-size:13px">(${e.totalSqlMs ?? 0}ms)</span></div></div>

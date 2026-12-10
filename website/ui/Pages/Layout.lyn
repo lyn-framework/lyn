@@ -1,0 +1,181 @@
+<?php
+
+namespace LynSite\Ui\Pages;
+
+use Lyn\Runtime\RawHtml;
+
+function Layout(mixed $children): mixed
+{
+    $css = <<<'CSS'
+:root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#646d96;--text:#e8eaf0;--muted:#a4a9ba;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.18);--btn-text:#ffffff;--link:#99a7e0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.24);--ok:#34d399;--ok-soft:rgba(16,185,129,.16);color-scheme:dark}
+:root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--text:#2e3038;--muted:#5c6173;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.11);--btn-text:#ffffff;--link:#336699;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--ok:#059669;--ok-soft:rgba(5,150,105,.12);color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "Fira Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+a{color:var(--link);text-decoration:none}
+a:hover{text-decoration:underline}
+.topbar{position:sticky;top:0;z-index:40;height:54px;background:var(--tb-bg);border-bottom:4px solid var(--tb-border);color:var(--tb-text);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.tb-inner{max-width:1160px;height:100%;margin:0 auto;padding:0 20px;display:flex;align-items:stretch;justify-content:space-between;gap:14px}
+.tb-left,.tb-nav,.tb-right{display:flex;align-items:center;gap:8px}
+.tb-nav{align-items:stretch;gap:0}
+.brand{display:inline-flex;align-items:center;gap:10px;color:#ffffff;font-weight:700;font-size:16px;text-decoration:none}
+.brand:hover{text-decoration:none}
+.php-mark{display:inline-flex;align-items:center;justify-content:center;padding:2px 12px 4px;border-radius:999px;background:#4f5b93;border:2px solid rgba(255,255,255,.82);color:#ffffff;font:italic 800 20px/1.05 ui-sans-serif,system-ui,sans-serif;letter-spacing:-.02em;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+.nav-link{display:inline-flex;align-items:center;padding:0 14px;color:var(--tb-text);font-weight:500;font-size:14px;opacity:.92;text-decoration:none}
+.nav-link:hover{background:rgba(0,0,0,.14);opacity:1;color:#ffffff;text-decoration:none}
+.tb-btn{height:28px;padding:0 10px;border-radius:3px;background:var(--tb-pill-bg);border:1px solid var(--tb-pill-border);color:#ffffff;font:500 12px/1 inherit;display:inline-flex;align-items:center;gap:6px;cursor:pointer;text-decoration:none}
+.tb-btn:hover{background:rgba(0,0,0,.34);text-decoration:none}
+.tb-icon{width:28px;padding:0;justify-content:center;font-size:14px}
+.wrap{max-width:1160px;width:100%;margin:0 auto;padding:28px 20px 56px;flex:1}
+.hero{background:var(--panel);border:1px solid var(--border);border-top:4px solid var(--accent);border-radius:4px;padding:34px 32px;margin-bottom:26px;display:grid;grid-template-columns:1.15fr .85fr;gap:28px;align-items:center}
+.hero h1{margin:0 0 12px;font-size:34px;line-height:1.18;letter-spacing:-.02em;border:none;padding:0}
+.hero p.lead{margin:0 0 20px;font-size:16px;color:var(--muted);max-width:560px}
+.install-box{display:inline-flex;align-items:center;gap:10px;background:var(--code-bg);border:1px solid var(--border);border-radius:3px;padding:10px 14px;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:18px;max-width:100%;overflow-x:auto}
+.install-box .prompt{color:var(--accent);user-select:none}
+.cta-row{display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;background:var(--accent);color:var(--btn-text);border:1px solid transparent;padding:9px 16px;border-radius:3px;font:600 13px/1 inherit;cursor:pointer;text-decoration:none}
+.btn:hover{filter:brightness(1.08);text-decoration:none}
+.btn.sec{background:var(--panel2);border-color:var(--border);color:var(--text)}
+.demo-card{background:var(--code-bg);border:1px solid var(--border);border-radius:4px;overflow:hidden}
+.demo-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--panel2);font-size:12px;flex-wrap:wrap}
+.demo-title{display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:500}
+.badge{display:inline-block;padding:2px 7px;border-radius:3px;font:700 11px/1.2 ui-monospace,monospace}
+.b-live{background:var(--ok-soft);color:var(--ok)}
+.b-tag{background:var(--accent-soft);color:var(--accent-text)}
+.demo-tabs{display:flex;gap:4px}
+.dtab{background:none;border:1px solid var(--border);color:var(--muted);padding:4px 9px;border-radius:3px;font:600 11px/1 inherit;cursor:pointer}
+.dtab.active{background:var(--accent);border-color:var(--accent);color:#ffffff}
+.demo-body{padding:16px}
+.demo-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.demo-label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.demo-count{font-size:34px;font-weight:800;line-height:1.1;margin-top:4px;color:var(--text)}
+.demo-actions{display:flex;gap:8px}
+.demo-code{margin:14px 0 0;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-radius:3px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:auto;color:var(--text)}
+.demo-reply{margin-top:12px;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:3px;font:13px ui-monospace,monospace;color:var(--text)}
+input[type="text"]{background:var(--panel);border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:3px;font:13px inherit;flex:1;min-width:160px}
+.sec-title{margin:28px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:20px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:18px 20px}
+.card h3{margin:0 0 8px;font-size:16px}
+.card p{margin:0;color:var(--muted);font-size:14px}
+.stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:24px}
+.stat{background:var(--panel);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:3px;padding:14px 16px}
+.stat .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.stat .v{font-size:24px;font-weight:800;margin-top:4px}
+.docs-shell{display:grid;grid-template-columns:240px minmax(0,1fr);gap:24px;align-items:start}
+.docs-side{background:#333333;color:#d4d4d4;border:1px solid #444444;border-radius:4px;padding:14px 12px;position:sticky;top:72px}
+.docs-side .dg{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#999999;padding:10px 8px 4px;border-bottom:1px dotted rgba(255,255,255,.14);margin-bottom:4px}
+.docs-side .dg:first-child{padding-top:2px}
+.docs-side a{display:block;padding:7px 10px;border-radius:3px;color:#d4d4d4;font-size:13px;font-weight:500;text-decoration:none}
+.docs-side a:hover{background:#404040;color:#ffffff}
+.docs-side a.active{background:#4f5b93;color:#ffffff}
+.docs-body{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:24px 28px;min-width:0}
+.md h1{margin:0 0 14px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:24px}
+.md h2{margin:22px 0 10px;font-size:18px;border-bottom:1px solid var(--border);padding-bottom:5px}
+.md h3{margin:16px 0 8px;font-size:15px}
+.md p{margin:0 0 12px}
+.md ul{margin:0 0 14px;padding-left:22px}
+.md li{margin:4px 0}
+.md code{background:var(--code-bg);border:1px solid var(--border);padding:1px 5px;border-radius:3px;font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+.md pre{margin:12px 0 16px;padding:14px;background:var(--code-bg);border:1px solid var(--border);border-radius:3px;overflow-x:auto}
+.md pre code{background:none;border:none;padding:0;font-size:12.5px}
+.md table{width:100%;border-collapse:collapse;margin:12px 0 16px;font-size:13.5px}
+.md th,.md td{padding:8px 12px;border:1px solid var(--border);text-align:left}
+.md th{background:var(--panel2);font-weight:600}
+.md blockquote{margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--accent-soft);color:var(--muted)}
+.comp-card{background:var(--panel);border:1px solid var(--border);border-radius:4px;overflow:hidden;display:flex;flex-direction:column}
+.comp-img{background:var(--code-bg);border-bottom:1px solid var(--border);aspect-ratio:16/9;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.comp-img img{width:100%;height:100%;object-fit:cover;display:block}
+.comp-pad{padding:16px;display:flex;flex-direction:column;gap:8px;flex:1}
+footer{background:#333333;color:#cccccc;border-top:4px solid #4f5b93;padding:24px 20px;font-size:13px}
+.foot-inner{max-width:1160px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+footer a{color:#c8cff0}
+@media (max-width: 860px){
+  .hero{grid-template-columns:1fr;padding:22px 18px}
+  .docs-shell{grid-template-columns:1fr}
+  .docs-side{position:static}
+  .tb-nav{display:none}
+}
+CSS;
+
+    $themeScript = <<<'JS'
+(()=>{try{const t=localStorage.getItem('lyn_site_theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');document.documentElement.dataset.theme=t;}catch{}})();
+JS;
+
+    $toggleScript = <<<'JS'
+(()=>{
+  function sync(){
+    const l=document.documentElement.dataset.theme==='light';
+    const b=document.getElementById('site-theme');
+    if(!b)return;
+    b.textContent=l?'☾':'☀';
+    b.title=l?'Switch to dark theme':'Switch to light theme';
+  }
+  document.addEventListener('click',e=>{
+    const b=e.target&&e.target.closest?e.target.closest('#site-theme'):null;
+    if(!b)return;
+    const next=document.documentElement.dataset.theme==='light'?'dark':'light';
+    document.documentElement.dataset.theme=next;
+    try{localStorage.setItem('lyn_site_theme',next);}catch{}
+    sync();
+  });
+  sync();
+})();
+JS;
+
+    return (
+        <html lang="en">
+            <head>
+                <meta charset="utf-8" />
+                <meta name="viewport" content="width=device-width, initial-scale=1" />
+                <title>Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework</title>
+                <meta name="description" content="Lyn is a zero-dependency full-stack PHP 8.2+ framework with reactive .lyn components, ORM, Auth, Middleware, Microservices, and Lyn Studio." />
+                <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+                <script>{new RawHtml($themeScript)}</script>
+                <style>{new RawHtml($css)}</style>
+            </head>
+            <body>
+                <header class="topbar">
+                    <div class="tb-inner">
+                        <div class="tb-left">
+                            <a class="brand" href="/">
+                                <span class="php-mark">lyn</span>
+                                <span>PHP Framework</span>
+                            </a>
+                        </div>
+                        <nav class="tb-nav" aria-label="Main navigation">
+                            <a class="nav-link" href="/">Home</a>
+                            <a class="nav-link" href="/docs">Docs</a>
+                            <a class="nav-link" href="/components">Components</a>
+                            <a class="nav-link" href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist ↗</a>
+                            <a class="nav-link" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+                        </nav>
+                        <div class="tb-right">
+                            <button type="button" class="tb-btn tb-icon" id="site-theme" title="Switch theme" aria-label="Switch theme">☀</button>
+                            <a class="tb-btn" href="/docs/overview">Get Started →</a>
+                        </div>
+                    </div>
+                </header>
+
+                <main class="wrap">
+                    {$children}
+                </main>
+
+                <footer>
+                    <div class="foot-inner">
+                        <div>
+                            <strong>lynphp.com</strong> — Powered by <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Lyn Framework</a> on PHP {PHP_VERSION} (zero external Composer dependencies).
+                        </div>
+                        <div style="display:flex;gap:16px">
+                            <a href="/docs">Documentation</a>
+                            <a href="/components">Components</a>
+                            <a href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist</a>
+                            <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub</a>
+                        </div>
+                    </div>
+                </footer>
+                <script>{new RawHtml($toggleScript)}</script>
+            </body>
+        </html>
+    );
+}

@@ -46,6 +46,8 @@ final class StudioAndScaffoldTest
             $ui = $devApp->handle('GET', Studio::PREFIX);
             Assert::same(200, $ui->status, 'Studio HTML served in dev');
             Assert::contains('Lyn Studio', $ui->body, 'Studio title present');
+            Assert::contains('id="toggle-theme"', $ui->body, 'Studio theme toggle button present');
+            Assert::contains(':root[data-theme="light"]', $ui->body, 'Studio light theme palette present');
 
             // Overview masks secrets and includes component counts & last compile speed
             $ov = $devApp->handle('GET', Studio::PREFIX . '/api/overview');

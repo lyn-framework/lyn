@@ -262,6 +262,74 @@ final class RouteTable
         return $this->notFoundLayouts;
     }
 
+    /**
+     * Serializes a problem-free RouteTable into a plain OPcache-friendly PHP array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toCacheArray(): array
+    {
+        return [
+            'routes' => array_map(static fn (PageRoute $r): array => [
+                'path' => $r->path,
+                'component' => $r->component,
+                'params' => $r->params,
+                'layouts' => $r->layouts,
+                'file' => $r->file,
+                'offset' => $r->offset,
+                'explicit' => $r->explicit,
+            ], $this->routes),
+            'endpoints' => array_map(static fn (EndpointRoute $e): array => [
+                'method' => $e->method,
+                'path' => $e->path,
+                'function' => $e->function,
+                'params' => $e->params,
+                'file' => $e->file,
+                'offset' => $e->offset,
+            ], $this->endpoints),
+            'notFound' => $this->notFound,
+            'notFoundLayouts' => $this->notFoundLayouts,
+        ];
+    }
+
+    /**
+     * Rehydrates a RouteTable directly from a cached OPcache array (skips reflection/sorting/validation).
+     *
+     * @param array<string, mixed> $data
+     * @param (Closure(string): void)|null $load
+     */
+    public static function fromCacheArray(array $data, ?Closure $load = null): self
+    {
+        $self = new self();
+        $self->load = $load;
+        $self->notFound = isset($data['notFound']) && is_string($data['notFound']) ? $data['notFound'] : null;
+        $self->notFoundLayouts = is_array($data['notFoundLayouts'] ?? null) ? array_values($data['notFoundLayouts']) : [];
+        foreach ($data['routes'] ?? [] as $r) {
+            $route = new PageRoute(
+                $r['path'],
+                $r['component'],
+                $r['params'],
+                $r['layouts'],
+                $r['file'],
+                $r['offset'],
+                $r['explicit'],
+            );
+            $self->routes[] = $route;
+            $self->byComponent[strtolower($route->component)] = $route;
+        }
+        foreach ($data['endpoints'] ?? [] as $e) {
+            $self->endpoints[] = new EndpointRoute(
+                $e['method'],
+                $e['path'],
+                $e['function'],
+                $e['params'],
+                $e['file'],
+                $e['offset'],
+            );
+        }
+        return $self;
+    }
+
     /** Blog/PostList.lyn => /blog/post-list, then {param} for each required parameter. */
     private static function autoPath(Symbol $symbol, string $pagesDir): string
     {

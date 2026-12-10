@@ -108,18 +108,29 @@ final class RemoteRegistry
                         ? ltrim($entry['docs'], '/') : null;
                     $faq = isset($entry['faq']) && is_string($entry['faq']) && self::isAllowedAssetFile(ltrim($entry['faq'], '/'))
                         ? ltrim($entry['faq'], '/') : null;
+                    $image = isset($entry['image']) && is_string($entry['image']) && self::isAllowedImageFile(ltrim($entry['image'], '/'))
+                        ? ltrim($entry['image'], '/') : null;
+                    $contrib = is_array($entry['contributor'] ?? null) ? $entry['contributor'] : [];
+                    $author = (string) ($contrib['name'] ?? $entry['author'] ?? explode('/', $repo)[0]);
+                    $rawWebsite = (string) ($contrib['website'] ?? $entry['website'] ?? '');
+                    $website = self::sanitizeHttpUrl($rawWebsite);
+                    $contributedAt = (string) ($contrib['date'] ?? $entry['contributedAt'] ?? $entry['date'] ?? '');
 
                     $items[] = [
                         'name' => (string) ($entry['name'] ?? basename($file, str_ends_with($file, '.lyn-ui.json') ? '.lyn-ui.json' : '.lyn')),
                         'version' => (string) ($entry['version'] ?? '1.0.0'),
                         'description' => (string) ($entry['description'] ?? ''),
                         'category' => (string) ($entry['category'] ?? 'General'),
-                        'author' => (string) ($entry['author'] ?? explode('/', $repo)[0]),
+                        'author' => $author,
+                        'website' => $website,
+                        'contributedAt' => $contributedAt,
                         'tags' => array_values(array_map('strval', is_array($entry['tags'] ?? null) ? $entry['tags'] : [])),
                         'file' => $file,
                         'demo' => $demo,
                         'docs' => $docs,
                         'faq' => $faq,
+                        'image' => $image,
+                        'imageUrl' => $image !== null ? "https://raw.githubusercontent.com/{$repo}/{$branch}/{$image}" : null,
                         'kind' => str_ends_with($file, '.lyn-ui.json') ? 'bundle' : 'lyn',
                     ];
                 }
@@ -155,12 +166,12 @@ final class RemoteRegistry
         $grouped = [];
         $standalone = [];
         foreach ($blobs as $path) {
-            if (preg_match('#^components/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/(component|demo|docs|faq)/(.+)$#', $path, $m) === 1) {
+            if (preg_match('#^components/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/(component|demo|docs|faq|preview)/(.+)$#', $path, $m) === 1) {
                 $category = ucwords(str_replace(['-', '_'], ' ', $m[1]));
                 $compName = $m[2];
                 $section = $m[3];
                 $key = "{$category}/{$compName}";
-                $grouped[$key] ??= ['name' => $compName, 'category' => $category, 'file' => null, 'demo' => null, 'docs' => null, 'faq' => null];
+                $grouped[$key] ??= ['name' => $compName, 'category' => $category, 'file' => null, 'demo' => null, 'docs' => null, 'faq' => null, 'image' => null];
                 if ($section === 'component' && self::isAllowedComponentFile($path) && $grouped[$key]['file'] === null) {
                     $grouped[$key]['file'] = $path;
                 } elseif ($section === 'demo' && self::isAllowedAssetFile($path) && $grouped[$key]['demo'] === null) {
@@ -169,13 +180,15 @@ final class RemoteRegistry
                     $grouped[$key]['docs'] = $path;
                 } elseif ($section === 'faq' && self::isAllowedAssetFile($path) && $grouped[$key]['faq'] === null) {
                     $grouped[$key]['faq'] = $path;
+                } elseif ($section === 'preview' && self::isAllowedImageFile($path) && $grouped[$key]['image'] === null) {
+                    $grouped[$key]['image'] = $path;
                 }
                 continue;
             }
-            if (preg_match('#^(?:components/)?([A-Za-z0-9_-]+)/(component|demo|docs|faq)/(.+)$#', $path, $m) === 1) {
+            if (preg_match('#^(?:components/)?([A-Za-z0-9_-]+)/(component|demo|docs|faq|preview)/(.+)$#', $path, $m) === 1) {
                 $compName = $m[1];
                 $section = $m[2];
-                $grouped[$compName] ??= ['name' => $compName, 'category' => 'Components', 'file' => null, 'demo' => null, 'docs' => null, 'faq' => null];
+                $grouped[$compName] ??= ['name' => $compName, 'category' => 'Components', 'file' => null, 'demo' => null, 'docs' => null, 'faq' => null, 'image' => null];
                 if ($section === 'component' && self::isAllowedComponentFile($path) && $grouped[$compName]['file'] === null) {
                     $grouped[$compName]['file'] = $path;
                 } elseif ($section === 'demo' && self::isAllowedAssetFile($path) && $grouped[$compName]['demo'] === null) {
@@ -184,6 +197,8 @@ final class RemoteRegistry
                     $grouped[$compName]['docs'] = $path;
                 } elseif ($section === 'faq' && self::isAllowedAssetFile($path) && $grouped[$compName]['faq'] === null) {
                     $grouped[$compName]['faq'] = $path;
+                } elseif ($section === 'preview' && self::isAllowedImageFile($path) && $grouped[$compName]['image'] === null) {
+                    $grouped[$compName]['image'] = $path;
                 }
                 continue;
             }
@@ -208,17 +223,22 @@ final class RemoteRegistry
             if ($g['faq'] !== null) {
                 $tags[] = 'faq';
             }
+            $owner = explode('/', $repo)[0];
             $items[] = [
                 'name' => $g['name'],
                 'version' => '1.0.0',
                 'description' => "Component package from {$repo}",
                 'category' => $g['category'],
-                'author' => explode('/', $repo)[0],
+                'author' => $owner,
+                'website' => "https://github.com/{$owner}",
+                'contributedAt' => '',
                 'tags' => array_values(array_unique($tags)),
                 'file' => $g['file'],
                 'demo' => $g['demo'],
                 'docs' => $g['docs'],
                 'faq' => $g['faq'],
+                'image' => $g['image'],
+                'imageUrl' => $g['image'] !== null ? "https://raw.githubusercontent.com/{$repo}/{$branch}/{$g['image']}" : null,
                 'kind' => $isBundle ? 'bundle' : 'lyn',
             ];
         }
@@ -303,6 +323,20 @@ final class RemoteRegistry
 
         $url = "https://raw.githubusercontent.com/{$repo}/{$branch}/{$file}";
         $resp = self::fetch($url);
+        if ($resp['status'] >= 500) {
+            // Fallback to GitHub Contents API when raw.githubusercontent.com CDN returns a transient 5xx
+            $apiUrl = "https://api.github.com/repos/{$repo}/contents/{$file}?ref=" . rawurlencode($branch);
+            $apiResp = self::fetch($apiUrl);
+            if ($apiResp['status'] === 200) {
+                $decoded = json_decode($apiResp['body'], true);
+                if (is_array($decoded) && isset($decoded['content']) && is_string($decoded['content'])) {
+                    $raw = base64_decode($decoded['content'], true);
+                    if ($raw !== false) {
+                        $resp = ['status' => 200, 'body' => $raw];
+                    }
+                }
+            }
+        }
         if ($resp['status'] !== 200) {
             throw new RuntimeException("Could not fetch {$file} from {$repo} (HTTP {$resp['status']})");
         }
@@ -411,37 +445,71 @@ final class RemoteRegistry
         return str_ends_with($file, '.lyn') || str_ends_with($file, '.lyn-ui.json') || str_ends_with($file, '.md');
     }
 
+    private static function isAllowedImageFile(string $file): bool
+    {
+        if ($file === '' || str_starts_with($file, '/') || str_contains($file, '..') || str_contains($file, '\\')) {
+            return false;
+        }
+        return (bool) preg_match('/\.(svg|png|jpe?g|webp)$/i', $file);
+    }
+
+    private static function sanitizeHttpUrl(string $url): ?string
+    {
+        $url = trim($url);
+        if ($url === '') {
+            return null;
+        }
+        if (filter_var($url, FILTER_VALIDATE_URL) === false || preg_match('#^https?://#i', $url) !== 1) {
+            return null;
+        }
+        return $url;
+    }
+
     /** @return array{status: int, body: string} */
     private static function fetch(string $url): array
     {
         if (self::$fetcher !== null) {
             return (self::$fetcher)($url);
         }
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => 'GET',
-                'header' => "User-Agent: lyn-studio\r\nAccept: application/vnd.github+json\r\n",
-                'timeout' => 8,
-                'ignore_errors' => true,
-            ],
-        ]);
-        $fp = @fopen($url, 'rb', false, $ctx);
-        if ($fp === false) {
-            throw new RuntimeException("Failed to fetch {$url}");
-        }
-        try {
-            $body = (string) stream_get_contents($fp);
-            $meta = stream_get_meta_data($fp);
-        } finally {
-            fclose($fp);
-        }
-        $status = 200;
-        foreach (($meta['wrapper_data'] ?? []) as $line) {
-            if (is_string($line) && preg_match('/^HTTP\/\S+\s+(\d{3})/', $line, $m) === 1) {
-                $status = (int) $m[1];
+        $last = ['status' => 503, 'body' => ''];
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            $ctx = stream_context_create([
+                'http' => [
+                    'method' => 'GET',
+                    'header' => "User-Agent: lyn-studio\r\nAccept: application/vnd.github+json\r\n",
+                    'timeout' => 8,
+                    'ignore_errors' => true,
+                ],
+            ]);
+            $fp = @fopen($url, 'rb', false, $ctx);
+            if ($fp === false) {
+                if ($attempt < 3) {
+                    usleep(150000 * $attempt);
+                    continue;
+                }
+                throw new RuntimeException("Failed to fetch {$url}");
+            }
+            try {
+                $body = (string) stream_get_contents($fp);
+                $meta = stream_get_meta_data($fp);
+            } finally {
+                fclose($fp);
+            }
+            $status = 200;
+            foreach (($meta['wrapper_data'] ?? []) as $line) {
+                if (is_string($line) && preg_match('/^HTTP\/\S+\s+(\d{3})/', $line, $m) === 1) {
+                    $status = (int) $m[1];
+                }
+            }
+            $last = ['status' => $status, 'body' => $body];
+            if (!in_array($status, [502, 503, 504], true)) {
+                return $last;
+            }
+            if ($attempt < 3) {
+                usleep(150000 * $attempt);
             }
         }
-        return ['status' => $status, 'body' => $body];
+        return $last;
     }
 
     /** @param array<string, mixed> $result */
