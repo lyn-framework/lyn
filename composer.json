@@ -1,9 +1,9 @@
 {
-    "name": "restimguay/lyn",
+    "name": "lyn/lyn",
     "description": "Zero-dependency full-stack PHP framework: reactive JSX-in-PHP components, server functions, PDO query builder & Active Record ORM, migrations, auth/validation/middleware, shareable UI kit, and Lyn Studio dev UI.",
     "type": "library",
     "license": "MIT",
-    "homepage": "https://github.com/restimguay/lyn",
+    "homepage": "https://github.com/lyn-framework/lyn",
     "keywords": [
         "php",
         "framework",
@@ -20,13 +20,13 @@
     ],
     "authors": [
         {
-            "name": "restimguay",
-            "homepage": "https://github.com/restimguay"
+            "name": "Lyn Framework Contributors",
+            "homepage": "https://github.com/lyn-framework"
         }
     ],
     "support": {
-        "issues": "https://github.com/restimguay/lyn/issues",
-        "source": "https://github.com/restimguay/lyn"
+        "issues": "https://github.com/lyn-framework/lyn/issues",
+        "source": "https://github.com/lyn-framework/lyn"
     },
     "require": {
         "php": ">=8.2",
