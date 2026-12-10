@@ -3,8 +3,21 @@
   "displayName": "Lyn",
   "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets, breakpoints in .lyn files, and a dev server with pushed hot reloading.",
   "version": "0.5.0",
-  "publisher": "lyn",
+  "publisher": "lyn-framework",
   "license": "MIT",
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#4f5b93",
+    "theme": "dark"
+  },
+  "homepage": "https://lynphp.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lyn-framework/lyn.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lyn-framework/lyn/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
