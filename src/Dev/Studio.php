@@ -831,8 +831,8 @@ final class Studio
 <title>Lyn Studio — Developer Management UI</title>
 <script>(()=>{try{const t=localStorage.getItem('lyn_studio_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');document.documentElement.dataset.theme=t;}catch{}})();</script>
 <style>
-  :root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#5c6385;--th-bg:rgba(255,255,255,.04);--text:#e6e6e6;--muted:#a6a6a6;--group:#8c8c8c;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.2);--accent-border:rgba(136,146,191,.45);--btn-text:#ffffff;--link:#99a7e0;--ok:#34d399;--ok-text:#6ee7b7;--warn:#f59e0b;--warn-text:#fcd34d;--err:#f43f5e;--err-text:#fda4af;--info-text:#93c5fd;--teal-text:#c8cff0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.22);--side-bg:#222222;--side-border:#383838;--side-text:#cccccc;--side-muted:#8f8f8f;--side-hover:#2e2e2e;--side-active:#3d4775;--side-active-text:#ffffff;--topbar-h:52px;color-scheme:dark}
-  :root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--th-bg:#eceef6;--text:#333333;--muted:#666666;--group:#999999;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.12);--accent-border:rgba(79,91,147,.35);--btn-text:#ffffff;--link:#336699;--ok:#059669;--ok-text:#047857;--warn:#d97706;--warn-text:#b45309;--err:#cc2244;--err-text:#b91c1c;--info-text:#336699;--teal-text:#4f5b93;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--side-bg:#333333;--side-border:#444444;--side-text:#d4d4d4;--side-muted:#999999;--side-hover:#404040;--side-active:#4f5b93;--side-active-text:#ffffff;color-scheme:light}
+  :root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#5c6385;--th-bg:rgba(255,255,255,.04);--text:#e6e6e6;--muted:#a6a6a6;--group:#8c8c8c;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.2);--accent-border:rgba(136,146,191,.45);--btn-text:#ffffff;--link:#99a7e0;--ok:#34d399;--ok-text:#6ee7b7;--warn:#f59e0b;--warn-text:#fcd34d;--err:#f43f5e;--err-text:#fda4af;--info-text:#93c5fd;--teal-text:#c8cff0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.22);--side-bg:#222222;--side-border:#383838;--side-text:#cccccc;--side-muted:#8f8f8f;--side-hover:#2e2e2e;--side-active:#3d4775;--side-active-text:#ffffff;--hl-k:#a5b4fc;--hl-s:#6ee7b7;--hl-v:#7dd3fc;--hl-c:#7c8299;--hl-a:#fcd34d;--hl-n:#fdba74;--hl-f:#67e8f9;--hl-t:#fda4af;--topbar-h:52px;color-scheme:dark}
+  :root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--th-bg:#eceef6;--text:#333333;--muted:#666666;--group:#999999;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.12);--accent-border:rgba(79,91,147,.35);--btn-text:#ffffff;--link:#336699;--ok:#059669;--ok-text:#047857;--warn:#d97706;--warn-text:#b45309;--err:#cc2244;--err-text:#b91c1c;--info-text:#336699;--teal-text:#4f5b93;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--side-bg:#333333;--side-border:#444444;--side-text:#d4d4d4;--side-muted:#999999;--side-hover:#404040;--side-active:#4f5b93;--side-active-text:#ffffff;--hl-k:#4f5b93;--hl-s:#047857;--hl-v:#0369a1;--hl-c:#6b7280;--hl-a:#b45309;--hl-n:#c2410c;--hl-f:#0f766e;--hl-t:#be123c;color-scheme:light}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Fira Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
   .topbar{position:sticky;top:0;z-index:30;height:var(--topbar-h);background:var(--tb-bg);border-bottom:4px solid var(--tb-border);display:flex;align-items:stretch;justify-content:space-between;gap:8px;padding:0 14px;color:var(--tb-text);box-shadow:0 2px 6px rgba(0,0,0,.18)}
@@ -900,6 +900,7 @@ final class Studio
   .md table{margin:10px 0 14px;border:1px solid var(--border);border-radius:3px;overflow:hidden}
   .md a{color:var(--link);text-decoration:none;border-bottom:1px solid rgba(51,102,153,.35)} .md a:hover{border-bottom-color:var(--link)}
   .md blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 3px 3px 0;color:var(--muted)}
+  .hl-k{color:var(--hl-k);font-weight:600}.hl-s{color:var(--hl-s)}.hl-v{color:var(--hl-v)}.hl-c{color:var(--hl-c);font-style:italic}.hl-a{color:var(--hl-a);font-weight:600}.hl-n{color:var(--hl-n)}.hl-f{color:var(--hl-f)}.hl-t{color:var(--hl-t)}
   @media (max-width: 960px){.tb-center{display:none}}
 </style>
 </head>
@@ -1627,12 +1628,13 @@ function renderMarkdown(md) {
     const line = lines[i];
     if (line.trim().startsWith('```')) {
       const codeLines = [];
+      const lang = line.trim().slice(3).trim().toLowerCase();
       i++;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
         codeLines.push(lines[i++]);
       }
       i++;
-      html += `<pre><code>${esc(codeLines.join('\n'))}</code></pre>`;
+      html += `<pre><code>${highlightCode(codeLines.join('\n'), lang)}</code></pre>`;
       continue;
     }
     if (/^\|.+\|$/.test(line.trim()) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
@@ -1684,6 +1686,21 @@ function renderMarkdown(md) {
   return `<div class="md">${html}</div>`;
 }
 
+function highlightCode(code, lang = '') {
+  const s = String(code ?? '');
+  if (lang === 'text' || lang === 'plain' || lang === 'txt') return esc(s);
+  const re = /(\/\*[\s\S]*?\*\/|\/\/[^\n]*)|(#\[[^\]]+\])|('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(\$[A-Za-z_][A-Za-z0-9_]*)|(<\/?[A-Za-z][A-Za-z0-9_:-]*|\/?>)|\b(function|return|use|namespace|class|final|readonly|public|private|protected|static|if|elseif|else|foreach|for|while|as|new|match|fn|try|catch|finally|throw|true|false|null|string|int|float|bool|array|mixed|void|object|declare|const|echo|require|SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|DELETE|CREATE|TABLE|ORDER|BY|LIMIT|AND|OR|JOIN|ON|composer|php|git|curl|ssh|lyn)\b|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) out += esc(s.slice(last, m.index));
+    const cls = m[1] ? 'hl-c' : m[2] ? 'hl-a' : m[3] ? 'hl-s' : m[4] ? 'hl-v' : m[5] ? 'hl-t' : m[6] ? 'hl-k' : m[7] ? 'hl-n' : 'hl-f';
+    out += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = re.lastIndex;
+  }
+  if (last < s.length) out += esc(s.slice(last));
+  return out;
+}
+
 window.inspectRemoteComponent = async (idx, section = 'file') => {
   const item = (cache.remoteData?.items || [])[idx];
   if (!item) return;
@@ -1711,12 +1728,12 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
       <iframe src="${esc(demoUrl)}" title="${esc(item.name)} live demo" style="width:100%;height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;display:block"></iframe>
       <details style="margin-top:12px">
         <summary style="cursor:pointer;color:var(--muted);font-size:12px;user-select:none">View Demo.lyn source</summary>
-        <pre style="margin-top:8px">${esc(res.source)}</pre>
+        <pre style="margin-top:8px"><code>${highlightCode(res.source, 'php')}</code></pre>
       </details>`;
   } else if (res.kind === 'markdown') {
     content = renderMarkdown(res.source);
   } else {
-    content = `<pre>${esc(res.source)}</pre>`;
+    content = `<pre><code>${highlightCode(res.source, 'php')}</code></pre>`;
   }
 
   const byName = item.author ? esc(item.author) : '';

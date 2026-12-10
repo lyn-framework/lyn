@@ -2,7 +2,9 @@
 
 namespace LynSite\Ui\Pages;
 
+use Lyn\Runtime\RawHtml;
 use function LynSite\Ui\Components\InteractiveDemo;
+use function LynSite\Ui\Lib\highlightCode;
 
 function Index(): mixed
 {
@@ -101,11 +103,11 @@ PHP;
             <section class="grid-2">
                 <div class="card">
                     <h3>Race-Safe ActiveRecord ORM</h3>
-                    <pre class="demo-code">{$ormCode}</pre>
+                    <pre class="demo-code">{new RawHtml(highlightCode($ormCode, 'php'))}</pre>
                 </div>
                 <div class="card">
                     <h3>Attribute-Driven Endpoints &amp; Guards</h3>
-                    <pre class="demo-code">{$routeCode}</pre>
+                    <pre class="demo-code">{new RawHtml(highlightCode($routeCode, 'php'))}</pre>
                 </div>
             </section>
         </div>

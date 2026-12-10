@@ -11,8 +11,6 @@ function InteractiveDemo(): mixed
     $reply = state('Click "Call PHP Server" to run a typed RPC call right on lynphp.com.');
     $tab = state('component');
 
-    $sampleCode = "function Counter(): mixed {\n    \$count = state(1);\n    return <button onClick={() => { \$count++; }}>{\$count}</button>;\n}";
-
     return (
         <div class="demo-card">
             <div class="demo-head">
@@ -38,7 +36,12 @@ function InteractiveDemo(): mixed
                             <button type="button" class="btn" onClick={() => { $count++; }}>+ 1</button>
                         </div>
                     </div>
-                    <pre class="demo-code">{$sampleCode}</pre>
+                    <pre class="demo-code">
+                        <span class="hl-k">function</span> <span class="hl-f">Counter</span>(): <span class="hl-k">mixed</span> {'{'}{"\n"}
+                        {'    '}<span class="hl-v">$count</span> = <span class="hl-f">state</span>(<span class="hl-n">1</span>);{"\n"}
+                        {'    '}<span class="hl-k">return</span> <span class="hl-t">{'<button'}</span> onClick={'{() => { '}<span class="hl-v">$count</span>{'++; }}'}<span class="hl-t">{'>'}</span>{'{'}<span class="hl-v">$count</span>{'}'}<span class="hl-t">{'</button>'}</span>;{"\n"}
+                        {'}'}
+                    </pre>
                 </div>
             ) : (
                 <div class="demo-body">

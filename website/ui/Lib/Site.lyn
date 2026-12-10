@@ -112,14 +112,15 @@ function renderMarkdown(string $md): string
     $n = count($lines);
     while ($i < $n) {
         $line = $lines[$i];
-        if (str_starts_with(trim($line), '```')) {
+        if (preg_match('/^```([a-zA-Z0-9_-]*)/', trim($line), $fm)) {
+            $lang = strtolower($fm[1] ?? '');
             $buf = [];
             $i++;
             while ($i < $n && !str_starts_with(trim($lines[$i]), '```')) {
                 $buf[] = $lines[$i];
                 $i++;
             }
-            $out[] = '<pre><code>' . $esc(implode("\n", $buf)) . '</code></pre>';
+            $out[] = '<pre><code>' . highlightCode(implode("\n", $buf), $lang) . '</code></pre>';
             $i++;
             continue;
         }
@@ -178,4 +179,52 @@ function renderMarkdown(string $md): string
         $out[] = '<p>' . implode(' ', $p) . '</p>';
     }
     return implode("\n", $out);
+}
+
+function highlightCode(string $code, string $lang = ''): string
+{
+    $esc = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $lang = strtolower(trim($lang));
+    if ($lang === 'text' || $lang === 'plain' || $lang === 'txt') {
+        return $esc($code);
+    }
+
+    // Single-pass tokenizer so HTML spans never collide with inner tokens
+    $pattern = '/(?P<comment>\/\*[\s\S]*?\*\/|\/\/[^\n]*|(?<!&)#(?!\[)[^\n]*)'
+        . '|(?P<attr>#\[[^\]]+\])'
+        . '|(?P<string>\'(?:\\\\.|[^\'\\\\])*\'|"(?:\\\\.|[^"\\\\])*")'
+        . '|(?P<var>\$[A-Za-z_][A-Za-z0-9_]*)'
+        . '|(?P<tag><\/?[A-Za-z][A-Za-z0-9_:-]*|\/?>)'
+        . '|(?P<kw>\b(?:function|return|use|namespace|class|final|readonly|public|private|protected|static|if|elseif|else|foreach|for|while|as|new|match|fn|try|catch|finally|throw|true|false|null|string|int|float|bool|array|mixed|void|object|declare|const|echo|require|SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|DELETE|CREATE|TABLE|ORDER|BY|LIMIT|AND|OR|JOIN|ON|composer|php|git|curl|ssh|lyn)\b)'
+        . '|(?P<num>\b\d+(?:\.\d+)?\b)'
+        . '|(?P<fn>\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())/u';
+
+    $out = '';
+    $pos = 0;
+    if (preg_match_all($pattern, $code, $matches, PREG_OFFSET_CAPTURE | PREG_SET_ORDER)) {
+        foreach ($matches as $m) {
+            $offset = (int) $m[0][1];
+            $text = (string) $m[0][0];
+            if ($offset > $pos) {
+                $out .= $esc(substr($code, $pos, $offset - $pos));
+            }
+            $cls = match (true) {
+                $m['comment'][1] !== -1 => 'hl-c',
+                $m['attr'][1] !== -1 => 'hl-a',
+                $m['string'][1] !== -1 => 'hl-s',
+                $m['var'][1] !== -1 => 'hl-v',
+                $m['tag'][1] !== -1 => 'hl-t',
+                $m['kw'][1] !== -1 => 'hl-k',
+                $m['num'][1] !== -1 => 'hl-n',
+                $m['fn'][1] !== -1 => 'hl-f',
+                default => '',
+            };
+            $out .= $cls !== '' ? '<span class="' . $cls . '">' . $esc($text) . '</span>' : $esc($text);
+            $pos = $offset + strlen($text);
+        }
+    }
+    if ($pos < strlen($code)) {
+        $out .= $esc(substr($code, $pos));
+    }
+    return $out;
 }
