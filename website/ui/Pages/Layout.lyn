@@ -131,7 +131,21 @@ JS;
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <title>Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework</title>
-                <meta name="description" content="Lyn is a zero-dependency full-stack PHP 8.2+ framework with reactive .lyn components, ORM, Auth, Middleware, Microservices, and Lyn Studio." />
+                <meta name="description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio." />
+                <meta name="theme-color" content="#4f5b93" />
+                <link rel="canonical" href="https://lynphp.com/" />
+                <meta property="og:type" content="website" />
+                <meta property="og:site_name" content="Lyn Framework" />
+                <meta property="og:url" content="https://lynphp.com/" />
+                <meta property="og:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework" />
+                <meta property="og:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio." />
+                <meta property="og:image" content="https://lynphp.com/og-image.png" />
+                <meta property="og:image:width" content="1200" />
+                <meta property="og:image:height" content="630" />
+                <meta name="twitter:card" content="summary_large_image" />
+                <meta name="twitter:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework" />
+                <meta name="twitter:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio." />
+                <meta name="twitter:image" content="https://lynphp.com/og-image.png" />
                 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
                 <script>{new RawHtml($themeScript)}</script>
                 <style>{new RawHtml($css)}</style>
