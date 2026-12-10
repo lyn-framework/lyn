@@ -255,6 +255,9 @@ final class App
         $this->project->refresh();
         $compiled = count($this->project->recompiled());
         $refreshed = hrtime(true);
+        if ($this->profiler !== null && ($compiled > 0 || $this->profiler->lastCompile() === null)) {
+            $this->profiler->recordCompile(($refreshed - $start) / 1e6, $compiled, count($this->project->files()));
+        }
         $response = $this->route($method, $uri, $headers, $body);
         $done = hrtime(true);
         $ms = static fn (int $ns): string => number_format($ns / 1e6, 1, '.', '');

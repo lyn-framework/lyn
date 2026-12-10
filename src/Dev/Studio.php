@@ -169,9 +169,19 @@ final class Studio
 
     private function apiOverview(): Response
     {
+        $t0 = hrtime(true);
         $this->project->refresh();
+        $refreshMs = round((hrtime(true) - $t0) / 1e6, 2);
+        $recompiled = count($this->project->recompiled());
+        $totalFiles = count($this->project->files());
+        if ($recompiled > 0 || $this->profiler->lastCompile() === null) {
+            $this->profiler->recordCompile($refreshMs, $recompiled, $totalFiles);
+        }
+
         $routes = $this->project->routes();
         $serverFns = $this->project->serverFunctions();
+        $components = $this->project->components();
+        $interactiveCount = count(array_filter($components, static fn (array $c): bool => !empty($c['interactive'])));
         $entries = $this->profiler->entries();
         $errorCount = count(array_filter($entries, static fn (array $e): bool => ($e['status'] ?? 200) >= 500 || !empty($e['error'])));
 
@@ -185,6 +195,10 @@ final class Studio
             'phpVersion' => PHP_VERSION,
             'root' => $this->project->basePath(),
             'navigation' => $this->project->navigation(),
+            'filesCount' => $totalFiles,
+            'componentsCount' => count($components),
+            'interactiveComponentsCount' => $interactiveCount,
+            'staticComponentsCount' => count($components) - $interactiveCount,
             'pagesCount' => count($routes->all()),
             'endpointsCount' => count($routes->endpoints()),
             'serverFunctionsCount' => count($serverFns),
@@ -193,6 +207,8 @@ final class Studio
             'tablesCount' => count($tables),
             'recentRequests' => count($entries),
             'recentErrors' => $errorCount,
+            'lastCompile' => $this->profiler->lastCompile(),
+            'refreshMs' => $refreshMs,
             'env' => Env::masked(),
         ]);
     }
@@ -874,20 +890,28 @@ async function renderOverview(sub) {
     return;
   }
 
+  const lc = d.lastCompile;
+  const compileVal = lc ? `${lc.durationMs} ms` : `${d.refreshMs ?? 0} ms`;
+  const compileNote = lc ? `${lc.compiledFiles} file${lc.compiledFiles === 1 ? '' : 's'} at ${lc.time}` : 'cache check';
+
   setMain(`
     <h1>Overview <button class="btn sec" onclick="renderOverview('summary')">Refresh</button></h1>
     <div class="grid">
-      <div class="stat"><div class="label">PHP Version</div><div class="val">${esc(d.phpVersion)}</div></div>
+      <div class="stat"><div class="label">Components</div><div class="val">${d.componentsCount ?? 0}</div><div class="muted" style="font-size:11px;margin-top:2px">${d.interactiveComponentsCount ?? 0} interactive · ${d.staticComponentsCount ?? 0} static</div></div>
+      <div class="stat"><div class="label">Last Compile</div><div class="val">${esc(compileVal)}</div><div class="muted" style="font-size:11px;margin-top:2px">${esc(compileNote)}</div></div>
       <div class="stat"><div class="label">Pages</div><div class="val">${d.pagesCount}</div></div>
       <div class="stat"><div class="label">JSON Endpoints</div><div class="val">${d.endpointsCount}</div></div>
       <div class="stat"><div class="label">Server Functions</div><div class="val">${d.serverFunctionsCount}</div></div>
       <div class="stat"><div class="label">DB Tables</div><div class="val">${d.dbConnected ? d.tablesCount : '—'}</div></div>
+      <div class="stat"><div class="label">PHP Version</div><div class="val">${esc(d.phpVersion)}</div></div>
       <div class="stat"><div class="label">Recent Errors</div><div class="val" style="color:${d.recentErrors ? 'var(--err)' : 'var(--ok)'}">${d.recentErrors}</div></div>
     </div>
     <div class="card">
       <div class="card-head"><span>Project Info</span><span>Navigation: ${esc(d.navigation)}</span></div>
       <table><tbody>
         <tr><td class="muted" style="width:180px">Root</td><td><code>${esc(d.root)}</code></td></tr>
+        <tr><td class="muted">Source Files</td><td>${d.filesCount ?? 0} <code>.lyn</code> files</td></tr>
+        <tr><td class="muted">Last Compile Run</td><td><code>${esc(compileVal)}</code> (${esc(compileNote)}, check: ${d.refreshMs ?? 0} ms)</td></tr>
         <tr><td class="muted">Database</td><td><code>${d.dbConnected ? esc(d.dbDriver) + ' (' + d.tablesCount + ' tables)' : 'Not connected'}</code></td></tr>
         <tr><td class="muted">Recorded Requests</td><td>${d.recentRequests}</td></tr>
       </tbody></table>

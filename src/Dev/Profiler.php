@@ -148,6 +148,43 @@ final class Profiler
         }
     }
 
+    /** Records the latest compile run timing (in ms) and file count for Lyn Studio. */
+    public function recordCompile(float $durationMs, int $compiledFiles, int $totalFiles): void
+    {
+        if (!is_dir($this->cacheDir)) {
+            @mkdir($this->cacheDir, 0775, true);
+        }
+        $path = $this->compileFilePath();
+        $data = [
+            'durationMs' => round($durationMs, 2),
+            'compiledFiles' => $compiledFiles,
+            'totalFiles' => $totalFiles,
+            'time' => date('H:i:s'),
+            'timestamp' => microtime(true),
+        ];
+        @file_put_contents(
+            $path,
+            json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            LOCK_EX,
+        );
+        @chmod($path, 0600);
+    }
+
+    /** @return array{durationMs: float, compiledFiles: int, totalFiles: int, time: string, timestamp: float}|null */
+    public function lastCompile(): ?array
+    {
+        $path = $this->compileFilePath();
+        if (!is_file($path)) {
+            return null;
+        }
+        $raw = @file_get_contents($path);
+        if ($raw === false || $raw === '') {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? $decoded : null;
+    }
+
     /** @return array<string, mixed>|null */
     private function captureUser(): ?array
     {
@@ -294,5 +331,10 @@ final class Profiler
     private function filePath(): string
     {
         return rtrim($this->cacheDir, '/\\') . DIRECTORY_SEPARATOR . 'studio-profiler.json';
+    }
+
+    private function compileFilePath(): string
+    {
+        return rtrim($this->cacheDir, '/\\') . DIRECTORY_SEPARATOR . 'studio-compile.json';
     }
 }

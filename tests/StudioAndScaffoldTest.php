@@ -47,12 +47,15 @@ final class StudioAndScaffoldTest
             Assert::same(200, $ui->status, 'Studio HTML served in dev');
             Assert::contains('Lyn Studio', $ui->body, 'Studio title present');
 
-            // Overview masks secrets
+            // Overview masks secrets and includes component counts & last compile speed
             $ov = $devApp->handle('GET', Studio::PREFIX . '/api/overview');
             Assert::same(200, $ov->status, 'Studio overview 200');
             $ovData = json_decode($ov->body, true);
             Assert::true($ovData['dbConnected'], 'Studio sees connected DB');
             Assert::same('••••••••', $ovData['env']['APP_KEY'] ?? null, 'Studio masks APP_KEY');
+            Assert::true(($ovData['componentsCount'] ?? 0) >= 3, 'Studio reports componentsCount');
+            Assert::true(is_array($ovData['lastCompile'] ?? null), 'Studio reports lastCompile');
+            Assert::true(isset($ovData['lastCompile']['durationMs']), 'Studio reports lastCompile.durationMs');
 
             // Routes & RPC explorer
             $rt = $devApp->handle('GET', Studio::PREFIX . '/api/routes');

@@ -1,0 +1,23 @@
+# Exclude development, test, benchmark, and example directories from Composer dist archives
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/bench export-ignore
+/devtools export-ignore
+/docs/site export-ignore
+/editors export-ignore
+/examples export-ignore
+/feedback export-ignore
+/hmr export-ignore
+/tests export-ignore
+/package.json export-ignore
+/package-lock.json export-ignore
+/runtime/build.mjs export-ignore
+/runtime/blocks.js export-ignore
+/runtime/components.js export-ignore
+/runtime/context.js export-ignore
+/runtime/hmr.js export-ignore
+/runtime/lyn.js export-ignore
+/runtime/nav.js export-ignore
+/runtime/php.js export-ignore
+/runtime/server.js export-ignore

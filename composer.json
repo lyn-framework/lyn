@@ -1,13 +1,40 @@
 {
-    "name": "lyn/lyn",
-    "description": "PHP components with JSX: rendered on the server, updated in the browser, with server functions called straight from event handlers.",
+    "name": "restimguay/lyn",
+    "description": "Zero-dependency full-stack PHP framework: reactive JSX-in-PHP components, server functions, PDO query builder & Active Record ORM, migrations, auth/validation/middleware, shareable UI kit, and Lyn Studio dev UI.",
     "type": "library",
     "license": "MIT",
-    "keywords": ["components", "jsx", "ssr", "islands", "laravel", "server functions"],
+    "homepage": "https://github.com/restimguay/lyn",
+    "keywords": [
+        "php",
+        "framework",
+        "full-stack",
+        "jsx",
+        "components",
+        "ssr",
+        "islands",
+        "server-functions",
+        "orm",
+        "migrations",
+        "studio",
+        "laravel"
+    ],
+    "authors": [
+        {
+            "name": "restimguay",
+            "homepage": "https://github.com/restimguay"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/restimguay/lyn/issues",
+        "source": "https://github.com/restimguay/lyn"
+    },
     "require": {
-        "php": ">=8.2"
+        "php": ">=8.2",
+        "ext-json": "*"
     },
     "suggest": {
+        "ext-pdo": "Use Lyn\\Db (Query Builder, Schema, Migrator, and Model ORM)",
+        "ext-mbstring": "Accurate UTF-8 length validation in Lyn\\Validation\\Validator",
         "laravel/framework": "Use Lyn components in Blade views, with server functions behind Laravel's middleware (^11.0 or ^12.0)"
     },
     "autoload": {
@@ -18,9 +45,17 @@
             "src/Runtime/helpers.php"
         ]
     },
+    "autoload-dev": {
+        "psr-4": {
+            "Lyn\\Tests\\": "tests/"
+        }
+    },
     "bin": [
         "bin/lyn"
     ],
+    "config": {
+        "sort-packages": true
+    },
     "scripts": {
         "test": "php tests/run.php"
     },
