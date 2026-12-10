@@ -22,7 +22,7 @@ final class UiKit
     /**
      * Built-in shareable UI components.
      *
-     * @return array<string, array{name: string, version: string, description: string, tags: list<string>, file: string}>
+     * @return array<string, array{name: string, version: string, category: string, description: string, tags: list<string>, file: string}>
      */
     public static function catalog(): array
     {
@@ -31,6 +31,7 @@ final class UiKit
             'DataTable' => [
                 'name' => 'DataTable',
                 'version' => '1.0.0',
+                'category' => 'Data',
                 'description' => 'Advanced data table with live search, column sorting, row selection, per-page selector, and pagination.',
                 'tags' => ['table', 'list', 'sort', 'search', 'pagination'],
                 'file' => $dir . DIRECTORY_SEPARATOR . 'DataTable.lyn',
@@ -38,6 +39,7 @@ final class UiKit
             'Pagination' => [
                 'name' => 'Pagination',
                 'version' => '1.0.0',
+                'category' => 'Navigation',
                 'description' => 'Windowed page navigation bar with ellipsis, Prev/Next, and item range summary.',
                 'tags' => ['pagination', 'navigation', 'ssr', 'spa'],
                 'file' => $dir . DIRECTORY_SEPARATOR . 'Pagination.lyn',
@@ -45,6 +47,7 @@ final class UiKit
             'VirtualList' => [
                 'name' => 'VirtualList',
                 'version' => '1.0.0',
+                'category' => 'Data',
                 'description' => 'High-performance virtualized list rendering only visible rows (+ overscan) for 10,000+ items.',
                 'tags' => ['virtual', 'list', 'performance', 'scroll'],
                 'file' => $dir . DIRECTORY_SEPARATOR . 'VirtualList.lyn',
@@ -52,6 +55,7 @@ final class UiKit
             'CrudPanel' => [
                 'name' => 'CrudPanel',
                 'version' => '1.0.0',
+                'category' => 'CRUD',
                 'description' => 'Interactive CRUD panel with search, pagination, inline Create/Edit form with validation, and Delete.',
                 'tags' => ['crud', 'table', 'form', 'admin'],
                 'file' => $dir . DIRECTORY_SEPARATOR . 'CrudPanel.lyn',

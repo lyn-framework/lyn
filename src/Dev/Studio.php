@@ -15,6 +15,7 @@ use Lyn\Http\Attributes;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
+use Lyn\Ui\RemoteRegistry;
 use Lyn\Ui\UiKit;
 use Throwable;
 
@@ -87,6 +88,10 @@ final class Studio
             return match ($action) {
                 'overview' => $this->apiOverview(),
                 'routes' => $this->apiRoutes(),
+                'services' => Response::json([
+                    'self' => \Lyn\Service\Mesh::selfName(),
+                    'services' => \Lyn\Service\Mesh::services(),
+                ]),
                 'middlewares' => $this->apiMiddlewares(),
                 'impersonation' => $this->apiImpersonation(),
                 'impersonation/start' => $this->requireMutation($request, fn (): Response => $this->apiImpersonateStart($request)),
@@ -103,6 +108,9 @@ final class Studio
                     return Response::json(['ok' => true]);
                 }),
                 'ui/catalog' => $this->apiUiCatalog(),
+                'ui/remote' => $this->apiUiRemote($request),
+                'ui/remote/preview' => $this->apiUiRemotePreview($request),
+                'ui/remote/install' => $this->requireMutation($request, fn (): Response => $this->apiUiRemoteInstall($request)),
                 'ui/add' => $this->requireMutation($request, fn (): Response => $this->apiUiAdd($request)),
                 'ui/crud' => $this->requireMutation($request, fn (): Response => $this->apiUiCrud($request)),
                 'ui/export' => $this->requireMutation($request, fn (): Response => $this->apiUiExport($request)),
@@ -541,6 +549,7 @@ final class Studio
             $catalog[] = [
                 'name' => $item['name'],
                 'version' => $item['version'],
+                'category' => $item['category'],
                 'description' => $item['description'],
                 'tags' => $item['tags'],
                 'installed' => $installed,
@@ -564,6 +573,54 @@ final class Studio
             'componentsNamespace' => $compNs,
             'tables' => $tables,
             'files' => $projectFiles,
+        ]);
+    }
+
+    private function apiUiRemote(Request $request): Response
+    {
+        $repo = trim((string) ($request->query['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = trim((string) ($request->query['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
+        $refresh = ($request->query['refresh'] ?? '0') === '1';
+
+        $data = RemoteRegistry::list($repo, $branch, $this->project->cacheDir(), $refresh);
+        [$compDir, $compNs] = $this->componentsTarget();
+        foreach ($data['items'] as &$item) {
+            $item['installed'] = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
+        }
+        unset($item);
+        $data['componentsDir'] = ltrim(str_replace($this->project->basePath(), '', $compDir), '/\\');
+        $data['componentsNamespace'] = $compNs;
+        return Response::json($data);
+    }
+
+    private function apiUiRemotePreview(Request $request): Response
+    {
+        $file = trim((string) ($request->query['file'] ?? ''));
+        $repo = trim((string) ($request->query['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = trim((string) ($request->query['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
+        if ($file === '') {
+            return Response::json(['error' => 'File parameter is required'], 400);
+        }
+        return Response::json(RemoteRegistry::preview($file, $repo, $branch));
+    }
+
+    private function apiUiRemoteInstall(Request $request): Response
+    {
+        $payload = $request->json() ?? [];
+        $file = trim((string) ($payload['file'] ?? ''));
+        $repo = trim((string) ($payload['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = trim((string) ($payload['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
+        $force = (bool) ($payload['force'] ?? false);
+        if ($file === '') {
+            return Response::json(['error' => 'Component file is required'], 400);
+        }
+        [$compDir, $compNs] = $this->componentsTarget();
+        $path = RemoteRegistry::install($file, $compDir, $compNs, $repo, $branch, overwrite: $force);
+        $this->project->refresh();
+        return Response::json([
+            'ok' => true,
+            'path' => ltrim(str_replace($this->project->basePath(), '', $path), '/\\'),
+            'namespace' => $compNs,
         ]);
     }
 
@@ -921,18 +978,33 @@ async function renderOverview(sub) {
 // --- 2. ROUTES & RPC ---
 async function renderRoutes(sub) {
   activeSub = sub;
-  const d = await api('routes');
+  const [d, svc] = await Promise.all([api('routes'), api('services')]);
   cache.routes = d;
   setSidebar(`
     <div class="side-group">Routes &amp; RPC</div>
     <button class="nav ${sub === 'pages' ? 'active' : ''}" onclick="renderRoutes('pages')"><span>Pages</span><span class="nav-count">${d.pages.length}</span></button>
     <button class="nav ${sub === 'endpoints' ? 'active' : ''}" onclick="renderRoutes('endpoints')"><span>JSON Endpoints</span><span class="nav-count">${d.endpoints.length}</span></button>
     <button class="nav ${sub === 'rpc' ? 'active' : ''}" onclick="renderRoutes('rpc')"><span>Server Functions</span><span class="nav-count">${d.serverFunctions.length}</span></button>
+    <button class="nav ${sub === 'services' ? 'active' : ''}" onclick="renderRoutes('services')"><span>Microservices</span><span class="nav-count">${(svc.services || []).length}</span></button>
     <div class="side-group">Tools</div>
     <button class="nav ${sub === 'playground' ? 'active' : ''}" onclick="renderRoutes('playground')"><span>RPC Playground</span></button>
   `);
 
   const attrs = list => (list || []).map(a => `<span class="badge b-attr">${esc(a)}</span>`).join('');
+
+  if (sub === 'services') {
+    const sRows = (svc.services || []).map(s => `<tr>
+      <td><strong>${esc(s.name)}</strong></td>
+      <td><code>${esc(s.url)}</code></td>
+      <td>${(s.prefixes || []).map(p => `<span class="badge b-attr">${esc(p)}</span>`).join('') || '<span class="muted">manual</span>'}</td>
+      <td>${s.timeoutSeconds}s · ${s.retries} retr${s.retries === 1 ? 'y' : 'ies'}</td>
+      <td>${s.signed ? '<span class="badge b-get">HMAC Signed</span>' : '<span class="badge b-warn">Unsigned</span>'}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted">No remote microservices registered. Call <code>Mesh::register(\'billing\', \'http://.../rpc\', prefixes: [\'Billing\\\\\'])</code> in bootstrap.php.</td></tr>';
+    setMain(`
+      <h1>Microservices Mesh <span class="badge b-post">self: ${esc(svc.self || 'app')}</span></h1>
+      <div class="card"><table><thead><tr><th>Service</th><th>RPC URL</th><th>Prefixes</th><th>Policy</th><th>Auth</th></tr></thead><tbody>${sRows}</tbody></table></div>`);
+    return;
+  }
 
   if (sub === 'playground') {
     const prefill = cache.rpcTarget || '';
@@ -1195,13 +1267,38 @@ async function renderUi(sub) {
 
   setSidebar(`
     <div class="side-group">UI Library</div>
-    <button class="nav ${sub === 'catalog' ? 'active' : ''}" onclick="renderUi('catalog')"><span>UI Kit Catalog</span><span class="nav-count">${(d.catalog || []).length}</span></button>
+    <button class="nav ${sub === 'catalog' ? 'active' : ''}" onclick="renderUi('catalog')"><span>Built-in UI Kit</span><span class="nav-count">${(d.catalog || []).length}</span></button>
+    <button class="nav ${sub === 'remote' ? 'active' : ''}" onclick="renderUi('remote')"><span>Online Explorer</span><span class="nav-count">GH</span></button>
     <button class="nav ${sub === 'crud' ? 'active' : ''}" onclick="renderUi('crud')"><span>CRUD Generator</span></button>
     <div class="side-group">Share Online</div>
     <button class="nav ${sub === 'export' ? 'active' : ''}" onclick="renderUi('export')"><span>Export Bundle</span></button>
     <button class="nav ${sub === 'install' ? 'active' : ''}" onclick="renderUi('install')"><span>Install Bundle</span></button>
     <div class="pad muted" style="font-size:11px;margin-top:8px">Target: <code>${esc(d.componentsDir)}</code></div>
   `);
+
+  if (sub === 'remote') {
+    const repo = cache.remoteRepo || 'lyn-framework/components';
+    const branch = cache.remoteBranch || 'main';
+    cache.remCategory = '';
+    cache.remTag = '';
+    setMain(`
+      <h1>Online Component Explorer <a href="https://github.com/${esc(repo)}" target="_blank" class="pill" style="color:#38bdf8;font-weight:500">${esc(repo)} ↗</a></h1>
+      <div class="card"><div class="pad">
+        <div class="row" style="margin-bottom:10px">
+          <input id="rem-repo" value="${esc(repo)}" placeholder="owner/repo" style="width:220px">
+          <input id="rem-branch" value="${esc(branch)}" placeholder="main" style="width:80px">
+          <select id="rem-cat" onchange="cache.remCategory = this.value; renderRemoteList()" style="min-width:150px"><option value="">All Categories</option></select>
+          <input id="rem-search" placeholder="Search name, description, tags..." oninput="renderRemoteList()" style="flex:1;min-width:180px">
+          <button class="btn sec" onclick="loadRemoteCatalog(true)">Refresh</button>
+        </div>
+        <div id="rem-tags" class="row" style="gap:6px"></div>
+      </div></div>
+      <div id="rem-msg"></div>
+      <div id="rem-preview"></div>
+      <div id="rem-list"><div class="card"><div class="pad muted">Loading components from <code>${esc(repo)}</code>...</div></div></div>`);
+    loadRemoteCatalog(false);
+    return;
+  }
 
   if (sub === 'crud') {
     const tableOpts = (d.tables || []).map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
@@ -1296,6 +1393,155 @@ async function renderUi(sub) {
     <div id="ui-msg"></div>
     ${cards}`);
 }
+
+window.loadRemoteCatalog = async (refresh = false) => {
+  const repo = (document.getElementById('rem-repo')?.value || 'lyn-framework/components').trim();
+  const branch = (document.getElementById('rem-branch')?.value || 'main').trim();
+  cache.remoteRepo = repo;
+  cache.remoteBranch = branch;
+  const box = document.getElementById('rem-list');
+  try {
+    const res = await api(`ui/remote?repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}&refresh=${refresh ? '1' : '0'}`);
+    if (res.error) {
+      box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+      return;
+    }
+    cache.remoteData = res;
+    renderRemoteList();
+  } catch (e) {
+    box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(e.message)}</div></div>`;
+  }
+};
+
+window.renderRemoteList = () => {
+  const box = document.getElementById('rem-list');
+  const d = cache.remoteData;
+  if (!box || !d) return;
+
+  const catSel = document.getElementById('rem-cat');
+  if (catSel) {
+    const curCat = cache.remCategory || '';
+    const cats = d.categories || [];
+    catSel.innerHTML = '<option value="">All Categories</option>' + cats.map(c => `<option value="${esc(c)}" ${c === curCat ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  }
+
+  const tagsEl = document.getElementById('rem-tags');
+  if (tagsEl) {
+    const allTags = d.tags || [];
+    const activeTag = cache.remTag || '';
+    tagsEl.innerHTML = allTags.length
+      ? '<span class="muted" style="font-size:12px">Tags:</span>'
+        + (activeTag ? '<button class="btn sec" style="padding:3px 8px;font-size:11px" onclick="cache.remTag=\'\';renderRemoteList()">Clear tag ✕</button>' : '')
+        + allTags.map(t => `<button class="btn ${t === activeTag ? '' : 'sec'}" style="padding:3px 8px;font-size:11px" data-tag="${esc(t)}" onclick="cache.remTag=(cache.remTag===this.dataset.tag?\'\':this.dataset.tag);renderRemoteList()">#${esc(t)}</button>`).join('')
+      : '';
+  }
+
+  const q = (document.getElementById('rem-search')?.value || '').trim().toLowerCase();
+  const selCat = cache.remCategory || '';
+  const selTag = (cache.remTag || '').toLowerCase();
+  const items = (d.items || []).filter(it => {
+    if (selCat && it.category !== selCat) return false;
+    if (selTag && !(it.tags || []).map(x => String(x).toLowerCase()).includes(selTag)) return false;
+    if (!q) return true;
+    return [it.name, it.description, it.category, ...(it.tags || [])].join(' ').toLowerCase().includes(q);
+  });
+  if (d.empty || !items.length) {
+    box.innerHTML = `<div class="card"><div class="pad">
+      <div style="margin-bottom:8px"><strong>${d.empty ? `No components published in ${esc(d.repo)} yet.` : 'No components match your filter.'}</strong></div>
+      <div class="muted" style="font-size:13px;margin-bottom:10px">Organize components by category under <code>components/&lt;Category&gt;/&lt;Name&gt;/</code> with separate <code>component/</code>, <code>demo/</code>, <code>docs/</code>, and <code>faq/</code> folders (plus an optional root <code>registry.json</code>), push to <code>https://github.com/${esc(d.repo)}</code>, and click <strong>Refresh</strong>:</div>
+      <pre>components/
+  Overlay/
+    Modal/
+      component/Modal.lyn
+      demo/Demo.lyn
+      docs/README.md
+      faq/FAQ.md
+
+// registry.json (optional metadata)
+{
+  "components": [
+    {
+      "name": "Modal",
+      "version": "1.0.0",
+      "category": "Overlay",
+      "description": "Accessible dialog modal",
+      "tags": ["modal", "dialog", "a11y"],
+      "file": "components/Overlay/Modal/component/Modal.lyn",
+      "demo": "components/Overlay/Modal/demo/Demo.lyn",
+      "docs": "components/Overlay/Modal/docs/README.md",
+      "faq": "components/Overlay/Modal/faq/FAQ.md"
+    }
+  ]
+}</pre>
+    </div></div>`;
+    return;
+  }
+  box.innerHTML = items.map(c => {
+    const idx = (d.items || []).indexOf(c);
+    const tags = (c.tags || []).map(t => `<button class="badge b-attr" style="border:none;cursor:pointer" data-tag="${esc(t)}" onclick="cache.remTag=this.dataset.tag;renderRemoteList()">#${esc(t)}</button>`).join('');
+    return `<div class="card" style="margin-bottom:12px"><div class="pad" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
+      <div style="flex:1;min-width:240px">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+          <strong style="font-size:15px">${esc(c.name)}</strong>
+          <span class="badge b-post">v${esc(c.version)}</span>
+          <button class="badge" style="background:var(--panel2);color:var(--muted);border:none;cursor:pointer" data-cat="${esc(c.category)}" onclick="cache.remCategory=this.dataset.cat;renderRemoteList()">${esc(c.category)}</button>
+          ${c.installed ? '<span class="badge b-get">Installed</span>' : ''}
+        </div>
+        <div class="muted" style="font-size:13px;margin-bottom:8px">${esc(c.description)}</div>
+        <div>${tags} <code class="muted" style="font-size:11px;margin-left:6px">${esc(c.file)}</code></div>
+      </div>
+      <div class="row">
+        <button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'file')">Source</button>
+        ${c.demo ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'demo')">Demo</button>` : ''}
+        ${c.docs ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'docs')">Docs</button>` : ''}
+        ${c.faq ? `<button class="btn sec" data-idx="${idx}" onclick="inspectRemoteComponent(+this.dataset.idx, 'faq')">FAQ</button>` : ''}
+        <button class="btn ${c.installed ? 'sec' : ''}" data-file="${esc(c.file)}" data-force="${c.installed ? '1' : '0'}" onclick="installRemoteComponent(this.dataset.file, this.dataset.force === '1')">
+          ${c.installed ? 'Reinstall' : '+ Install'}
+        </button>
+      </div>
+    </div></div>`;
+  }).join('');
+};
+
+window.inspectRemoteComponent = async (idx, section = 'file') => {
+  const item = (cache.remoteData?.items || [])[idx];
+  if (!item) return;
+  const targetFile = item[section] || item.file;
+  const repo = cache.remoteRepo || 'lyn-framework/components';
+  const branch = cache.remoteBranch || 'main';
+  const box = document.getElementById('rem-preview');
+  box.innerHTML = '<div class="card"><div class="pad muted">Fetching ' + esc(targetFile) + '...</div></div>';
+  const res = await api(`ui/remote/preview?file=${encodeURIComponent(targetFile)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`);
+  if (res.error) {
+    box.innerHTML = `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+    return;
+  }
+  const tabs = [
+    ['file', 'Component'],
+    ...(item.demo ? [['demo', 'Demo']] : []),
+    ...(item.docs ? [['docs', 'Docs']] : []),
+    ...(item.faq ? [['faq', 'FAQ']] : []),
+  ].map(([k, label]) => `<button class="btn ${k === section ? '' : 'sec'}" data-idx="${idx}" data-sec="${k}" onclick="inspectRemoteComponent(+this.dataset.idx, this.dataset.sec)">${label}</button>`).join('');
+
+  box.innerHTML = `<div class="card">
+    <div class="card-head">
+      <span>${esc(item.name)} — <code>${esc(res.file)}</code></span>
+      <div class="row">${tabs}<button class="btn sec" onclick="document.getElementById('rem-preview').innerHTML=''">Close</button></div>
+    </div>
+    <div class="pad"><pre>${esc(res.source)}</pre></div>
+  </div>`;
+};
+
+window.installRemoteComponent = async (file, force) => {
+  const repo = cache.remoteRepo || 'lyn-framework/components';
+  const branch = cache.remoteBranch || 'main';
+  const res = await api('ui/remote/install', {method:'POST', body: JSON.stringify({file, repo, branch, force})});
+  const msg = document.getElementById('rem-msg');
+  msg.innerHTML = res.ok
+    ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:#6ee7b7">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})</div></div>`
+    : `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:#fda4af">${esc(res.error)}</div></div>`;
+  if (res.ok) loadRemoteCatalog(false);
+};
 
 window.addUiComponent = async (name, force) => {
   const res = await api('ui/add', {method:'POST', body: JSON.stringify({name, force})});

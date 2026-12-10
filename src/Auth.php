@@ -51,6 +51,9 @@ final class Auth
     private static mixed $cachedUser = null;
     private static bool $userLoaded = false;
 
+    /** @var array<string, mixed>|null propagated user from a verified ServiceAuth token */
+    private static ?array $propagatedUser = null;
+
     public function __construct(
         public readonly ?string $ability = null,
         public readonly ?string $redirect = null,
@@ -203,10 +206,58 @@ final class Auth
     }
 
     /**
+     * Enables stateless HMAC-SHA256 authentication from a cookie or Authorization: Bearer header
+     * (ideal for sharing user identity across microservices with zero shared session storage).
+     */
+    public static function useStatelessToken(string $cookieName = 'lyn_token', ?string $secret = null): void
+    {
+        if ($secret !== null) {
+            self::$secret = $secret;
+        }
+        self::$currentUserResolver = static function () use ($cookieName, $secret): ?array {
+            $raw = null;
+            if (isset($_COOKIE[$cookieName]) && is_string($_COOKIE[$cookieName]) && $_COOKIE[$cookieName] !== '') {
+                $raw = $_COOKIE[$cookieName];
+            } elseif (isset($_SERVER['HTTP_AUTHORIZATION']) && is_string($_SERVER['HTTP_AUTHORIZATION'])
+                && preg_match('/^Bearer\s+(.+)$/i', trim($_SERVER['HTTP_AUTHORIZATION']), $m) === 1) {
+                $raw = trim($m[1]);
+            }
+            if ($raw === null) {
+                return null;
+            }
+            return self::verifyToken($raw, $secret);
+        };
+        self::clearCache();
+    }
+
+    /**
+     * Sets a trusted user identity propagated from an authenticated service-to-service call (ServiceAuth).
+     *
+     * @internal
+     * @param array<string, mixed> $user
+     */
+    public static function setPropagatedUser(array $user): void
+    {
+        self::$propagatedUser = self::stripPassword($user);
+        self::$cachedUser = self::$propagatedUser;
+        self::$userLoaded = true;
+    }
+
+    /** @internal */
+    public static function clearPropagatedUser(): void
+    {
+        self::$propagatedUser = null;
+        self::clearCache();
+    }
+
+    /**
      * Returns the signed-in user (password column stripped if array), or null for guests.
      */
     public static function user(): mixed
     {
+        if (self::$propagatedUser !== null) {
+            return self::$propagatedUser;
+        }
         if (self::$userLoaded) {
             return self::$cachedUser;
         }
@@ -412,6 +463,7 @@ final class Auth
     {
         self::$cachedUser = null;
         self::$userLoaded = false;
+        self::$propagatedUser = null;
     }
 
     public static function reset(): void
@@ -429,6 +481,7 @@ final class Auth
         self::$gates = [];
         self::$cachedUser = null;
         self::$userLoaded = false;
+        self::$propagatedUser = null;
     }
 
     /**

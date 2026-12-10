@@ -257,6 +257,18 @@ final class ServerRegistry
             try {
                 // Only functions some event handler calls are loaded and registered here
                 if (!Loader::loadServerFunction($name) || !self::has($name)) {
+                    $remoteService = \Lyn\Service\Mesh::resolveServiceFor($name);
+                    if ($remoteService !== null) {
+                        try {
+                            if (self::$guard !== null && (self::$guard)($name, $args) === false) {
+                                return self::error(403, 'Forbidden');
+                            }
+                            $result = \Lyn\Service\Mesh::call($remoteService, $name, $args);
+                            return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
+                        } catch (RpcError $e) {
+                            return self::rpcErrorResponse($e);
+                        }
+                    }
                     return $unknown;
                 }
             } catch (Throwable $e) {
