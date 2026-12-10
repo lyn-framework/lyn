@@ -36,6 +36,12 @@
           "include": "#comments"
         },
         {
+          "include": "#php-attributes"
+        },
+        {
+          "include": "#php-heredoc"
+        },
+        {
           "include": "#component-declaration"
         },
         {
@@ -66,6 +72,9 @@
           "include": "#php-operators"
         },
         {
+          "include": "#php-static-class"
+        },
+        {
           "include": "#php-calls"
         }
       ]
@@ -92,6 +101,90 @@
         }
       ]
     },
+    "php-attributes": {
+      "name": "meta.attribute.php",
+      "begin": "#\\[",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.attribute.begin.php"
+        }
+      },
+      "end": "\\]",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.attribute.end.php"
+        }
+      },
+      "patterns": [
+        {
+          "match": "(?:\\\\?[A-Z][a-zA-Z0-9_]*)+",
+          "name": "entity.name.type.attribute.php"
+        },
+        {
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(:)(?!:)",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.named.php"
+            },
+            "2": {
+              "name": "punctuation.separator.colon.php"
+            }
+          }
+        },
+        {
+          "include": "#php-strings"
+        },
+        {
+          "include": "#php-numbers"
+        },
+        {
+          "include": "#php-constants"
+        },
+        {
+          "include": "#php-static-class"
+        }
+      ]
+    },
+    "php-heredoc": {
+      "patterns": [
+        {
+          "name": "string.unquoted.nowdoc.php",
+          "begin": "<<<\\s*'([A-Za-z_][A-Za-z0-9_]*)'\\s*$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.php"
+            }
+          },
+          "end": "^\\s*\\1(?=;|$)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.php"
+            }
+          }
+        },
+        {
+          "name": "string.unquoted.heredoc.php",
+          "begin": "<<<\\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?\\s*$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.php"
+            }
+          },
+          "end": "^\\s*\\1(?=;|$)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.php"
+            }
+          },
+          "patterns": [
+            {
+              "name": "variable.other.php",
+              "match": "\\$[a-zA-Z_][a-zA-Z0-9_]*"
+            }
+          ]
+        }
+      ]
+    },
     "component-declaration": {
       "match": "\\b(function)\\s+([A-Z][a-zA-Z0-9_]*)\\b",
       "captures": {
@@ -115,7 +208,7 @@
       }
     },
     "state-hooks": {
-      "match": "\\b(state|useState)(?=\\s*\\()",
+      "match": "\\b(state|useState|context|validate|env|config|csrf_token|csrf_field|route|url|redirect)(?=\\s*\\()",
       "name": "support.function.builtin.lyn"
     },
     "php-keywords": {
@@ -204,7 +297,7 @@
       "patterns": [
         {
           "name": "keyword.operator.arrow.php",
-          "match": "=>|->|\\?->"
+          "match": "=>|->|\\?->|::"
         },
         {
           "name": "keyword.operator.comparison.php",
@@ -219,6 +312,14 @@
           "match": "\\+\\+|--|\\+=|-=|\\.=|\\+|-|\\*|/|%"
         }
       ]
+    },
+    "php-static-class": {
+      "match": "\\b([A-Z][a-zA-Z0-9_]*)(?=::|\\s*\\(|\\s+\\$)",
+      "captures": {
+        "1": {
+          "name": "support.class.php"
+        }
+      }
     },
     "php-calls": {
       "match": "\\b([a-z_][a-zA-Z0-9_]*)(?=\\s*\\()",

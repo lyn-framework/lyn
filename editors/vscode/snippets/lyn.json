@@ -55,5 +55,47 @@
       "}"
     ],
     "description": "A function for event handlers to call: called from onClick/onSubmit/..., it runs on the server"
+  },
+  "Lyn Context": {
+    "prefix": "pctx",
+    "body": [
+      "\\$${1:user} = context('${2:user}');"
+    ],
+    "description": "Read or subscribe to a global Lyn Context value"
+  },
+  "Lyn Route Endpoint": {
+    "prefix": "proute",
+    "body": [
+      "#[Route('/api/${1:items}', method: '${2|GET,POST,PUT,PATCH,DELETE|}')]",
+      "function ${3:listItems}(${4}): array",
+      "{",
+      "\t${0:return ['ok' => true];}",
+      "}"
+    ],
+    "description": "Create a JSON endpoint with #[Route]"
+  },
+  "Lyn Auth Protected Endpoint": {
+    "prefix": "pauth",
+    "body": [
+      "#[Route('/api/${1:admin/stats}', method: '${2|GET,POST|}')]",
+      "#[Auth(role: '${3:admin}')]",
+      "#[RateLimit(max: ${4:60}, per: ${5:60})]",
+      "function ${6:handler}(${7}): array",
+      "{",
+      "\t${0:return ['ok' => true];}",
+      "}"
+    ],
+    "description": "Create an authenticated, rate-limited Lyn endpoint"
+  },
+  "Lyn Microservice Function": {
+    "prefix": "pservice",
+    "body": [
+      "#[Service('${1:billing}')]",
+      "function ${2:charge}(${3:int \\$amount}): array",
+      "{",
+      "\t${0:return ['charged' => \\$amount];}",
+      "}"
+    ],
+    "description": "Mark a server function to run on a remote Lyn microservice"
   }
 }
