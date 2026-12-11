@@ -200,12 +200,15 @@
       }
     },
     "function-declaration": {
-      "match": "\\b(function)\\s+([a-z_][a-zA-Z0-9_]*)\\b",
+      "match": "(?:\\b(async)\\s+)?\\b(function)\\s+([a-z_][a-zA-Z0-9_]*)\\b",
       "captures": {
         "1": {
-          "name": "storage.type.function.php"
+          "name": "keyword.other.php"
         },
         "2": {
+          "name": "storage.type.function.php"
+        },
+        "3": {
           "name": "entity.name.function.php"
         }
       }
@@ -474,6 +477,26 @@
     },
     "jsx-attributes": {
       "patterns": [
+        {
+          "match": "(\\bon[A-Z][a-zA-Z0-9_]*)(=)(\\{)\\s*([a-z_][a-zA-Z0-9_]*)\\s*(\\})",
+          "captures": {
+            "1": {
+              "name": "entity.other.attribute-name.event.lyn"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.lyn"
+            },
+            "3": {
+              "name": "punctuation.section.embedded.begin.lyn"
+            },
+            "4": {
+              "name": "entity.name.function.call.php"
+            },
+            "5": {
+              "name": "punctuation.section.embedded.end.lyn"
+            }
+          }
+        },
         {
           "name": "entity.other.attribute-name.event.lyn",
           "match": "\\bon[A-Z][a-zA-Z0-9_]*\\b"

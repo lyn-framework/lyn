@@ -115,5 +115,25 @@
       "};"
     ],
     "description": "Declare an async local event handler variable inside a component"
+  },
+  "Lyn Named Local Handler Function": {
+    "prefix": "pfhandler",
+    "body": [
+      "function ${1:handle_click}(${2}): ${3:void}",
+      "{",
+      "\t${0:// update state or call a server function}",
+      "}"
+    ],
+    "description": "Declare a named local event handler function inside a component (used as onClick={handle_click})"
+  },
+  "Lyn Async Named Local Handler Function": {
+    "prefix": "pafhandler",
+    "body": [
+      "async function ${1:handle_submit}(${2:\\$e}): ${3:void}",
+      "{",
+      "\t${0:\\$res = await saveData();}",
+      "}"
+    ],
+    "description": "Declare an async named local event handler function inside a component"
   }
 }

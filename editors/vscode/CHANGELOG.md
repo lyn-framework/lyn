@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+- Added highlighting for named local handler functions (`async function name(): void {}`) and bare event handler references (`onClick={increment}`).
+- Added `pfhandler` and `pafhandler` snippets for named local handler functions inside components.
+
 ## 0.5.1
 - Added syntax highlighting for local event handler variables inside components (`$handleClick = () => { ... };`, `async ($e) => ...`, `fn() => ...`, `function () { ... }`).
 - Added `phandler` and `pahandler` snippets for local event handlers.
