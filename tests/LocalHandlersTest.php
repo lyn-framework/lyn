@@ -162,6 +162,46 @@ PHP;
         Assert::contains('async', $out4->jsCode, 'async named local function compiled');
         Assert::notContains('function increment(', $out4->phpCode, 'named local function removed from PHP body');
 
+        // 6. Transitive local handler calls (handler calling another local handler)
+        $src6 = <<<'PHP'
+<?php
+namespace LocalH6;
+
+function ChainedHandlers(): mixed
+{
+    $current = state(0);
+    $double = $current * 2;
+    $increase = () => $current++;
+
+    function step_by_two(): void
+    {
+        $increase();
+        $increase();
+    }
+
+    function inc(): void
+    {
+        step_by_two();
+    }
+
+    $quick = () => step_by_two();
+
+    return (
+        <section>
+            <button onClick={inc}>+2</button>
+            <button onClick={$quick}>Quick +2</button>
+            <p>{$current} / {$double}</p>
+        </section>
+    );
+}
+PHP;
+        $out6 = $fc->compile($src6, 'chained.lyn');
+        Assert::contains('$increase = () => ((s.current++))', $out6->jsCode, 'transitive $increase helper bound inside handler');
+        Assert::contains('$step_by_two()', $out6->jsCode, 'named local callee rewritten to $step_by_two()');
+        $phpBody6 = explode('ComponentRegistry::register', $out6->phpCode)[0];
+        Assert::notContains('$increase =', $phpBody6, 'transitive $increase stripped from PHP body');
+        Assert::notContains('function step_by_two', $phpBody6, 'transitive named helper stripped from PHP body');
+
         // 5. End-to-end SSR render executes cleanly TWICE (proving zero PHP "Cannot redeclare" error)
         $tmp = sys_get_temp_dir() . '/lyn_local_h_' . bin2hex(random_bytes(4)) . '.lyn';
         file_put_contents($tmp, $src4);

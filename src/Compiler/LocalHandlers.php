@@ -78,13 +78,38 @@ final class LocalHandlers
                 continue;
             }
 
+            // Transitive closure: if a handler calls another local handler (`$increase()` or `increase()`),
+            // include that dependency so it is bound inside the calling handler and stripped from the PHP body.
+            $depsOf = [];
+            do {
+                $added = false;
+                foreach ($toInline as $key => $info) {
+                    foreach ($candidates as $otherKey => $otherInfo) {
+                        if ($otherKey === $key) {
+                            continue;
+                        }
+                        if (self::handlerReferences($info['expr'], $otherKey, $otherInfo['isNamedFn'])) {
+                            $depsOf[$key][$otherKey] = true;
+                            if (!isset($toInline[$otherKey])) {
+                                $toInline[$otherKey] = $otherInfo;
+                                $added = true;
+                            }
+                        }
+                    }
+                }
+            } while ($added);
+
             // Build JsxExprNode replacements pointing to each handler's original .lyn source offset
             $replacements = [];
             foreach ($toInline as $var => $info) {
+                if (!isset($usedInEvent[$var])) {
+                    continue;
+                }
+                $resolvedExpr = self::injectHandlerDeps($var, $toInline, $depsOf);
                 $srcOffset = $toSource($bodyStart + $info['rhsStart']);
                 $replacements[$var] = new JsxExprNode(
-                    templateExpr: $info['expr'],
-                    rawExpr: $info['expr'],
+                    templateExpr: $resolvedExpr,
+                    rawExpr: $resolvedExpr,
                     nestedJsx: [],
                     offset: $srcOffset,
                     placeholders: [],
@@ -376,6 +401,80 @@ final class LocalHandlers
             }
         }
         return null;
+    }
+
+    private static function handlerReferences(string $expr, string $targetKey, bool $isNamedFn): bool
+    {
+        if ($isNamedFn) {
+            return preg_match('/(?<![A-Za-z0-9_\\\\>$])' . preg_quote($targetKey, '/') . '\s*\(/', $expr) === 1;
+        }
+        return preg_match('/' . preg_quote($targetKey, '/') . '\b/', $expr) === 1;
+    }
+
+    /**
+     * Prepends any local helper handlers transitively called by $rootKey inside its block body.
+     *
+     * @param array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}> $all
+     * @param array<string, array<string, true>> $depsOf
+     */
+    private static function injectHandlerDeps(string $rootKey, array $all, array $depsOf): string
+    {
+        $expr = $all[$rootKey]['expr'];
+        if (empty($depsOf[$rootKey])) {
+            return $expr;
+        }
+
+        // Collect transitive dependencies in topological order (callees before callers)
+        $ordered = [];
+        $visited = [$rootKey => true];
+        $visit = static function (string $k) use (&$visit, &$visited, &$ordered, $depsOf): void {
+            foreach (array_keys($depsOf[$k] ?? []) as $dep) {
+                if (isset($visited[$dep])) {
+                    continue;
+                }
+                $visited[$dep] = true;
+                $visit($dep);
+                $ordered[] = $dep;
+            }
+        };
+        $visit($rootKey);
+
+        if ($ordered === []) {
+            return $expr;
+        }
+
+        // Rewrite bare calls `fnName(` -> `$fnName(` for any named local function dependencies
+        $rewriteNamedCalls = static function (string $code) use ($ordered, $all): string {
+            foreach ($ordered as $depKey) {
+                if ($all[$depKey]['isNamedFn']) {
+                    $code = (string) preg_replace(
+                        '/(?<![A-Za-z0-9_\\\\>$])' . preg_quote($depKey, '/') . '(?=\s*\()/',
+                        '$' . $depKey,
+                        $code,
+                    );
+                }
+            }
+            return $code;
+        };
+
+        $preamble = '';
+        foreach ($ordered as $depKey) {
+            $varName = $all[$depKey]['isNamedFn'] ? '$' . $depKey : $depKey;
+            $depExpr = $rewriteNamedCalls($all[$depKey]['expr']);
+            $preamble .= "{$varName} = {$depExpr}; ";
+        }
+
+        $expr = $rewriteNamedCalls($expr);
+        $arrowPos = strpos($expr, '=>');
+        if ($arrowPos === false) {
+            return $expr;
+        }
+        $head = substr($expr, 0, $arrowPos + 2);
+        $rhs = ltrim(substr($expr, $arrowPos + 2));
+        if (str_starts_with($rhs, '{')) {
+            return $head . ' { ' . $preamble . substr($rhs, 1);
+        }
+        return $head . ' { ' . $preamble . 'return ' . $rhs . '; }';
     }
 
     private static function isUsedOutsideRange(string $body, string $var, int $start, int $end): bool
