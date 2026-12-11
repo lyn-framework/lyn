@@ -8,6 +8,7 @@ use Lyn\Compiler\Ast\JsxElementNode;
 use Lyn\Compiler\Ast\JsxExprNode;
 use Lyn\Compiler\ComponentAnalyzer;
 use Lyn\Compiler\JsxParser;
+use Lyn\Compiler\LocalHandlers;
 
 /**
  * A .lyn file after JSX extraction and declaration discovery: what other files need to see of it.
@@ -43,17 +44,18 @@ final class SourceUnit
         $placeholders = $extracted['placeholders'];
         $toSource = static fn (int $pos): int => JsxExprNode::mapOffset(0, $placeholders, $pos);
         $found = (new ComponentAnalyzer())->discover($extracted['template'], $toSource);
+        [$template, $nodes, $declarations] = LocalHandlers::inline($extracted['template'], $extracted['nodes'], $found['declarations'], $toSource);
 
         return new self(
             path: $path,
             source: $source,
-            template: $extracted['template'],
-            nodes: $extracted['nodes'],
+            template: $template,
+            nodes: $nodes,
             placeholders: $placeholders,
             namespace: $found['namespace'],
             functionImports: $found['functionImports'],
             namespaceImports: $found['namespaceImports'],
-            declarations: $found['declarations'],
+            declarations: $declarations,
         );
     }
 
