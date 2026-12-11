@@ -4,7 +4,8 @@
   "phpRound": "function phpRound(o,t){const n=t||0,r=Math.pow(10,n),a=Math.abs(o)*r,h=Number(a.toPrecision(15)),u=Math.floor(h+.5)/r;return o<0?-u:u}",
   "printfNumber": "function printfNumber(e,t,n){const i=Math.abs(e);if(\"f\"===n&&i>=1e21)return BigInt(i)+(t?\".\"+\"0\".repeat(t):\"\");const[o,r]=(\"e\"===n?i.toExponential(100):i.toFixed(100)).split(\"e\"),s=o.indexOf(\".\")+t+1,a=o.slice(0,s).replace(/\\.$/,\"\");return\"5\"===o[s]&&/^0*$/.test(o.slice(s+1))&&/[02468]$/.test(a)?a+(\"e\"===n?\"e\"+r:\"\"):\"e\"===n?i.toExponential(t):i.toFixed(t)}",
   "printfShortest": "function printfShortest(e,r){if(0===e)return\"0\";const[t,n]=printfNumber(e,r-1,\"e\").split(\"e\"),i=t.replace(\".\",\"\").replace(/0+$/,\"\"),l=Number(n);return l<-4||l>=r?i[0]+\".\"+(i.slice(1)||\"0\")+\"e\"+n:l<0?\"0.\"+\"0\".repeat(-l-1)+i:i.length>l+1?i.slice(0,l+1)+\".\"+i.slice(l+1):i+\"0\".repeat(l+1-i.length)}",
-  "relist": "function relist(e,r,t=[]){if(Array.isArray(e))return e.length=0,void e.push(...r);for(const r of Object.keys(e))delete e[r];let o=0;for(;o<r.length;o++)e[o]=r[o];for(const[r,f]of t)e[\"number\"==typeof r?o++:r]=f}"
+  "relist": "function relist(e,r,t=[]){if(Array.isArray(e))return e.length=0,void e.push(...r);for(const r of Object.keys(e))delete e[r];let o=0;for(;o<r.length;o++)e[o]=r[o];for(const[r,f]of t)e[\"number\"==typeof r?o++:r]=f}",
+  "zState": "function zState(){return global.__lynZ||(global.__lynZ={layers:{base:0,sticky:100,dropdown:200,overlay:300,drawer:400,modal:500,popover:600,toast:700,tooltip:800},stacks:{}}),global.__lynZ}"
  },
  "functions": {
   "strlen": "strlen:t=>utf8Length(php.strval(t))",
@@ -100,7 +101,11 @@
   "pi": "pi:()=>Math.PI",
   "rand": "rand(t,r){if(void 0===t)return Math.floor(2147483648*Math.random());const a=\"number\"==typeof t?Math.trunc(t):php.intval(t),n=\"number\"==typeof r?Math.trunc(r):php.intval(r);return a+Math.floor(Math.random()*(n-a+1))}",
   "random_int": "random_int(o,t){const n=php.intval(o),r=php.intval(t);if(n>r)throw new Error(\"random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)\");const a=r-n+1;if(global.crypto&&\"function\"==typeof global.crypto.getRandomValues&&a<=4294967296){const o=new Uint32Array(1),t=Math.floor(4294967296/a)*a;do{global.crypto.getRandomValues(o)}while(o[0]>=t);return n+o[0]%a}return n+Math.floor(Math.random()*a)}",
-  "time": "time:()=>Math.floor(Date.now()/1e3)"
+  "time": "time:()=>Math.floor(Date.now()/1e3)",
+  "z_index": "z_index(r,e){const t=zState(),o=String(void 0===r?\"base\":r).trim().toLowerCase();if(!Object.prototype.hasOwnProperty.call(t.layers,o))throw new Error(\"Unknown z-index layer '\"+r+\"'\");return t.layers[o]+(void 0===e?0:php.intval(e))}",
+  "z_index_next": "z_index_next(t){const a=String(void 0===t?\"modal\":t).trim().toLowerCase(),e=php.z_index(a,0),n=zState(),s=n.stacks[a]||(n.stacks[a]=[]),o=(s.length?Math.max(...s):e)+1;return s.push(o),o}",
+  "z_index_current": "z_index_current(t){const e=String(void 0===t?\"modal\":t).trim().toLowerCase(),r=php.z_index(e,0),a=zState().stacks[e];return a&&a.length?Math.max(...a):r}",
+  "z_index_release": "z_index_release(e,t){const n=String(e).trim().toLowerCase();php.z_index(n,0);const r=zState().stacks[n];if(!r)return!1;const i=r.indexOf(php.intval(t));return-1!==i&&(r.splice(i,1),!0)}"
  },
  "needs": {
   "phpRound": [],
@@ -109,6 +114,7 @@
    "printfNumber"
   ],
   "relist": [],
+  "zState": [],
   "strlen": [],
   "mb_strlen": [],
   "trim": [
@@ -236,6 +242,21 @@
   "pi": [],
   "rand": [],
   "random_int": [],
-  "time": []
+  "time": [],
+  "z_index": [
+   "zState"
+  ],
+  "z_index_next": [
+   "z_index",
+   "zState"
+  ],
+  "z_index_current": [
+   "z_index",
+   "zState"
+  ],
+  "z_index_release": [
+   "z_index",
+   "zState"
+  ]
  }
 }

@@ -122,6 +122,11 @@ final class Builtins
         'mt_rand' => [0, 2, 'num', [], false],
         'random_int' => [2, 2, 'num', [], false],
         'time' => [0, 0, 'num', [], false],
+        // UI Z-Index layer manager
+        'z_index' => [0, 2, 'num', [], false],
+        'z_index_next' => [0, 1, 'num', [], false],
+        'z_index_current' => [0, 1, 'num', [], false],
+        'z_index_release' => [2, 2, 'bool', [], false],
     ];
 
     /** Different PHP names for the same function. */
@@ -134,7 +139,7 @@ final class Builtins
     ];
 
     /** Functions that can return something else for the same arguments. */
-    public const IMPURE = ['rand', 'mt_rand', 'random_int', 'time'];
+    public const IMPURE = ['rand', 'mt_rand', 'random_int', 'time', 'z_index_next', 'z_index_current', 'z_index_release'];
 
     /** PHP constants usable in browser code, with their JS value. */
     public const CONSTANTS = [

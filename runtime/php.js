@@ -56,6 +56,16 @@
     for (const [k, v] of rest) arr[typeof k === 'number' ? i++ : k] = v;
   }
 
+  function zState() {
+    if (!global.__lynZ) {
+      global.__lynZ = {
+        layers: { base: 0, sticky: 100, dropdown: 200, overlay: 300, drawer: 400, modal: 500, popover: 600, toast: 700, tooltip: 800 },
+        stacks: {},
+      };
+    }
+    return global.__lynZ;
+  }
+
   return {
     // --- strings
     strlen(s) { return utf8Length(php.strval(s)); },
@@ -586,5 +596,40 @@
       return lo + Math.floor(Math.random() * range);
     },
     time() { return Math.floor(Date.now() / 1000); },
+
+    // --- UI z-index manager
+    z_index(layer, offset) {
+      const st = zState();
+      const key = String(layer === undefined ? 'base' : layer).trim().toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(st.layers, key)) {
+        throw new Error("Unknown z-index layer '" + layer + "'");
+      }
+      return st.layers[key] + (offset === undefined ? 0 : php.intval(offset));
+    },
+    z_index_next(layer) {
+      const key = String(layer === undefined ? 'modal' : layer).trim().toLowerCase();
+      const base = php.z_index(key, 0);
+      const st = zState();
+      const stack = st.stacks[key] || (st.stacks[key] = []);
+      const next = (stack.length ? Math.max(...stack) : base) + 1;
+      stack.push(next);
+      return next;
+    },
+    z_index_current(layer) {
+      const key = String(layer === undefined ? 'modal' : layer).trim().toLowerCase();
+      const base = php.z_index(key, 0);
+      const stack = zState().stacks[key];
+      return stack && stack.length ? Math.max(...stack) : base;
+    },
+    z_index_release(layer, value) {
+      const key = String(layer).trim().toLowerCase();
+      php.z_index(key, 0);
+      const stack = zState().stacks[key];
+      if (!stack) return false;
+      const idx = stack.indexOf(php.intval(value));
+      if (idx === -1) return false;
+      stack.splice(idx, 1);
+      return true;
+    },
   };
 })

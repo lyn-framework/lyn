@@ -64,3 +64,35 @@ if (!function_exists('db')) {
         return \Lyn\Db\Db::table($table, $connection);
     }
 }
+
+if (!function_exists('z_index')) {
+    /** Returns the base z-index for a named UI layer ('base', 'sticky', 'dropdown', 'overlay', 'drawer', 'modal', 'popover', 'toast', 'tooltip') plus an optional offset. */
+    function z_index(string $layer = 'base', int $offset = 0): int
+    {
+        return \Lyn\Ui\ZIndex::layer($layer, $offset);
+    }
+}
+
+if (!function_exists('z_index_next')) {
+    /** Allocates and returns the next stacked z-index for a named UI layer (e.g. nested modals). */
+    function z_index_next(string $layer = 'modal'): int
+    {
+        return \Lyn\Ui\ZIndex::next($layer);
+    }
+}
+
+if (!function_exists('z_index_current')) {
+    /** Returns the current top z-index for a named UI layer (or its base value if empty). */
+    function z_index_current(string $layer = 'modal'): int
+    {
+        return \Lyn\Ui\ZIndex::current($layer);
+    }
+}
+
+if (!function_exists('z_index_release')) {
+    /** Releases a previously allocated z-index from a named UI layer's stack. */
+    function z_index_release(string $layer, int $value): bool
+    {
+        return \Lyn\Ui\ZIndex::release($layer, $value);
+    }
+}
