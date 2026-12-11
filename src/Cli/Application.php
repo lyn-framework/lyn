@@ -836,17 +836,34 @@ TEXT;
     /**
      * @return array{0: string[], 1: array<string, string>}
      */
+    /** Flags that accept a following space-separated value (`--port 8989` as well as `--port=8989`). */
+    private const VALUE_FLAGS = [
+        'arch' => true, 'author' => true, 'description' => true, 'dir' => true,
+        'fields' => true, 'format' => true, 'host' => true, 'name' => true,
+        'os' => true, 'out' => true, 'out-js' => true, 'out-php' => true,
+        'port' => true, 'preset' => true, 'release' => true, 'root' => true,
+        'steps' => true, 'tags' => true, 'title' => true, 'to' => true,
+        'version' => true,
+    ];
+
     private function parseArgs(array $args): array
     {
         $positional = [];
         $flags = [];
-        foreach ($args as $arg) {
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $arg = $args[$i];
             if (str_starts_with($arg, '--')) {
                 $eq = strpos($arg, '=');
                 if ($eq !== false) {
                     $flags[substr($arg, 2, $eq - 2)] = substr($arg, $eq + 1);
                 } else {
-                    $flags[substr($arg, 2)] = '1';
+                    $name = substr($arg, 2);
+                    if (isset(self::VALUE_FLAGS[$name]) && $i + 1 < $count && !str_starts_with((string) $args[$i + 1], '--')) {
+                        $flags[$name] = $args[++$i];
+                    } else {
+                        $flags[$name] = '1';
+                    }
                 }
             } else {
                 $positional[] = $arg;

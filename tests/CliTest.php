@@ -92,6 +92,7 @@ final class CliTest
             $this->testBuild();
             $this->testServe();
             $this->testHmr();
+            $this->testSpaceSeparatedFlags();
         } finally {
             chdir($cwd);
             foreach ($this->env as $name => $value) {
@@ -102,6 +103,30 @@ final class CliTest
                 self::rmdir($dir);
             }
         }
+    }
+
+    private function testSpaceSeparatedFlags(): void
+    {
+        $m = new \ReflectionMethod(Application::class, 'parseArgs');
+        $app = new Application();
+
+        [$pos, $flags] = $m->invoke($app, ['examples/manual-app', '--port', '8989', '--host', '0.0.0.0', '--poll']);
+        Assert::same(['examples/manual-app'], $pos, 'positional target preserved');
+        Assert::same('8989', $flags['port'] ?? null, '--port 8989 parsed as value');
+        Assert::same('0.0.0.0', $flags['host'] ?? null, '--host 0.0.0.0 parsed as value');
+        Assert::same('1', $flags['poll'] ?? null, 'boolean flag --poll remains 1');
+
+        // Boolean flag before positional arg must not swallow the positional arg
+        [$pos2, $flags2] = $m->invoke($app, ['--minimal', 'my-app', '--preset', 'saas']);
+        Assert::same(['my-app'], $pos2, 'boolean --minimal does not swallow positional arg');
+        Assert::same('1', $flags2['minimal'] ?? null);
+        Assert::same('saas', $flags2['preset'] ?? null);
+
+        // = syntax still works identically
+        [$pos3, $flags3] = $m->invoke($app, ['examples/coop', '--port=9090', '--host=127.0.0.1']);
+        Assert::same(['examples/coop'], $pos3);
+        Assert::same('9090', $flags3['port'] ?? null);
+        Assert::same('127.0.0.1', $flags3['host'] ?? null);
     }
 
     private function testHelp(): void
