@@ -2,6 +2,7 @@
 
 namespace LynSite\Ui\Pages;
 
+use Lyn\Page;
 use Lyn\Runtime\RawHtml;
 
 function Layout(mixed $children): mixed
@@ -125,76 +126,73 @@ JS;
 })();
 JS;
 
+    Page::title('Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework');
+    Page::head(<<<'HEAD'
+<meta name="description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta name="theme-color" content="#4f5b93">
+<link rel="canonical" href="https://lynphp.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Lyn Framework">
+<meta property="og:url" content="https://lynphp.com/">
+<meta property="og:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework">
+<meta property="og:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta property="og:image" content="https://lynphp.com/og-image.png?v=2">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework">
+<meta name="twitter:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta name="twitter:image" content="https://lynphp.com/og-image.png?v=2">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+HEAD);
+    Page::head('<script>' . $themeScript . '</script>');
+    Page::head('<style>' . $css . '</style>');
+
     return (
-        <html lang="en">
-            <head>
-                <meta charset="utf-8" />
-                <meta name="viewport" content="width=device-width, initial-scale=1" />
-                <title>Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework</title>
-                <meta name="description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio." />
-                <meta name="theme-color" content="#4f5b93" />
-                <link rel="canonical" href="https://lynphp.com/" />
-                <meta property="og:type" content="website" />
-                <meta property="og:site_name" content="Lyn Framework" />
-                <meta property="og:url" content="https://lynphp.com/" />
-                <meta property="og:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework" />
-                <meta property="og:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio." />
-                <meta property="og:image" content="https://lynphp.com/og-image.png?v=2" />
-                <meta property="og:image:width" content="1200" />
-                <meta property="og:image:height" content="630" />
-                <meta name="twitter:card" content="summary_large_image" />
-                <meta name="twitter:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework" />
-                <meta name="twitter:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio." />
-                <meta name="twitter:image" content="https://lynphp.com/og-image.png?v=2" />
-                <link rel="icon" href="/favicon.ico" sizes="any" />
-                <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-                <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
-                <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-                <script>{new RawHtml($themeScript)}</script>
-                <style>{new RawHtml($css)}</style>
-            </head>
-            <body>
-                <header class="topbar">
-                    <div class="tb-inner">
-                        <div class="tb-left">
-                            <a class="brand" href="/">
-                                <span class="php-mark">lyn</span>
-                                <span>PHP Framework</span>
-                            </a>
-                        </div>
-                        <nav class="tb-nav" aria-label="Main navigation">
-                            <a class="nav-link" href="/">Home</a>
-                            <a class="nav-link" href="/docs">Docs</a>
-                            <a class="nav-link" href="/components">Components</a>
-                            <a class="nav-link" href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist ↗</a>
-                            <a class="nav-link" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-                        </nav>
-                        <div class="tb-right">
-                            <button type="button" class="tb-btn tb-icon" id="site-theme" title="Switch theme" aria-label="Switch theme">☀</button>
-                            <a class="tb-btn" href="/docs/overview">Get Started →</a>
-                        </div>
+        <div style="min-height:100vh;display:flex;flex-direction:column">
+            <header class="topbar">
+                <div class="tb-inner">
+                    <div class="tb-left">
+                        <a class="brand" href="/">
+                            <span class="php-mark">lyn</span>
+                            <span>PHP Framework</span>
+                        </a>
                     </div>
-                </header>
-
-                <main class="wrap">
-                    {$children}
-                </main>
-
-                <footer>
-                    <div class="foot-inner">
-                        <div>
-                            <strong>lynphp.com</strong> — Powered by <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Lyn Framework</a> on PHP {PHP_VERSION} (zero external Composer dependencies).
-                        </div>
-                        <div style="display:flex;gap:16px">
-                            <a href="/docs">Documentation</a>
-                            <a href="/components">Components</a>
-                            <a href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist</a>
-                            <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub</a>
-                        </div>
+                    <nav class="tb-nav" aria-label="Main navigation">
+                        <a class="nav-link" href="/">Home</a>
+                        <a class="nav-link" href="/docs">Docs</a>
+                        <a class="nav-link" href="/components">Components</a>
+                        <a class="nav-link" href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist ↗</a>
+                        <a class="nav-link" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+                    </nav>
+                    <div class="tb-right">
+                        <button type="button" class="tb-btn tb-icon" id="site-theme" title="Switch theme" aria-label="Switch theme">☀</button>
+                        <a class="tb-btn" href="/docs/overview">Get Started →</a>
                     </div>
-                </footer>
-                <script>{new RawHtml($toggleScript)}</script>
-            </body>
-        </html>
+                </div>
+            </header>
+
+            <main class="wrap">
+                {$children}
+            </main>
+
+            <footer>
+                <div class="foot-inner">
+                    <div>
+                        <strong>lynphp.com</strong> — Powered by <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Lyn Framework</a> on PHP {PHP_VERSION} (zero external Composer dependencies).
+                    </div>
+                    <div style="display:flex;gap:16px">
+                        <a href="/docs">Documentation</a>
+                        <a href="/components">Components</a>
+                        <a href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist</a>
+                        <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub</a>
+                    </div>
+                </div>
+            </footer>
+            <script>{new RawHtml($toggleScript)}</script>
+        </div>
     );
 }
