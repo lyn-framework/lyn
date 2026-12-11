@@ -44,7 +44,8 @@ PHP;
                     <div class="cta-row">
                         <a class="btn" href="/docs/overview">Read the Docs →</a>
                         <a class="btn sec" href="/components">Browse Components</a>
-                        <a class="btn sec" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Star on GitHub ↗</a>
+                        <a class="btn sec" href="https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode" target="_blank" rel="noopener noreferrer">VS Code Ext ↗</a>
+                        <a class="btn sec" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
                     </div>
                 </div>
                 <div>
@@ -75,7 +76,7 @@ PHP;
             <section class="grid-3">
                 <div class="card">
                     <h3>Reactive .lyn Components</h3>
-                    <p>Author UI components in typed PHP with inline JSX-like syntax. Lyn compiles client interactivity directly to lightweight JS and renders full SSR HTML on first load.</p>
+                    <p>Author UI components in typed PHP with inline JSX-like syntax, local handler functions (<code>function inc(): void</code>), shared <code>context()</code>, and zero JS shipped on static pages.</p>
                 </div>
                 <div class="card">
                     <h3>Native ORM &amp; Migrations</h3>
@@ -90,12 +91,12 @@ PHP;
                     <p>Built-in developer UI with live Request &amp; SQL Profiler, Account Impersonation, Route &amp; RPC Playground, Database Browser, CRUD Generator, and Online Component Explorer.</p>
                 </div>
                 <div class="card">
-                    <h3>Shareable UI Component Registry</h3>
-                    <p>Discover and install community components from <code>lyn-framework/components</code> with live rendered demos, Markdown docs, FAQs, and preview cards directly in Studio.</p>
+                    <h3>Z-Index Manager &amp; UI Registry</h3>
+                    <p>Built-in semantic stacking layers (<code>z_index()</code>, <code>z_index_next()</code>, <code>z_index_release()</code>) with SSR + client parity, plus community components from <code>lyn-framework/components</code>.</p>
                 </div>
                 <div class="card">
-                    <h3>Microservices &amp; RPC Mesh</h3>
-                    <p>Run server functions locally or distribute them across independent PHP services with HMAC-SHA256 signed requests, replay protection, and transparent failover.</p>
+                    <h3>Starter Presets &amp; VS Code Ext</h3>
+                    <p>Scaffold apps with <code>lyn new</code> (<code>--minimal</code>, <code>--api</code>, <code>--saas</code>), distribute RPC via <code>#[Service]</code> mesh, and code with the official <code>lyn-framework.lyn-vscode</code> extension.</p>
                 </div>
             </section>
 

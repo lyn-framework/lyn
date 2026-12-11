@@ -187,6 +187,7 @@ HEAD);
                     <div style="display:flex;gap:16px">
                         <a href="/docs">Documentation</a>
                         <a href="/components">Components</a>
+                        <a href="https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode" target="_blank" rel="noopener noreferrer">VS Code Ext</a>
                         <a href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist</a>
                         <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub</a>
                     </div>
