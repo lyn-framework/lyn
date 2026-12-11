@@ -10,15 +10,18 @@ use Lyn\Compiler\Ast\JsxElementNode;
 use Lyn\Compiler\Ast\JsxExprNode;
 
 /**
- * Inlines local event-handler variables declared inside a component body into the JSX event attributes
- * that reference them:
+ * Inlines local event-handler functions/variables declared inside a component body into the JSX event
+ * attributes that reference them:
  *
  *     $increment = () => { $count++; };
  *     return <button onClick={$increment}>{$count}</button>;
  *
- * Supports `(...) => ...`, `async (...) => ...`, `fn(...) => ...`, and `function (...) { ... }` assigned to
- * a local variable and passed to `onClick={$var}` (or any `on*` event prop). Pure PHP helper closures that
- * are called in markup (`{$fmt($count)}`) are left untouched.
+ *     function increment(): void { $count++; }
+ *     return <button onClick={increment}>{$count}</button>;
+ *
+ * Supports `$var = (...) => ...;`, `$var = async (...) => ...;`, `$var = fn(...) => ...;`,
+ * `$var = function (...) { ... };`, and named `[async] function name(...): type { ... }` passed to any `on*`
+ * event prop. Pure PHP helper closures called in markup (`{$fmt($count)}`) are left untouched.
  */
 final class LocalHandlers
 {
@@ -51,7 +54,7 @@ final class LocalHandlers
                 }
             }
 
-            // Determine which candidate variables are referenced as event handlers (`on*={$var}`)
+            // Determine which candidate variables/functions are referenced as event handlers (`on*={$var}` or `on*={fnName}`)
             $usedInEvent = [];
             foreach (array_keys($rootIds) as $id) {
                 if (isset($nodes[$id])) {
@@ -60,15 +63,15 @@ final class LocalHandlers
             }
 
             $toInline = [];
-            foreach ($candidates as $var => $info) {
-                if (!isset($usedInEvent[$var])) {
+            foreach ($candidates as $key => $info) {
+                if (!isset($usedInEvent[$key])) {
                     continue;
                 }
-                // For PHP `fn(...)` / `function(...)`, only inline if the variable is NOT also used outside event handlers
-                if (!$info['isJsArrow'] && self::isUsedOutsideRange($body, $var, $info['stmtStart'], $info['stmtEnd'])) {
+                // For PHP `$var = fn(...)` / `$var = function(...)`, only inline if not also used outside event handlers
+                if (!$info['isJsArrow'] && !$info['isNamedFn'] && self::isUsedOutsideRange($body, substr($key, 1), $info['stmtStart'], $info['stmtEnd'])) {
                     continue;
                 }
-                $toInline[$var] = $info;
+                $toInline[$key] = $info;
             }
 
             if ($toInline === []) {
@@ -112,10 +115,11 @@ final class LocalHandlers
     }
 
     /**
-     * Scans top-level statements in a component body for `$var = <handler>;`.
+     * Scans top-level statements in a component body for `$var = <handler>;` and `[async] function name(...)[: type] { ... }`.
+     * Keys are `'$var'` for variable handlers and `'name'` for named local functions.
      *
      * @param list<string> $paramNames
-     * @return array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool}>
+     * @return array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}>
      */
     private static function findHandlerAssignments(string $body, array $paramNames): array
     {
@@ -145,14 +149,35 @@ final class LocalHandlers
                 $depth--;
                 continue;
             }
-            if ($depth !== 0 || $t !== T_VARIABLE) {
+            if ($depth !== 0) {
                 continue;
             }
             // Must be at statement start (first token or preceded by `;` or `}`)
             if ($i > 0 && !in_array($toks[$i - 1]['t'], [';', '}'], true)) {
                 continue;
             }
-            if (($toks[$i + 1]['t'] ?? null) !== '=') {
+
+            // Form A: [async] function name(params)[: returnType] { ... }
+            $isAsyncNamed = ($t === T_STRING && strtolower($toks[$i]['v']) === 'async' && ($toks[$i + 1]['t'] ?? null) === T_FUNCTION);
+            if ($t === T_FUNCTION || $isAsyncNamed) {
+                $fnIdx = $isAsyncNamed ? $i + 1 : $i;
+                $parsedFn = self::matchNamedFunction($body, $toks, $fnIdx, $isAsyncNamed);
+                if ($parsedFn !== null) {
+                    $out[$parsedFn['name']] = [
+                        'stmtStart' => $toks[$i]['p'],
+                        'stmtEnd' => $parsedFn['stmtEnd'],
+                        'rhsStart' => $toks[$i]['p'],
+                        'expr' => $parsedFn['expr'],
+                        'isJsArrow' => false,
+                        'isNamedFn' => true,
+                    ];
+                    $i = $parsedFn['endTok'];
+                }
+                continue;
+            }
+
+            // Form B: $var = <handler>;
+            if ($t !== T_VARIABLE || ($toks[$i + 1]['t'] ?? null) !== '=') {
                 continue;
             }
 
@@ -171,17 +196,61 @@ final class LocalHandlers
                 continue;
             }
 
-            $out[$var] = [
+            $out['$' . $var] = [
                 'stmtStart' => $toks[$i]['p'],
                 'stmtEnd' => $parsed['stmtEnd'],
                 'rhsStart' => $toks[$rhsIdx]['p'],
                 'expr' => $parsed['expr'],
                 'isJsArrow' => $parsed['isJsArrow'],
+                'isNamedFn' => false,
             ];
             $i = $parsed['endTok'];
         }
 
         return $out;
+    }
+
+    /**
+     * Matches `[async] function name(params)[: returnType] { ... }` inside a component body.
+     *
+     * @param list<array{t: int|string, v: string, p: int, e: int}> $toks
+     * @return array{name: string, expr: string, stmtEnd: int, endTok: int}|null
+     */
+    private static function matchNamedFunction(string $body, array $toks, int $fnIdx, bool $isAsync): ?array
+    {
+        $n = count($toks);
+        $nameTok = $toks[$fnIdx + 1] ?? null;
+        if ($nameTok === null || $nameTok['t'] !== T_STRING || ($toks[$fnIdx + 2]['t'] ?? null) !== '(') {
+            return null;
+        }
+        $closeParen = self::matchDelim($toks, $fnIdx + 2, '(', ')');
+        if ($closeParen === null) {
+            return null;
+        }
+        $paramsSrc = substr($body, $toks[$fnIdx + 2]['p'], $toks[$closeParen]['e'] - $toks[$fnIdx + 2]['p']);
+        $scan = $closeParen + 1;
+        // Skip optional return type `: void`, `: mixed`, `: ?string`, etc.
+        while ($scan < $n && $toks[$scan]['t'] !== '{') {
+            if ($toks[$scan]['t'] === ';') {
+                return null;
+            }
+            $scan++;
+        }
+        if ($scan >= $n || $toks[$scan]['t'] !== '{') {
+            return null;
+        }
+        $closeBrace = self::matchDelim($toks, $scan, '{', '}');
+        if ($closeBrace === null) {
+            return null;
+        }
+        $blockSrc = substr($body, $toks[$scan]['p'], $toks[$closeBrace]['e'] - $toks[$scan]['p']);
+        $prefix = $isAsync ? 'async ' : '';
+        return [
+            'name' => $nameTok['v'],
+            'expr' => $prefix . $paramsSrc . ' => ' . $blockSrc,
+            'stmtEnd' => $toks[$closeBrace]['e'],
+            'endTok' => $closeBrace,
+        ];
     }
 
     /**
@@ -323,7 +392,7 @@ final class LocalHandlers
         foreach ($node->attributes as $attr) {
             if ($attr->isEventHandler() && $attr->expr !== null) {
                 $trimmed = trim($attr->expr->templateExpr);
-                if (preg_match('/^\$([A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $m) === 1) {
+                if (preg_match('/^(\$?[A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $m) === 1) {
                     $used[$m[1]] = true;
                 }
             }
@@ -351,7 +420,7 @@ final class LocalHandlers
         foreach ($node->attributes as $attr) {
             if ($attr->isEventHandler() && $attr->expr !== null) {
                 $trimmed = trim($attr->expr->templateExpr);
-                if (preg_match('/^\$([A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $m) === 1 && isset($replacements[$m[1]])) {
+                if (preg_match('/^(\$?[A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $m) === 1 && isset($replacements[$m[1]])) {
                     $newAttrs[] = new JsxAttributeNode(
                         name: $attr->name,
                         kind: $attr->kind,

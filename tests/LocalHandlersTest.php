@@ -116,13 +116,61 @@ PHP;
         Assert::contains('s.c++', $out3->jsCode, 'child component handler prop inlined');
         Assert::contains('s.c = 10', $out3->jsCode, 'nested JSX inside attribute expression rewritten');
 
-        // 4. End-to-end SSR render executes cleanly with zero PHP parse/runtime errors
+        // 4. Named local function inside a component: `function handle_click(): void {}` and `async function save($e): void {}`
+        $src4 = <<<'PHP'
+<?php
+namespace LocalH4;
+
+function persist(int $v): int
+{
+    return $v * 2;
+}
+
+function NamedHandlerApp(): mixed
+{
+    $count = state(0);
+    $label = state('');
+
+    function increment(): void
+    {
+        $count++;
+    }
+
+    function on_type($e): void
+    {
+        $label = $e->target->value;
+    }
+
+    async function save_count(): void
+    {
+        $count = await persist($count);
+    }
+
+    return (
+        <section>
+            <input value={$label} onInput={on_type} />
+            <button onClick={increment}>Increment</button>
+            <button onClick={save_count}>Save</button>
+            <p>{$count}</p>
+        </section>
+    );
+}
+PHP;
+        $out4 = $fc->compile($src4, 'named.lyn');
+        Assert::contains('s.count++', $out4->jsCode, 'named local function compiled');
+        Assert::contains('s.label = $e.target.value', $out4->jsCode, 'named local function with event param compiled');
+        Assert::contains('async', $out4->jsCode, 'async named local function compiled');
+        Assert::notContains('function increment(', $out4->phpCode, 'named local function removed from PHP body');
+
+        // 5. End-to-end SSR render executes cleanly TWICE (proving zero PHP "Cannot redeclare" error)
         $tmp = sys_get_temp_dir() . '/lyn_local_h_' . bin2hex(random_bytes(4)) . '.lyn';
-        file_put_contents($tmp, $src1);
+        file_put_contents($tmp, $src4);
         try {
             Lyn::loadFile($tmp);
-            $html = \Lyn\Runtime\ComponentRegistry::render('LocalH\\Counter');
-            Assert::contains('Also +1', $html->html, 'SSR renders component with local handlers cleanly');
+            $html1 = \Lyn\Runtime\ComponentRegistry::render('LocalH4\\NamedHandlerApp');
+            $html2 = \Lyn\Runtime\ComponentRegistry::render('LocalH4\\NamedHandlerApp');
+            Assert::contains('Increment', $html1->html, '1st SSR render succeeds');
+            Assert::contains('Increment', $html2->html, '2nd SSR render succeeds without redeclare error');
         } finally {
             @unlink($tmp);
         }
