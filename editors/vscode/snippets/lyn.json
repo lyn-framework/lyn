@@ -97,5 +97,23 @@
       "}"
     ],
     "description": "Mark a server function to run on a remote Lyn microservice"
+  },
+  "Lyn Local Event Handler": {
+    "prefix": "phandler",
+    "body": [
+      "\\$${1:handleClick} = (${2:\\$e}) => {",
+      "\t${0:// update state or call a server function}",
+      "};"
+    ],
+    "description": "Declare a local event handler variable inside a component"
+  },
+  "Lyn Async Local Event Handler": {
+    "prefix": "pahandler",
+    "body": [
+      "\\$${1:handleSubmit} = async (${2:\\$e}) => {",
+      "\t${0:\\$res = await saveData();}",
+      "};"
+    ],
+    "description": "Declare an async local event handler variable inside a component"
   }
 }
