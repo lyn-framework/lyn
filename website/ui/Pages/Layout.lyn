@@ -129,6 +129,7 @@ JS;
     Page::title('Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework');
     Page::head(<<<'HEAD'
 <meta name="description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta name="robots" content="index, follow">
 <meta name="theme-color" content="#4f5b93">
 <link rel="canonical" href="https://lynphp.com/">
 <meta property="og:type" content="website">
