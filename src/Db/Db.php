@@ -22,6 +22,9 @@ final class Db
     /** @var array<string, PDO> */
     private static array $connections = [];
 
+    /** @var array<string, array{dsn: string, username: ?string, password: ?string, options: array<int, mixed>, wal: bool}> */
+    private static array $configs = [];
+
     /** @var array<string, int> transaction nesting depth per connection */
     private static array $txDepth = [];
 
@@ -36,7 +39,35 @@ final class Db
     private static int $maxLogEntries = 500;
 
     /**
+     * Registers a lazy database connection (default: 'default'). The PDO connection is not opened until
+     * the first query executes, so non-DB endpoints (e.g. /api/ping or cached pages) pay zero DB overhead.
+     *
+     * @param array<int, mixed> $options
+     */
+    public static function register(
+        string $dsn,
+        ?string $username = null,
+        ?string $password = null,
+        array $options = [],
+        string $name = 'default',
+        bool $wal = false,
+    ): void {
+        unset(self::$connections[$name], self::$drivers[$name], self::$txDepth[$name]);
+        self::$configs[$name] = [
+            'dsn' => $dsn,
+            'username' => $username,
+            'password' => $password,
+            'options' => $options,
+            'wal' => $wal,
+        ];
+    }
+
+    /**
      * Connects a PDO instance (or DSN string) under a connection name (default: 'default').
+     *
+     * For SQLite, `PRAGMA journal_mode = WAL` is persistent in the database file header and is therefore
+     * opt-in (`$wal = true` or one-time via `Db::enableWal()` / `Migrator::migrate()`) to avoid per-request
+     * lock overhead in PHP-FPM.
      *
      * @param array<int, mixed> $options
      */
@@ -46,7 +77,9 @@ final class Db
         ?string $password = null,
         array $options = [],
         string $name = 'default',
+        bool $wal = false,
     ): PDO {
+        unset(self::$configs[$name]);
         if ($dsnOrPdo instanceof PDO) {
             $pdo = $dsnOrPdo;
         } else {
@@ -73,11 +106,11 @@ final class Db
 
         $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
-            $pdo->exec('PRAGMA foreign_keys = ON');
-            $pdo->exec('PRAGMA busy_timeout = 5000');
-            if ($dsnOrPdo instanceof PDO || !str_contains($dsnOrPdo, ':memory:')) {
-                @$pdo->exec('PRAGMA journal_mode = WAL');
+            $pragmas = 'PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000';
+            if ($wal && ($dsnOrPdo instanceof PDO || !str_contains($dsnOrPdo, ':memory:'))) {
+                $pragmas .= '; PRAGMA journal_mode = WAL';
             }
+            @$pdo->exec($pragmas);
         }
 
         self::$connections[$name] = $pdo;
@@ -86,7 +119,23 @@ final class Db
         return $pdo;
     }
 
+    /**
+     * Persistently enables SQLite WAL journal mode (call once during setup/migrations, not per request).
+     */
+    public static function enableWal(string $name = 'default'): void
+    {
+        if (self::driver($name) === 'sqlite') {
+            @self::pdo($name)->exec('PRAGMA journal_mode = WAL');
+        }
+    }
+
     public static function hasConnection(string $name = 'default'): bool
+    {
+        return isset(self::$connections[$name]) || isset(self::$configs[$name]);
+    }
+
+    /** True only when the underlying PDO instance has actually been opened (false for lazy registered configs). */
+    public static function isConnected(string $name = 'default'): bool
     {
         return isset(self::$connections[$name]);
     }
@@ -94,7 +143,11 @@ final class Db
     public static function pdo(string $name = 'default'): PDO
     {
         if (!isset(self::$connections[$name])) {
-            throw new RuntimeException("Database connection '{$name}' is not configured. Call Db::connect() first.");
+            if (isset(self::$configs[$name])) {
+                $cfg = self::$configs[$name];
+                return self::connect($cfg['dsn'], $cfg['username'], $cfg['password'], $cfg['options'], $name, $cfg['wal']);
+            }
+            throw new RuntimeException("Database connection '{$name}' is not configured. Call Db::connect() or Db::register() first.");
         }
         return self::$connections[$name];
     }
@@ -317,10 +370,11 @@ final class Db
     {
         if ($name === null) {
             self::$connections = [];
+            self::$configs = [];
             self::$drivers = [];
             self::$txDepth = [];
         } else {
-            unset(self::$connections[$name], self::$drivers[$name], self::$txDepth[$name]);
+            unset(self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name]);
         }
     }
 

@@ -146,6 +146,37 @@ PHP);
             Assert::same(['002_create_tags.sql', '001_create_posts.php'], $rolled, 'rollback runs in reverse order');
             Assert::same(false, Schema::hasTable('tags'), 'tags dropped');
             Assert::same(false, Schema::hasTable('posts'), 'posts dropped');
+
+            // 6. Lazy Db::register() + opt-in WAL & Db::enableWal()
+            $dbFile = sys_get_temp_dir() . '/lyn_lazy_' . bin2hex(random_bytes(4)) . '.sqlite';
+            try {
+                Db::reset();
+                Db::register('sqlite:' . $dbFile);
+                Assert::true(Db::hasConnection(), 'register() marks connection available');
+                Assert::same(false, Db::isConnected(), 'register() does not open PDO eagerly');
+                Assert::same(false, is_file($dbFile), 'SQLite file not even created until first query');
+
+                Db::enableWal();
+                Assert::true(Db::isConnected(), 'first use opens PDO lazily');
+                $mode = (string) Db::pdo()->query('PRAGMA journal_mode')->fetchColumn();
+                Assert::same('wal', strtolower($mode), 'enableWal() persistently enables WAL');
+
+                // Reconnecting without wal: true preserves persistent WAL mode without re-running PRAGMA journal_mode
+                Db::disconnect();
+                Db::connect('sqlite:' . $dbFile);
+                $modeAfter = (string) Db::pdo()->query('PRAGMA journal_mode')->fetchColumn();
+                Assert::same('wal', strtolower($modeAfter), 'WAL persists across connections without per-request PRAGMA');
+
+                // Opt-in wal: true also works
+                Db::disconnect();
+                Db::connect('sqlite:' . $dbFile, wal: true);
+                Assert::true(Db::isConnected());
+            } finally {
+                Db::reset();
+                @unlink($dbFile);
+                @unlink($dbFile . '-wal');
+                @unlink($dbFile . '-shm');
+            }
         } finally {
             @unlink($migDir . '/001_create_posts.php');
             @unlink($migDir . '/002_create_tags.sql');

@@ -23,9 +23,10 @@ final class Migrator
     ) {
     }
 
-    /** Ensures the migrations tracking table exists. */
+    /** Ensures the migrations tracking table exists (and persistently enables SQLite WAL mode once). */
     public function ensureTable(): void
     {
+        Db::enableWal($this->connection);
         Schema::create(self::TABLE, static function (Table $t): void {
             $t->id();
             $t->string('migration')->unique();
