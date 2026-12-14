@@ -96,3 +96,22 @@ if (!function_exists('z_index_release')) {
         return \Lyn\Ui\ZIndex::release($layer, $value);
     }
 }
+
+if (!function_exists('dispatch')) {
+    /**
+     * Dispatches a durable background job onto the Lyn Queue and returns its job ID.
+     *
+     * @param array<string, mixed> $payload
+     */
+    function dispatch(
+        string $job,
+        array $payload = [],
+        string $queue = 'default',
+        int $delaySeconds = 0,
+        int $maxAttempts = 3,
+        ?string $uniqueKey = null,
+        int $priority = 0,
+    ): int {
+        return \Lyn\Queue\Queue::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority);
+    }
+}

@@ -41,6 +41,10 @@ final class Application
                 'migrate' => $this->handleMigrate($rest),
                 'migrate:rollback' => $this->handleMigrateRollback($rest),
                 'migrate:status' => $this->handleMigrateStatus($rest),
+                'queue:work' => $this->handleQueueWork($rest),
+                'queue:status' => $this->handleQueueStatus($rest),
+                'queue:failed' => $this->handleQueueFailed($rest),
+                'queue:retry' => $this->handleQueueRetry($rest),
                 'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
                 default => $this->handleUnknown($command),
@@ -757,6 +761,84 @@ PHP,
         return $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
     }
 
+    private function handleQueueWork(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $this->bootQueueProject($positional[0] ?? null);
+        $queues = (string) ($flags['queue'] ?? 'default');
+        $sleepMs = max(10, (int) ($flags['sleep'] ?? 250));
+        $lease = max(1, (int) ($flags['lease'] ?? 60));
+        $once = isset($flags['once']);
+        $stopWhenEmpty = isset($flags['stop-when-empty']) || $once;
+        $maxJobs = $once ? 1 : max(0, (int) ($flags['max-jobs'] ?? 0));
+
+        $ran = \Lyn\Queue\Queue::work($queues, $sleepMs, $maxJobs, $stopWhenEmpty, $lease);
+        echo "Processed {$ran} job(s) on queue(s): {$queues}.\n";
+        return 0;
+    }
+
+    private function handleQueueStatus(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $this->bootQueueProject($positional[0] ?? null);
+        $s = \Lyn\Queue\Queue::stats();
+        echo "Lyn Queue Status:\n";
+        echo "  Pending:  {$s['pending']}\n";
+        echo "  Delayed:  {$s['delayed']}\n";
+        echo "  Reserved: {$s['reserved']}\n";
+        echo "  Failed:   {$s['failed']}\n";
+        if ($s['queues'] !== []) {
+            echo "  Queues:\n";
+            foreach ($s['queues'] as $q => $cnt) {
+                echo "    - {$q}: {$cnt}\n";
+            }
+        }
+        return 0;
+    }
+
+    private function handleQueueFailed(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $this->bootQueueProject($positional[0] ?? null);
+        $rows = \Lyn\Queue\Queue::failed(50);
+        if ($rows === []) {
+            echo "No failed jobs.\n";
+            return 0;
+        }
+        foreach ($rows as $r) {
+            echo sprintf("  #%-4d [%-10s] %-24s %s: %s\n", (int) $r['id'], (string) $r['queue'], (string) $r['name'], (string) $r['exception_class'], (string) $r['error_message']);
+        }
+        return 0;
+    }
+
+    private function handleQueueRetry(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $what = $positional[0] ?? null;
+        if ($what === null) {
+            fwrite(STDERR, "Usage: lyn queue:retry <id|all> [target]\n");
+            return 1;
+        }
+        $this->bootQueueProject($positional[1] ?? null);
+        if (strtolower($what) === 'all') {
+            $count = \Lyn\Queue\Queue::retryAll();
+            echo "Re-queued {$count} failed job(s).\n";
+            return 0;
+        }
+        $newId = \Lyn\Queue\Queue::retry((int) $what);
+        echo "Re-queued failed job #{$what} as job #{$newId}.\n";
+        return 0;
+    }
+
+    private function bootQueueProject(?string $target): void
+    {
+        if (\Lyn\Db\Db::hasConnection()) {
+            return;
+        }
+        [$project] = $this->open($target, preferProject: true, requireProject: true);
+        $project->runBootstrap();
+    }
+
     private function handleHelp(): int
     {
         echo <<<TEXT
@@ -839,9 +921,10 @@ TEXT;
     /** Flags that accept a following space-separated value (`--port 8989` as well as `--port=8989`). */
     private const VALUE_FLAGS = [
         'arch' => true, 'author' => true, 'description' => true, 'dir' => true,
-        'fields' => true, 'format' => true, 'host' => true, 'name' => true,
-        'os' => true, 'out' => true, 'out-js' => true, 'out-php' => true,
-        'port' => true, 'preset' => true, 'release' => true, 'root' => true,
+        'fields' => true, 'format' => true, 'host' => true, 'lease' => true,
+        'max-jobs' => true, 'name' => true, 'os' => true, 'out' => true,
+        'out-js' => true, 'out-php' => true, 'port' => true, 'preset' => true,
+        'queue' => true, 'release' => true, 'root' => true, 'sleep' => true,
         'steps' => true, 'tags' => true, 'title' => true, 'to' => true,
         'version' => true,
     ];
