@@ -274,6 +274,7 @@ final class App
      */
     private function dispatchCore(string $method, string $uri, array $headers = [], string $body = ''): Response
     {
+        \Lyn\Service\Mesh::bootFromEnv();
         $path = (string) parse_url($uri, PHP_URL_PATH);
         if ($path === $this->rpcPath) {
             return $this->rpc(new RpcRequest(strtoupper($method), $headers, $body));

@@ -138,6 +138,127 @@ final class MicroserviceMeshTest
             Assert::same(1, count($svcs), '1 service registered');
             Assert::true($svcs[0]['signed'], 'service marked HMAC signed');
             Assert::same(false, array_key_exists('secret', $svcs[0]), 'secret never exposed in Mesh::services()');
+
+            // 6. Multi-replica round-robin load balancing + automatic failover
+            Mesh::reset();
+            $hits = [];
+            Mesh::register('billing', ['http://127.0.0.1:8101/_lyn/rpc', 'http://127.0.0.1:8102/_lyn/rpc'], secret: 'k', retries: 1);
+            Mesh::setTransport(static function (string $url) use (&$hits): array {
+                $hits[] = $url;
+                if ($url === 'http://127.0.0.1:8101/_lyn/rpc' && count($hits) === 3) {
+                    return ['status' => 503, 'body' => 'overloaded'];
+                }
+                return ['status' => 200, 'body' => json_encode(['ok' => true, 'result' => $url])];
+            });
+            Assert::same('http://127.0.0.1:8101/_lyn/rpc', Mesh::call('billing', 'Billing\\charge', [1]));
+            Assert::same('http://127.0.0.1:8102/_lyn/rpc', Mesh::call('billing', 'Billing\\charge', [2]));
+            // Third call starts on :8101 (503) and automatically fails over to :8102!
+            Assert::same('http://127.0.0.1:8102/_lyn/rpc', Mesh::call('billing', 'Billing\\charge', [3]));
+            Assert::same(4, count($hits), 'round-robin + failover hit 4 total attempts');
+
+            // 7. parseSplitMap() supports both JSON and compact syntax
+            $parsedJson = Mesh::parseSplitMap('{"billing":["http://127.0.0.1:8081/_lyn/rpc","http://127.0.0.1:8082/_lyn/rpc"],"reports":"http://127.0.0.1:8083/_lyn/rpc"}');
+            Assert::same(2, count($parsedJson['billing'] ?? []));
+            Assert::same(['http://127.0.0.1:8083/_lyn/rpc'], $parsedJson['reports'] ?? []);
+            $parsedCompact = Mesh::parseSplitMap('billing=http://127.0.0.1:8081/_lyn/rpc,http://127.0.0.1:8082/_lyn/rpc;reports=http://127.0.0.1:8083/_lyn/rpc');
+            Assert::same($parsedJson, $parsedCompact, 'JSON and compact split maps parse identically');
+
+            // 8. Shared-repo --split offloading + isolated worker enforcement + discoverServices + split:plan
+            $dir = sys_get_temp_dir() . '/lyn_split_' . bin2hex(random_bytes(4));
+            mkdir($dir . '/ui/Pages', 0775, true);
+            try {
+                file_put_contents($dir . '/lyn.json', json_encode([
+                    'sources' => ['ui'],
+                    'pages' => 'ui/Pages',
+                    'cache' => '.lyn-cache',
+                ], JSON_PRETTY_PRINT));
+                file_put_contents($dir . '/ui/Pages/Index.lyn', <<<'LYN'
+<?php
+
+namespace SplitApp\Pages;
+
+use Lyn\Service;
+
+#[Service('billing')]
+function heavy_bill(int $amount): array
+{
+    return ['charged' => $amount, 'node' => \Lyn\Service\Mesh::selfName()];
+}
+
+function local_ping(): string
+{
+    return 'local:' . \Lyn\Service\Mesh::selfName();
+}
+
+function Index(): mixed
+{
+    $out = state('');
+    return (
+        <div>
+            <button onClick={() => $out = json_encode(heavy_bill(50))}>Bill</button>
+            <button onClick={() => $out = local_ping()}>Ping</button>
+            <p>{$out}</p>
+        </div>
+    );
+}
+LYN);
+
+                $project = \Lyn\Project::fromConfigFile($dir . '/lyn.json');
+                Assert::same([], $project->check(), 'split app compiles cleanly');
+                $discovered = Mesh::discoverServices($project);
+                Assert::same(['SplitApp\\Pages\\heavy_bill'], $discovered['billing'] ?? [], 'discoverServices finds #[Service("billing")]');
+
+                // CLI `lyn split:plan` prints worker command and LYN_SPLIT_SERVICES
+                $cli = new \Lyn\Cli\Application();
+                ob_start();
+                $rc = $cli->run(['lyn', 'split:plan', $dir, '--replicas', '2', '--port', '9000']);
+                $planOut = (string) ob_get_clean();
+                Assert::same(0, $rc, 'split:plan exits 0');
+                Assert::contains('--service=billing --port=9001', $planOut);
+                Assert::contains('--service=billing --port=9002', $planOut);
+                Assert::contains('LYN_SPLIT_SERVICES=', $planOut);
+
+                // Primary gateway (LYN_SERVICE=gateway + LYN_SPLIT_SERVICES) offloads heavy_bill EVEN THOUGH it exists locally!
+                Mesh::reset();
+                putenv('LYN_SERVICE=gateway');
+                putenv('LYN_SPLIT_SERVICES={"billing":["http://127.0.0.1:9001/_lyn/rpc"]}');
+                putenv('INTERNAL_SERVICE_KEY=split-test-key');
+                Mesh::bootFromEnv();
+                $forwardedTo = null;
+                Mesh::setTransport(static function (string $url, array $headers, string $body) use (&$forwardedTo): array {
+                    $forwardedTo = $url;
+                    return ['status' => 200, 'body' => json_encode(['ok' => true, 'result' => ['charged' => 50, 'node' => 'billing']])];
+                });
+
+                $rpcHdrs = ['x-lyn-rpc' => '1', 'content-type' => 'application/json'];
+                $gwResp = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [50]])));
+                Assert::same(200, $gwResp['status'], 'gateway offloaded heavy_bill');
+                Assert::same('http://127.0.0.1:9001/_lyn/rpc', $forwardedTo, 'gateway forwarded to billing replica');
+                Assert::same('billing', $gwResp['body']['result']['node'] ?? null);
+
+                // Isolated billing worker (LYN_SERVICE=billing) executes heavy_bill locally & rejects local_ping (403)
+                Mesh::reset();
+                putenv('LYN_SERVICE=billing');
+                putenv('LYN_SPLIT_SERVICES=');
+                Mesh::bootFromEnv();
+                Assert::same(true, Mesh::isIsolatedService());
+
+                $wOk = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]])));
+                Assert::same(200, $wOk['status'], 'billing worker runs heavy_bill locally');
+                Assert::same('billing', $wOk['body']['result']['node'] ?? null);
+
+                $wDenied = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\local_ping', 'args' => []])));
+                Assert::same(403, $wDenied['status'], 'isolated billing worker rejects non-billing function');
+            } finally {
+                putenv('LYN_SERVICE=');
+                putenv('LYN_SPLIT_SERVICES=');
+                putenv('INTERNAL_SERVICE_KEY=');
+                $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+                foreach ($it as $f) {
+                    $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
+                }
+                @rmdir($dir);
+            }
         } finally {
             unset($_COOKIE['lyn_token']);
             Mesh::reset();

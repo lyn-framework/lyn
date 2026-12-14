@@ -45,6 +45,7 @@ final class Application
                 'queue:status' => $this->handleQueueStatus($rest),
                 'queue:failed' => $this->handleQueueFailed($rest),
                 'queue:retry' => $this->handleQueueRetry($rest),
+                'split:plan' => $this->handleSplitPlan($rest),
                 'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
                 default => $this->handleUnknown($command),
@@ -263,6 +264,77 @@ final class Application
         file_put_contents($routerPath, $routerCode);
         register_shutdown_function(static fn () => @unlink($routerPath));
 
+        $splitChildren = [];
+        $serviceFlag = isset($flags['service']) && trim($flags['service']) !== '' ? trim($flags['service']) : null;
+        $splitFlag = isset($flags['split']);
+        $replicas = max(1, min(8, (int) ($flags['replicas'] ?? 1)));
+
+        if ($serviceFlag !== null) {
+            putenv('LYN_SERVICE=' . $serviceFlag);
+            echo "Lyn service node '{$serviceFlag}' starting on http://{$host}:{$port}\n";
+        } elseif ($splitFlag && $project !== null) {
+            $discovered = \Lyn\Service\Mesh::discoverServices($project);
+            if ($discovered === []) {
+                echo "[lyn] --split: no #[Service('name')] server functions found; running in single-process mode.\n";
+            } else {
+                $secret = getenv('INTERNAL_SERVICE_KEY');
+                if (!is_string($secret) || trim($secret) === '') {
+                    $secret = \Lyn\Config\Env::get('INTERNAL_SERVICE_KEY');
+                }
+                if (!is_string($secret) || trim($secret) === '') {
+                    $secret = bin2hex(random_bytes(24));
+                }
+                putenv('INTERNAL_SERVICE_KEY=' . $secret);
+
+                $splitMap = [];
+                echo "Lyn split cluster:\n";
+                echo "  gateway    -> http://{$host}:{$port} (primary)\n";
+
+                foreach ($discovered as $svcName => $fns) {
+                    $svcUrls = [];
+                    for ($r = 0; $r < $replicas; $r++) {
+                        $svcPort = HmrBinary::freePort();
+                        $svcAddr = "{$host}:{$svcPort}";
+                        $svcUrls[] = "http://{$svcAddr}/_lyn/rpc";
+
+                        $workerCmd = [self::php(), '-S', $svcAddr];
+                        if ($docRoot !== null) {
+                            array_push($workerCmd, '-t', $docRoot);
+                        }
+                        $workerCmd[] = $routerPath;
+
+                        $env = array_merge($_ENV, getenv() ?: [], [
+                            'LYN_SERVICE' => $svcName,
+                            'INTERNAL_SERVICE_KEY' => $secret,
+                        ]);
+                        $proc = @proc_open($workerCmd, [0 => ['pipe', 'r'], 1 => ['file', 'php://stdout', 'w'], 2 => ['file', 'php://stderr', 'w']], $pipes, null, $env);
+                        if (is_resource($proc)) {
+                            if (isset($pipes[0]) && is_resource($pipes[0])) {
+                                fclose($pipes[0]);
+                            }
+                            $splitChildren[] = $proc;
+                        }
+                    }
+                    $splitMap[$svcName] = $svcUrls;
+                    $fnCount = count($fns);
+                    echo sprintf("  %-10s -> %s (%d fn%s, %d replica%s)\n", $svcName, implode(', ', $svcUrls), $fnCount, $fnCount === 1 ? '' : 's', $replicas, $replicas === 1 ? '' : 's');
+                }
+
+                putenv('LYN_SERVICE=gateway');
+                putenv('LYN_SPLIT_SERVICES=' . json_encode($splitMap, JSON_UNESCAPED_SLASHES));
+
+                register_shutdown_function(static function () use (&$splitChildren): void {
+                    foreach ($splitChildren as $proc) {
+                        if (is_resource($proc)) {
+                            @proc_terminate($proc);
+                            @proc_close($proc);
+                        }
+                    }
+                    $splitChildren = [];
+                });
+            }
+        }
+
         // Pushed hot reloading: the lyn-hmr binary takes the port and runs PHP behind it
         $binary = $hot && !isset($flags['poll']) ? HmrBinary::find() : null;
         $reload = !$hot ? '' : ($binary !== null ? ', hot reloading: push' : ', hot reloading: polling');
@@ -297,9 +369,56 @@ final class Application
         $server[] = $routerPath;
         // Waits so the router file is removed after Ctrl+C, and passes a SIGTERM on to the server
         $exitCode = HmrBinary::run($server);
+        foreach ($splitChildren as $proc) {
+            if (is_resource($proc)) {
+                @proc_terminate($proc);
+                @proc_close($proc);
+            }
+        }
         @unlink($routerPath);
 
         return $exitCode;
+    }
+
+    /**
+     * Inspects `#[Service('...')]` functions and prints a ready-to-run split cluster plan
+     * (worker commands + `LYN_SPLIT_SERVICES` env var for production or local scaling).
+     */
+    private function handleSplitPlan(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        [$project] = $this->open($positional[0] ?? null, preferProject: true);
+        if ($project === null) {
+            fwrite(STDERR, "[lyn] split:plan requires a Lyn project (lyn.json).\n");
+            return 1;
+        }
+        $host = $flags['host'] ?? '127.0.0.1';
+        $basePort = max(1024, (int) ($flags['port'] ?? 8080));
+        $replicas = max(1, min(16, (int) ($flags['replicas'] ?? 1)));
+
+        $discovered = \Lyn\Service\Mesh::discoverServices($project);
+        if ($discovered === []) {
+            echo "No #[Service('name')] server functions found in this project.\n";
+            return 0;
+        }
+
+        $nextPort = $basePort + 1;
+        $map = [];
+        echo "Discovered services (" . count($discovered) . "):\n";
+        foreach ($discovered as $svcName => $fns) {
+            $urls = [];
+            for ($r = 0; $r < $replicas; $r++) {
+                $p = $nextPort++;
+                $urls[] = "http://{$host}:{$p}/_lyn/rpc";
+                echo "  worker: LYN_SERVICE={$svcName} lyn serve --service={$svcName} --port={$p}\n";
+            }
+            $map[$svcName] = $urls;
+            echo "  functions ({$svcName}): " . implode(', ', $fns) . "\n";
+        }
+        echo "\nPrimary gateway env:\n";
+        echo "  LYN_SERVICE=gateway\n";
+        echo "  LYN_SPLIT_SERVICES='" . json_encode($map, JSON_UNESCAPED_SLASHES) . "'\n";
+        return 0;
     }
 
     /**
@@ -855,12 +974,17 @@ Usage:
       List pages and their URLs, components, and the server functions the browser can call with the
       handlers that call them.
 
-  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--root=App] [--no-hot] [--poll]
+  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--split] [--replicas=1] [--service=name] [--root=App] [--no-hot] [--poll]
       Development server; recompiles changed files on each request. A project with pages is served
       whole (static files from its public/ folder); otherwise the --root component is rendered at /.
+      Use --split to auto-spawn isolated microservice workers for every #[Service('...')] function
+      and offload their RPCs from the primary gateway (--replicas=N for round-robin load balancing).
       Saving a file updates open pages in place and keeps their state (--no-hot to turn that off).
       Components' code comes readable, with source maps to the .lyn files, for DevTools.
       With the lyn-hmr binary installed, changes are pushed the moment you save (--poll: don't).
+
+  lyn split:plan [target] [--port=8080] [--replicas=1]
+      Show discovered #[Service('...')] workers and production LYN_SPLIT_SERVICES configuration.
 
   lyn hmr [install] [--release=v1.0.0] [--to=dir]
       Show the lyn-hmr binary in use, or download this machine's build (macOS, Linux, Windows).
@@ -924,7 +1048,8 @@ TEXT;
         'fields' => true, 'format' => true, 'host' => true, 'lease' => true,
         'max-jobs' => true, 'name' => true, 'os' => true, 'out' => true,
         'out-js' => true, 'out-php' => true, 'port' => true, 'preset' => true,
-        'queue' => true, 'release' => true, 'root' => true, 'sleep' => true,
+        'queue' => true, 'release' => true, 'replicas' => true, 'root' => true,
+        'service' => true, 'sleep' => true,
         'steps' => true, 'tags' => true, 'title' => true, 'to' => true,
         'version' => true,
     ];

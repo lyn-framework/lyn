@@ -31,10 +31,13 @@ final class Mesh
 {
     private static string $selfName = 'app';
 
+    private static bool $isolated = false;
+
     /**
      * @var array<string, array{
      *     name: string,
      *     url: string,
+     *     urls: list<string>,
      *     secret: ?string,
      *     prefixes: list<string>,
      *     timeoutSeconds: int,
@@ -43,15 +46,21 @@ final class Mesh
      */
     private static array $services = [];
 
+    /** @var array<string, int> round-robin replica index per service */
+    private static array $rrIndex = [];
+
+    private static bool $envBooted = false;
+
     /**
      * Optional injectable HTTP transport for tests or custom clients:
      * fn(string $url, array $headers, string $body, int $timeoutSeconds): array{status: int, body: string}
      */
     private static ?Closure $transport = null;
 
-    public static function identify(string $serviceName): void
+    public static function identify(string $serviceName, bool $isolated = false): void
     {
         self::$selfName = trim($serviceName) !== '' ? trim($serviceName) : 'app';
+        self::$isolated = $isolated;
     }
 
     public static function selfName(): string
@@ -59,22 +68,158 @@ final class Mesh
         return self::$selfName;
     }
 
+    /** True when this process is running as a dedicated split service node (`LYN_SERVICE=<name>`). */
+    public static function isIsolatedService(): bool
+    {
+        return self::$isolated;
+    }
+
     /**
-     * Registers a remote microservice endpoint.
+     * Auto-configures the mesh from `LYN_SERVICE` and `LYN_SPLIT_SERVICES` environment variables.
+     * Supports JSON (`{"billing":["http://127.0.0.1:8081/_lyn/rpc"]}`) or compact syntax
+     * (`billing=http://127.0.0.1:8081/_lyn/rpc,http://127.0.0.1:8082/_lyn/rpc;reports=http://127.0.0.1:8083/_lyn/rpc`).
+     * Idempotent and O(1) no-op when neither env var is set.
+     */
+    public static function bootFromEnv(): void
+    {
+        if (self::$envBooted) {
+            return;
+        }
+        self::$envBooted = true;
+
+        $self = getenv('LYN_SERVICE');
+        if (!is_string($self) || trim($self) === '') {
+            $self = Env::get('LYN_SERVICE');
+        }
+        if (is_string($self) && trim($self) !== '') {
+            $cleanSelf = trim($self);
+            $isIsolated = !in_array(strtolower($cleanSelf), ['app', 'gateway', 'primary'], true);
+            self::identify($cleanSelf, isolated: $isIsolated);
+        }
+
+        $rawMap = getenv('LYN_SPLIT_SERVICES');
+        if (!is_string($rawMap) || trim($rawMap) === '') {
+            $rawMap = Env::get('LYN_SPLIT_SERVICES');
+        }
+        if (!is_string($rawMap) || trim($rawMap) === '') {
+            return;
+        }
+
+        $secret = getenv('INTERNAL_SERVICE_KEY');
+        if (!is_string($secret) || trim($secret) === '') {
+            $secret = Env::get('INTERNAL_SERVICE_KEY');
+        }
+        $secretStr = is_string($secret) && trim($secret) !== '' ? trim($secret) : null;
+
+        $parsed = self::parseSplitMap(trim($rawMap));
+        foreach ($parsed as $svcName => $urls) {
+            if ($svcName === self::$selfName || $urls === []) {
+                continue;
+            }
+            if (!isset(self::$services[$svcName])) {
+                self::register($svcName, $urls, secret: $secretStr);
+            }
+        }
+    }
+
+    /**
+     * Parses `LYN_SPLIT_SERVICES` from JSON or `name=url1,url2;name2=url3` format.
      *
+     * @return array<string, list<string>>
+     */
+    public static function parseSplitMap(string $raw): array
+    {
+        $out = [];
+        if (str_starts_with($raw, '{')) {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                foreach ($decoded as $k => $v) {
+                    $name = trim((string) $k);
+                    if ($name === '') {
+                        continue;
+                    }
+                    $list = is_array($v) ? $v : [$v];
+                    $urls = array_values(array_filter(array_map(static fn (mixed $u): string => trim((string) $u), $list), static fn (string $u): bool => $u !== ''));
+                    if ($urls !== []) {
+                        $out[$name] = $urls;
+                    }
+                }
+            }
+            return $out;
+        }
+
+        foreach (explode(';', $raw) as $entry) {
+            $entry = trim($entry);
+            if ($entry === '' || !str_contains($entry, '=')) {
+                continue;
+            }
+            [$k, $v] = explode('=', $entry, 2);
+            $name = trim($k);
+            if ($name === '') {
+                continue;
+            }
+            $urls = array_values(array_filter(array_map('trim', explode(',', $v)), static fn (string $u): bool => $u !== ''));
+            if ($urls !== []) {
+                $out[$name] = $urls;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Discovers all `#[Service('name')]` server functions in a Lyn `Project`.
+     *
+     * @return array<string, list<string>> service name => list of function FQNs
+     */
+    public static function discoverServices(\Lyn\Project $project): array
+    {
+        $project->boot();
+        $found = [];
+        foreach ($project->serverFunctions() as $key => $entry) {
+            $fqn = is_array($entry) ? (string) ($entry['fqn'] ?? $key) : (string) $entry;
+            \Lyn\Runtime\Loader::loadServerFunction($fqn);
+            $norm = ltrim($fqn, '\\');
+            if (!function_exists($norm)) {
+                continue;
+            }
+            $ref = new ReflectionFunction($norm);
+            $attrs = $ref->getAttributes(Service::class);
+            if ($attrs === []) {
+                continue;
+            }
+            /** @var Service $attr */
+            $attr = $attrs[0]->newInstance();
+            $found[$attr->name][] = $norm;
+        }
+        ksort($found);
+        return $found;
+    }
+
+    /**
+     * Registers a remote microservice endpoint (single URL or list of replica URLs for round-robin load balancing).
+     *
+     * @param string|list<string> $url
      * @param list<string> $prefixes PHP function/namespace prefixes routed to this service (e.g. ['Billing\\'])
      */
     public static function register(
         string $name,
-        string $url,
+        string|array $url,
         ?string $secret = null,
         array $prefixes = [],
         int $timeoutSeconds = 5,
         int $retries = 1,
     ): void {
+        $urls = array_values(array_filter(
+            array_map('trim', is_array($url) ? $url : [$url]),
+            static fn (string $u): bool => $u !== '',
+        ));
+        if ($urls === []) {
+            throw new \InvalidArgumentException("Microservice '{$name}' requires at least one URL");
+        }
         self::$services[$name] = [
             'name' => $name,
-            'url' => $url,
+            'url' => $urls[0],
+            'urls' => $urls,
             'secret' => $secret,
             'prefixes' => array_values($prefixes),
             'timeoutSeconds' => max(1, $timeoutSeconds),
@@ -85,6 +230,25 @@ final class Mesh
     public static function has(string $name): bool
     {
         return isset(self::$services[$name]);
+    }
+
+    /**
+     * Returns the declared `#[Service('name')]` attribute on $functionName, if any (even if not registered remotely).
+     */
+    public static function declaredServiceFor(string $functionName): ?string
+    {
+        $norm = ltrim($functionName, '\\');
+        if (!function_exists($norm)) {
+            return null;
+        }
+        $ref = new ReflectionFunction($norm);
+        $attrs = $ref->getAttributes(Service::class);
+        if ($attrs === []) {
+            return null;
+        }
+        /** @var Service $attr */
+        $attr = $attrs[0]->newInstance();
+        return $attr->name;
     }
 
     /**
@@ -101,16 +265,9 @@ final class Mesh
                 }
             }
         }
-        if (function_exists($norm)) {
-            $ref = new ReflectionFunction($norm);
-            $attrs = $ref->getAttributes(Service::class);
-            if ($attrs !== []) {
-                /** @var Service $attr */
-                $attr = $attrs[0]->newInstance();
-                if (isset(self::$services[$attr->name])) {
-                    return $attr->name;
-                }
-            }
+        $declared = self::declaredServiceFor($norm);
+        if ($declared !== null && isset(self::$services[$declared])) {
+            return $declared;
         }
         return null;
     }
@@ -150,12 +307,18 @@ final class Mesh
         }
 
         $body = json_encode(['fn' => $function, 'args' => $args], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $attempts = $cfg['retries'] + 1;
+        $urls = $cfg['urls'];
+        $urlCount = count($urls);
+        $startIdx = self::$rrIndex[$service] ?? 0;
+        self::$rrIndex[$service] = $startIdx + 1;
+
+        $attempts = max($cfg['retries'] + 1, $urlCount);
         $lastError = null;
 
         for ($try = 1; $try <= $attempts; $try++) {
+            $targetUrl = $urls[($startIdx + $try - 1) % $urlCount];
             try {
-                $resp = self::send($cfg['url'], $headers, $body, $cfg['timeoutSeconds']);
+                $resp = self::send($targetUrl, $headers, $body, $cfg['timeoutSeconds']);
                 $status = (int) $resp['status'];
                 $decoded = json_decode($resp['body'], true);
 
@@ -202,6 +365,8 @@ final class Mesh
             $out[] = [
                 'name' => $svc['name'],
                 'url' => $svc['url'],
+                'urls' => $svc['urls'],
+                'replicas' => count($svc['urls']),
                 'prefixes' => $svc['prefixes'],
                 'timeoutSeconds' => $svc['timeoutSeconds'],
                 'retries' => $svc['retries'],
@@ -224,7 +389,10 @@ final class Mesh
     public static function reset(): void
     {
         self::$selfName = 'app';
+        self::$isolated = false;
         self::$services = [];
+        self::$rrIndex = [];
+        self::$envBooted = false;
         self::$transport = null;
     }
 

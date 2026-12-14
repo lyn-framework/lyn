@@ -256,24 +256,37 @@ final class ServerRegistry
         if (!self::has($name)) {
             try {
                 // Only functions some event handler calls are loaded and registered here
-                if (!Loader::loadServerFunction($name) || !self::has($name)) {
-                    $remoteService = \Lyn\Service\Mesh::resolveServiceFor($name);
-                    if ($remoteService !== null) {
-                        try {
-                            if (self::$guard !== null && (self::$guard)($name, $args) === false) {
-                                return self::error(403, 'Forbidden');
-                            }
-                            $result = \Lyn\Service\Mesh::call($remoteService, $name, $args);
-                            return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
-                        } catch (RpcError $e) {
-                            return self::rpcErrorResponse($e);
-                        }
-                    }
-                    return $unknown;
-                }
+                Loader::loadServerFunction($name);
             } catch (Throwable $e) {
                 self::log($e, $name);
                 return self::error(500, self::$debug ? get_class($e) . ': ' . $e->getMessage() : "Server function {$name}() failed");
+            }
+        }
+
+        // Microservice mesh routing: forward to remote service when registered for another node
+        // (works even when the gateway and split service workers share the exact same repo!)
+        $remoteService = \Lyn\Service\Mesh::resolveServiceFor($name);
+        if ($remoteService !== null && $remoteService !== \Lyn\Service\Mesh::selfName()) {
+            try {
+                if (self::$guard !== null && (self::$guard)($name, $args) === false) {
+                    return self::error(403, 'Forbidden');
+                }
+                $result = \Lyn\Service\Mesh::call($remoteService, $name, $args);
+                return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
+            } catch (RpcError $e) {
+                return self::rpcErrorResponse($e);
+            }
+        }
+
+        if (!self::has($name)) {
+            return $unknown;
+        }
+
+        // Isolated split service node: only execute functions owned by this service
+        if (\Lyn\Service\Mesh::isIsolatedService()) {
+            $owner = \Lyn\Service\Mesh::declaredServiceFor($name);
+            if ($owner !== \Lyn\Service\Mesh::selfName()) {
+                return self::error(403, "Function '{$name}' is not served by service '" . \Lyn\Service\Mesh::selfName() . "'");
             }
         }
 
