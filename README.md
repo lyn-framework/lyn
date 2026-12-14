@@ -1,9 +1,14 @@
 # Lyn
 
-**Reclaiming Old Glory of PHP.** Interactive web apps in plain PHP: write components as PHP functions with
-JSX. Lyn renders them on the server, compiles the parts that change into small JavaScript, and turns the PHP
-functions your buttons call into server calls. You don't write a JavaScript framework, an API, or routes for
-any of it.
+**Reclaiming Old Glory of PHP.** A zero-dependency full-stack PHP 8.2+ framework for interactive web apps — no JavaScript framework, no bundler, and **no Node.js required**.
+
+Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), realtime `live()` database subscriptions, durable background job queues with live progress tracking, `--split` microservices, ActiveRecord ORM models, Auth, Middleware, and a built-in **Lyn Studio** dev UI.
+
+- **Website & Live Demo**: https://lynphp.com (powered by Lyn itself)
+- **Documentation & Cookbook**: https://lynphp.com/docs · https://lynphp.com/docs/snippets
+- **Packagist**: `composer require lyn-framework/lyn`
+- **VS Code Extension**: [lyn-framework.lyn-vscode](https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode)
+- **Community Components**: https://github.com/lyn-framework/components
 
 ```php
 <?php
@@ -32,77 +37,71 @@ function ProductCard(string $sku, string $name, float $price): mixed
 }
 ```
 
-That's the whole feature:
+That's the whole model:
 
-- **The page arrives as finished HTML.** `ProductCard` runs once on the server, so search engines and slow
-  phones see everything right away.
-- **`+` and `−` never touch the server.** The total, `number_format()` included, is PHP compiled to
-  JavaScript, and it keeps PHP's behaviour.
-- **"Add to cart" calls `add_to_cart()` on the server.** Lyn sees that a handler calls it, so the arguments
-  go to PHP and the result comes back. The request is about 50 bytes, with type checks and CSRF protection
-  built in.
+- **Finished HTML on first paint.** `ProductCard` renders on the server, so search engines and slow networks see everything immediately.
+- **Zero JS on static pages.** Static components ship 0 bytes of JavaScript. Interactive components compile only the ~80 PHP functions they actually call into a tiny tree-shaken runtime.
+- **Direct Server Functions (RPC).** Calling a PHP function from an event handler automatically runs it on the server with typed argument validation, CSRF protection, and `#[Auth]` / `#[RateLimit]` guards.
 
-## Why Lyn
+---
 
-- **One language, one file.** Markup, browser behaviour and server logic sit side by side in PHP. There are
-  no API endpoints to keep in sync and no JSON shapes to agree on.
-- **JavaScript only where it pays.** A component with no state ships no JavaScript at all. Interactive
-  ones ship their own few lines on top of a 5.3 KB runtime (minified and gzipped, no dependencies, the same
-  file on every page). Lists, shared context, server calls, SPA navigation and the PHP functions a page calls come only
-  with the pages that use them, because the compiler knows which those are. Livewire with Alpine is 86 KB.
-  See the [benchmarks](bench/README.md).
-- **Clicks that don't wait.** State changes run in the browser instantly; only real server work makes a
-  request.
-- **Pages, routed by file.** `Pages/Blog/Post.lyn` is `/blog/post/{slug}`. The first visit is server-rendered,
-  then links swap pages in place like a single-page app, and the layout's islands keep their state. When a
-  mobile app or a partner needs your data, `#[Route('/api/orders/{id}')]` on a plain function makes it a JSON
-  endpoint.
-- **Mistakes caught before the browser.** `lyn check` reports every problem with `file:line:column` and a fix:
-  "`<Card>` has no prop 'titel'. Did you mean 'title'?" It runs in CI and in VS Code as you type.
-- **Built for teams.** Multi-file projects with PHP namespaces. Props are a contract checked across files,
-  so renaming one lists every call site that breaks.
-- **Hot reloading that keeps your place.** Save a file and the open page updates in about 90 ms. Open menus,
-  half-filled forms and the scroll position stay as they were.
-- **Full-stack batteries, zero dependencies.** Built-in `.env`/config, PDO query builder, schema migrations,
-  Active Record ORM (`Model` with `$fillable`, `$hidden`, `$casts`, soft deletes, and N+1-free eager loading),
-  declarative `validate()` (auto HTTP 422), sessions/CSRF, `#[Auth]`, `#[RateLimit]`, and HTTP middleware.
-- **Lyn Studio (`/_lyn/studio`).** Built-in dev management UI with an RPC playground, one-click Account
-  Impersonation, Route & Middleware audit matrix, Database & Migrations manager, live Request & SQL Profiler,
-  `lyn check` diagnostics, and a `.lyn`-mapped dev error page.
-- **Laravel, or no framework.** In Laravel, components drop into Blade and server functions get the session,
-  `auth()`, validation and middleware. Without a framework, `lyn new my-app` scaffolds a complete app served by
-  one `index.php`.
+## Quickstart
 
-## Try it
+Requires **PHP 8.2+** (`ext-json`, zero Composer dependencies). Node.js is not needed.
 
 ```bash
-git clone https://github.com/lyn-framework/lyn && cd lyn
-php bin/lyn serve examples/site
+# Install via Composer
+composer require lyn-framework/lyn
+
+# Scaffold a new project (presets: default full-stack, --minimal, --api, --saas)
+vendor/bin/lyn new my-app
+cd my-app
+
+# Start the dev server with hot reload & Lyn Studio (http://127.0.0.1:8080/_lyn/studio)
+vendor/bin/lyn serve
 ```
 
-Open http://127.0.0.1:8080 and edit anything under `examples/site/ui`. You need PHP 8.2 or later; Node.js
-isn't needed.
+---
 
-In your own project:
+## Key Features
 
-```bash
-composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
-composer require lyn/lyn:^0.3
-```
+### Frontend & Reactivity
+- **Reactive `.lyn` Components**: `state()`, shared `context()` across islands (with `serverOnly`/`allow`/`guard`/`strict` policies), local handler functions (`function inc(): void`), and ~80 PHP built-ins compiled to JS.
+- **File-Based Pages & SPA Navigation**: `Pages/Products/Show.lyn` → `/products/show/{slug}`, nested `Layout.lyn`, `NotFound.lyn`, `#[Route]`, `Lyn\Page`, and seamless SPA swaps that preserve layout state.
+- **Z-Index Layer Manager**: semantic stacking layers (`z_index()`, `z_index_next()`, `z_index_release()`) with SSR + browser parity.
+- **Hot Reloading**: saved files update open pages in place (~90 ms) while preserving state.
+
+### Realtime, Queues & Microservices
+- **Realtime `live()` Subscriptions**: write `$orders = live(list_orders());` or `$order = live(get_order($id));` with zero manual channel strings — Lyn auto-tracks queried DB tables & row IDs during SSR, enforces deny-by-default `Live::channel()` auth, and scales via APCu zero-DB fast path, ETag `304`, adaptive backoff + jitter, cross-tab `BroadcastChannel`, and optional external SSE Push Hub (`Live::useHub()`).
+- **Durable Job Queue & Progress Tracking**: database-backed `dispatch()` / `Lyn\Queue\Queue` with atomic claiming, priority queues, delayed jobs, `uniqueKey` deduplication, crash-safe worker leases, exponential backoff, dead-letter recovery, `$job->progress()` / `job_progress()`, and CLI workers (`lyn queue:work|status|failed|retry`).
+- **Microservices `--split` Mode**: annotate heavy server functions with `#[Service('billing')]` and run `lyn serve --split --replicas 2` (or `lyn split:plan` for production) to offload load from your primary instance with HMAC-signed JWT propagation, round-robin load balancing, automatic failover, and isolated worker authentication.
+
+### Full-Stack Backend (Zero Dependencies)
+- **Database, Migrations & ORM**: lazy `Db::register()`, SQLite/MySQL/PostgreSQL, race-safe `Db::transaction(..., immediate: true)` + `lockForUpdate()`, Schema Builder, `Migrator`, and ActiveRecord `Model` (`$fillable`, `$hidden`, `$casts`, soft deletes, and N+1-free `with()` eager loading).
+- **Auth, Validation & Middleware**: `validate()` (structured HTTP 422), encrypted `Session` + CSRF, `Auth::attempt()` / `Auth::issueToken()` / `Auth::define()`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, and `Cors`.
+- **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
+- **Standalone or Laravel**: run standalone via a 3-line `public/index.php` or drop components into Laravel Blade with `@lyn(...)`.
+
+---
 
 ## Documentation
 
-Everything is in [docs](docs/README.md), and on the web at [lyn-framework.github.io/lyn](https://lyn-framework.github.io/lyn/):
+Read the full guides at **https://lynphp.com/docs** or directly in `docs/`:
 
-- [Getting started](docs/getting-started.md)
-- [Components, state and server functions](docs/components.md)
-- [Pages and navigation](docs/pages.md)
-- [JSON endpoints](docs/endpoints.md)
+- [Common Snippets & Cookbook](docs/snippets.md)
+- [CLI & Scaffolding](docs/cli.md)
+- [Components, State & Server Functions](docs/components.md)
+- [Pages, Layouts & Navigation](docs/pages.md)
+- [Shared Context & Global State](docs/context.md)
+- [PHP in the Browser](docs/php-in-the-browser.md)
+- [JSON Endpoints](docs/endpoints.md)
 - [Database, Migrations & ORM](docs/database.md)
-- [Config, Validation, Auth & Middleware](docs/auth-and-middleware.md)
+- [Durable Job Queue & Progress](docs/queue.md)
+- [Realtime `live()` Subscriptions](docs/live.md)
+- [Microservices & `--split` Mode](docs/microservices.md)
+- [Auth, Validation & Middleware](docs/auth-and-middleware.md)
 - [Lyn Studio & Dev Error Page](docs/studio.md)
+- [Contributing to Lyn Components](docs/contributing-components.md)
 - [Lyn in Laravel](docs/laravel.md)
-- [Hot reloading](docs/hot-reloading.md)
-- [Limits](docs/limits.md): what Lyn doesn't do yet.
 
 Lyn is MIT licensed.

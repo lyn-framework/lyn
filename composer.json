@@ -1,17 +1,24 @@
 {
     "name": "lyn-framework/lyn",
-    "description": "Zero-dependency full-stack PHP framework: reactive JSX-in-PHP components, server functions, PDO query builder & Active Record ORM, migrations, auth/validation/middleware, shareable UI kit, and Lyn Studio dev UI.",
+    "description": "Zero-dependency full-stack PHP 8.2+ framework with JSX-in-PHP components, zero JS on static pages, no Node.js, realtime live() DB subscriptions, durable job queues with progress tracking, --split microservices, ActiveRecord ORM, Auth, Middleware, and built-in Lyn Studio.",
     "type": "library",
     "license": "MIT",
-    "homepage": "https://github.com/lyn-framework/lyn",
+    "homepage": "https://lynphp.com",
     "keywords": [
         "php",
         "framework",
         "full-stack",
+        "zero-dependency",
+        "no-nodejs",
         "jsx",
         "components",
         "ssr",
         "islands",
+        "realtime",
+        "live",
+        "queue",
+        "jobs",
+        "microservices",
         "server-functions",
         "orm",
         "migrations",
@@ -21,10 +28,11 @@
     "authors": [
         {
             "name": "Lyn Framework Contributors",
-            "homepage": "https://github.com/lyn-framework"
+            "homepage": "https://lynphp.com"
         }
     ],
     "support": {
+        "docs": "https://lynphp.com/docs",
         "issues": "https://github.com/lyn-framework/lyn/issues",
         "source": "https://github.com/lyn-framework/lyn"
     },
