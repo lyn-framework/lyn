@@ -59,6 +59,7 @@ final class QueueTest
             $this->testRetriesBackoffDeadLetterAndRetry();
             $this->testStaleLeaseReclamation();
             $this->testWorkerLoopAndCli();
+            $this->testProgressTracking();
         } finally {
             Queue::reset();
             Db::reset();
@@ -275,5 +276,82 @@ final class QueueTest
         $out3 = (string) ob_get_clean();
         Assert::same(0, $rc3);
         Assert::contains('No failed jobs.', $out3);
+    }
+
+    private function testProgressTracking(): void
+    {
+        $now = time();
+        Queue::setProgressTtl(120);
+
+        // Negative TTL rejected
+        try {
+            Queue::setProgressTtl(-1);
+            Assert::true(false, 'negative progress TTL must throw');
+        } catch (InvalidArgumentException) {
+            Assert::true(true);
+        }
+
+        // Unknown job ID returns null
+        Assert::same(null, \job_progress(999_999));
+
+        // 1. Tracked job: pending -> running (25%, 75%) -> completed (100% + result)
+        $snapshots = [];
+        Queue::register('export_csv', static function (array $payload, Job $job) use (&$snapshots): void {
+            $job->progress(25, 'Querying rows...');
+            $snapshots[] = Queue::progress($job->id);
+            $job->progress(75, 'Writing CSV...', ['url' => '/downloads/r.csv']);
+            $snapshots[] = Queue::progress($job->id);
+        });
+
+        $id = \dispatch('export_csv', ['report' => 'monthly']);
+        $before = \job_progress($id);
+        Assert::same('pending', $before['status'] ?? null, 'dispatched job reports pending before worker starts');
+        Assert::same(0, $before['progress'] ?? -1);
+
+        Assert::same('processed', Queue::workNext('default', 'w1', 60, null, $now));
+        Assert::same('running', $snapshots[0]['status'] ?? null);
+        Assert::same(25, $snapshots[0]['progress'] ?? -1);
+        Assert::same('Querying rows...', $snapshots[0]['message'] ?? null);
+        Assert::same(75, $snapshots[1]['progress'] ?? -1);
+        Assert::same(['url' => '/downloads/r.csv'], $snapshots[1]['result'] ?? null);
+
+        $after = \job_progress($id);
+        Assert::same('completed', $after['status'] ?? null, 'tracked job auto-completes on return');
+        Assert::same(100, $after['progress'] ?? -1);
+        Assert::same(['url' => '/downloads/r.csv'], $after['result'] ?? null);
+
+        // 2. Non-tracked job: does NOT write to _lyn_job_progress (zero overhead)
+        Queue::register('fast_noop', static function (): void {
+        });
+        $fastId = Queue::dispatch('fast_noop', [], now: $now);
+        Assert::same('processed', Queue::workNext('default', 'w1', 60, null, $now));
+        Assert::same(null, Queue::progress($fastId), 'non-tracked job leaves no progress row after completion');
+
+        // 3. Tracked job that retries then fails to dead-letter
+        Queue::register('flaky_progress', static function (array $p, Job $job): void {
+            $job->progress(40, 'Attempt ' . $job->attempts);
+            throw new RuntimeException('network timeout');
+        });
+        $failId = Queue::dispatch('flaky_progress', [], maxAttempts: 2, now: $now);
+        Assert::same('failed', Queue::workNext('default', 'w1', 60, null, $now));
+        $retryState = Queue::progress($failId);
+        Assert::same('pending', $retryState['status'] ?? null, 'retried tracked job returns to pending with error');
+        Assert::same(40, $retryState['progress'] ?? -1);
+        Assert::contains('network timeout', (string) ($retryState['error'] ?? ''));
+
+        // Second attempt exhausts maxAttempts -> status becomes 'failed'
+        Assert::same('failed', Queue::workNext('default', 'w1', 60, null, $now + 10));
+        $deadState = Queue::progress($failId);
+        Assert::same('failed', $deadState['status'] ?? null, 'dead-lettered tracked job marked failed');
+        Assert::contains('network timeout', (string) ($deadState['error'] ?? ''));
+
+        // recentProgress lists both tracked jobs
+        $recent = Queue::recentProgress(10);
+        Assert::same(2, count($recent), 'recentProgress returns 2 tracked jobs');
+
+        // pruneProgress removes expired rows
+        Assert::same(0, Queue::pruneProgress(null, $now + 50), 'nothing expired yet');
+        Assert::same(2, Queue::pruneProgress(null, $now + 500), 'pruneProgress removes expired rows');
+        Assert::same(null, Queue::progress($id), 'pruned job progress returns null');
     }
 }

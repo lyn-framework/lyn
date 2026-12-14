@@ -115,3 +115,16 @@ if (!function_exists('dispatch')) {
         return \Lyn\Queue\Queue::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority);
     }
 }
+
+if (!function_exists('job_progress')) {
+    /**
+     * Returns live progress & status for a dispatched job ID (`pending`, `running`, `completed`, `failed`),
+     * or `null` if unknown or expired.
+     *
+     * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}|null
+     */
+    function job_progress(int $jobId, ?string $connection = null): ?array
+    {
+        return \Lyn\Queue\Queue::progress($jobId, $connection);
+    }
+}

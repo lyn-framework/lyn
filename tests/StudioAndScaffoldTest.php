@@ -210,7 +210,8 @@ final class StudioAndScaffoldTest
             Assert::same(false, $qInitData['initialized'] ?? true, 'Queue GET does not create tables eagerly');
 
             $handled = [];
-            Queue::register('studio_ok', static function (array $payload) use (&$handled): void {
+            Queue::register('studio_ok', static function (array $payload, \Lyn\Queue\Job $job) use (&$handled): void {
+                $job->progress(50, 'Halfway through');
                 $handled[] = $payload['v'] ?? null;
             });
             Queue::register('studio_fail', static function (): void {
@@ -244,6 +245,9 @@ final class StudioAndScaffoldTest
             $qAfterWork = json_decode($devApp->handle('GET', Studio::PREFIX . '/api/queue')->body, true);
             $failedId = (int) ($qAfterWork['failed'][0]['id'] ?? 0);
             Assert::true($failedId > 0, 'Failed job ID returned in Studio queue API');
+            Assert::same(1, count($qAfterWork['progress'] ?? []), 'Studio queue API returns tracked progress');
+            Assert::same('completed', $qAfterWork['progress'][0]['status'] ?? null, 'Tracked progress shows completed');
+            Assert::same(100, $qAfterWork['progress'][0]['progress'] ?? -1, 'Tracked progress shows 100%');
 
             // Retry single failed job
             $qRetry = $devApp->handle('POST', Studio::PREFIX . '/api/queue/retry', [

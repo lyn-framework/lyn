@@ -25,6 +25,7 @@ final class Queue
 {
     public const JOBS_TABLE = '_lyn_jobs';
     public const FAILED_TABLE = '_lyn_failed_jobs';
+    public const PROGRESS_TABLE = '_lyn_job_progress';
 
     /** @var array<string, Closure(array<string, mixed>, Job): void> */
     private static array $handlers = [];
@@ -33,8 +34,13 @@ final class Queue
 
     private static int $backoffBaseSeconds = 5;
 
+    private static int $progressTtlSeconds = 3600;
+
     /** @var array<string, bool> connection => tables ensured */
     private static array $ensured = [];
+
+    /** @var array<string, array<int, bool>> connection => [jobId => tracked] */
+    private static array $trackedProgress = [];
 
     /** Sets the default DB connection name used by Queue (default: 'default'). */
     public static function useConnection(string $connection): void
@@ -49,6 +55,15 @@ final class Queue
             throw new InvalidArgumentException('Backoff base seconds must be >= 0');
         }
         self::$backoffBaseSeconds = $seconds;
+    }
+
+    /** Sets how long (in seconds) completed/failed job progress rows are retained before pruning (default: 3600s). */
+    public static function setProgressTtl(int $seconds): void
+    {
+        if ($seconds < 0) {
+            throw new InvalidArgumentException('Progress TTL seconds must be >= 0');
+        }
+        self::$progressTtlSeconds = $seconds;
     }
 
     /**
@@ -102,6 +117,22 @@ final class Queue
             $t->text('trace')->nullable();
             $t->integer('failed_at');
             $t->index(['queue', 'failed_at']);
+        }, ifNotExists: true, connection: $conn);
+
+        Schema::create(self::PROGRESS_TABLE, static function (Table $t): void {
+            $t->id();
+            $t->integer('job_id')->unique();
+            $t->string('queue', 64)->default('default');
+            $t->string('name', 191);
+            $t->string('status', 32)->default('pending');
+            $t->integer('progress')->default(0);
+            $t->text('message')->nullable();
+            $t->text('result')->nullable();
+            $t->text('error')->nullable();
+            $t->integer('updated_at');
+            $t->integer('expires_at');
+            $t->index(['status', 'updated_at']);
+            $t->index(['expires_at']);
         }, ifNotExists: true, connection: $conn);
 
         self::$ensured[$conn] = true;
@@ -233,7 +264,7 @@ final class Queue
             $row['reserved_at'] = $ts;
             $row['reserved_by'] = $worker;
             $row['attempts'] = $nextAttempts;
-            return Job::fromRow($row);
+            return Job::fromRow($row, $conn);
         }, $conn);
     }
 
@@ -359,7 +390,7 @@ final class Queue
             $q = $q->where('queue', $queue);
         }
         $rows = $q->orderBy('priority', 'desc')->orderBy('available_at', 'asc')->orderBy('id', 'asc')->limit($limit)->get();
-        return array_map(static fn (array $r): Job => Job::fromRow($r), $rows);
+        return array_map(static fn (array $r): Job => Job::fromRow($r, $conn), $rows);
     }
 
     /**
@@ -444,24 +475,180 @@ final class Queue
         return $q->delete();
     }
 
+    /**
+     * Records or updates progress (0–100) for a running job in `_lyn_job_progress`.
+     * Usually called via `$job->progress($percent, $message, $result)` inside a job handler.
+     */
+    public static function reportProgress(
+        int $jobId,
+        int $percent,
+        ?string $message = null,
+        mixed $result = null,
+        string $queue = 'default',
+        string $name = '',
+        ?string $connection = null,
+        ?int $now = null,
+    ): void {
+        $conn = $connection ?? self::$connection;
+        self::ensureTables($conn);
+        $ts = $now ?? time();
+        $pct = max(0, min(100, $percent));
+        $encodedResult = $result !== null
+            ? json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
+            : null;
+        $expiresAt = $ts + self::$progressTtlSeconds;
+
+        $existing = Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $jobId)->first();
+        if ($existing !== null) {
+            $update = [
+                'status' => 'running',
+                'progress' => $pct,
+                'message' => $message,
+                'error' => null,
+                'updated_at' => $ts,
+                'expires_at' => $expiresAt,
+            ];
+            if ($encodedResult !== null) {
+                $update['result'] = $encodedResult;
+            }
+            Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $jobId)->update($update);
+        } else {
+            Db::table(self::PROGRESS_TABLE, $conn)->insert([
+                'job_id' => $jobId,
+                'queue' => $queue,
+                'name' => $name,
+                'status' => 'running',
+                'progress' => $pct,
+                'message' => $message,
+                'result' => $encodedResult,
+                'error' => null,
+                'updated_at' => $ts,
+                'expires_at' => $expiresAt,
+            ]);
+        }
+
+        self::$trackedProgress[$conn][$jobId] = true;
+    }
+
+    /**
+     * Returns live progress & status for a job ID, or `null` if unknown/expired.
+     * Works even before the worker starts (falls back to `_lyn_jobs` for `'pending'` / `'running'`).
+     *
+     * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}|null
+     */
+    public static function progress(int $jobId, ?string $connection = null): ?array
+    {
+        $conn = $connection ?? self::$connection;
+        self::ensureTables($conn);
+
+        $row = Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $jobId)->first();
+        if ($row !== null) {
+            return self::formatProgressRow($row);
+        }
+
+        $job = Db::table(self::JOBS_TABLE, $conn)->where('id', $jobId)->first();
+        if ($job !== null) {
+            return [
+                'jobId' => (int) $job['id'],
+                'queue' => (string) $job['queue'],
+                'name' => (string) $job['name'],
+                'status' => $job['reserved_at'] !== null ? 'running' : 'pending',
+                'progress' => 0,
+                'message' => null,
+                'result' => null,
+                'error' => isset($job['last_error']) && $job['last_error'] !== null ? (string) $job['last_error'] : null,
+                'updatedAt' => (int) ($job['reserved_at'] ?? $job['created_at']),
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Lists recently updated job progress records (most recent first) for monitoring dashboards.
+     *
+     * @return list<array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}>
+     */
+    public static function recentProgress(int $limit = 25, ?string $connection = null): array
+    {
+        $conn = $connection ?? self::$connection;
+        self::ensureTables($conn);
+        $rows = Db::table(self::PROGRESS_TABLE, $conn)
+            ->orderBy('updated_at', 'desc')
+            ->orderBy('id', 'desc')
+            ->limit($limit)
+            ->get();
+        return array_map(static fn (array $r): array => self::formatProgressRow($r), $rows);
+    }
+
+    /** Deletes expired progress rows (`expires_at <= $now`) and returns the number removed. */
+    public static function pruneProgress(?string $connection = null, ?int $now = null): int
+    {
+        $conn = $connection ?? self::$connection;
+        self::ensureTables($conn);
+        $ts = $now ?? time();
+        return Db::statement(
+            'DELETE FROM "' . self::PROGRESS_TABLE . '" WHERE "expires_at" <= ?',
+            [$ts],
+            $conn,
+        );
+    }
+
     /** Resets in-memory handler registry & ensured-table cache (for tests). */
     public static function reset(): void
     {
         self::$handlers = [];
         self::$connection = 'default';
         self::$backoffBaseSeconds = 5;
+        self::$progressTtlSeconds = 3600;
         self::$ensured = [];
+        self::$trackedProgress = [];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}
+     */
+    private static function formatProgressRow(array $row): array
+    {
+        $result = null;
+        if (isset($row['result']) && $row['result'] !== null && $row['result'] !== '') {
+            $result = json_decode((string) $row['result'], true);
+        }
+        return [
+            'jobId' => (int) $row['job_id'],
+            'queue' => (string) $row['queue'],
+            'name' => (string) $row['name'],
+            'status' => (string) $row['status'],
+            'progress' => (int) $row['progress'],
+            'message' => isset($row['message']) && $row['message'] !== null ? (string) $row['message'] : null,
+            'result' => $result,
+            'error' => isset($row['error']) && $row['error'] !== null ? (string) $row['error'] : null,
+            'updatedAt' => (int) $row['updated_at'],
+        ];
     }
 
     private static function executeReserved(Job $job, string $conn, ?int $now): bool
     {
         $ts = $now ?? time();
+        unset(self::$trackedProgress[$conn][$job->id]);
         try {
             $handler = self::resolveHandler($job->name);
             $handler($job->payload, $job);
             Db::table(self::JOBS_TABLE, $conn)->where('id', $job->id)->delete();
+            if (!empty(self::$trackedProgress[$conn][$job->id])) {
+                Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
+                    'status' => 'completed',
+                    'progress' => 100,
+                    'error' => null,
+                    'updated_at' => $ts,
+                    'expires_at' => $ts + self::$progressTtlSeconds,
+                ]);
+                unset(self::$trackedProgress[$conn][$job->id]);
+            }
             return true;
         } catch (Throwable $e) {
+            $errText = get_class($e) . ': ' . $e->getMessage();
             if ($job->attempts < $job->maxAttempts) {
                 $delay = self::$backoffBaseSeconds > 0
                     ? min(3600, self::$backoffBaseSeconds * (1 << max(0, $job->attempts - 1)))
@@ -470,10 +657,19 @@ final class Queue
                     'reserved_at' => null,
                     'reserved_by' => null,
                     'available_at' => $ts + $delay,
-                    'last_error' => get_class($e) . ': ' . $e->getMessage(),
+                    'last_error' => $errText,
                 ]);
+                if (!empty(self::$trackedProgress[$conn][$job->id])) {
+                    Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
+                        'status' => 'pending',
+                        'error' => $errText,
+                        'updated_at' => $ts,
+                        'expires_at' => $ts + self::$progressTtlSeconds,
+                    ]);
+                    unset(self::$trackedProgress[$conn][$job->id]);
+                }
             } else {
-                Db::transaction(static function () use ($conn, $job, $e, $ts): void {
+                Db::transaction(static function () use ($conn, $job, $e, $ts, $errText): void {
                     Db::table(self::FAILED_TABLE, $conn)->insert([
                         'queue' => $job->queue,
                         'name' => $job->name,
@@ -485,6 +681,15 @@ final class Queue
                         'failed_at' => $ts,
                     ]);
                     Db::table(self::JOBS_TABLE, $conn)->where('id', $job->id)->delete();
+                    if (!empty(self::$trackedProgress[$conn][$job->id])) {
+                        Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
+                            'status' => 'failed',
+                            'error' => $errText,
+                            'updated_at' => $ts,
+                            'expires_at' => $ts + self::$progressTtlSeconds,
+                        ]);
+                        unset(self::$trackedProgress[$conn][$job->id]);
+                    }
                 }, $conn);
             }
             return false;

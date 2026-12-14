@@ -538,6 +538,7 @@ final class Studio
                 'stats' => null,
                 'jobs' => [],
                 'failed' => [],
+                'progress' => [],
             ]);
         }
 
@@ -548,6 +549,7 @@ final class Studio
                 'stats' => ['pending' => 0, 'delayed' => 0, 'reserved' => 0, 'failed' => 0, 'queues' => []],
                 'jobs' => [],
                 'failed' => [],
+                'progress' => [],
             ]);
         }
 
@@ -574,6 +576,7 @@ final class Studio
             'stats' => $stats,
             'jobs' => $jobs,
             'failed' => Queue::failed(50),
+            'progress' => Schema::hasTable(Queue::PROGRESS_TABLE) ? Queue::recentProgress(25) : [],
         ]);
     }
 
@@ -1445,6 +1448,27 @@ async function renderDb(sub) {
       </td>
     </tr>`).join('') || '<tr><td colspan="7" class="muted">No failed jobs in dead-letter table.</td></tr>';
 
+    const progItems = q.progress || [];
+    const progRows = progItems.map(p => {
+      const pct = Math.max(0, Math.min(100, Number(p.progress || 0)));
+      const stCls = p.status === 'completed' ? 'b-get' : (p.status === 'failed' ? 'b-post' : 'b-warn');
+      const barCol = p.status === 'failed' ? 'var(--err)' : (p.status === 'completed' ? 'var(--ok)' : 'var(--accent)');
+      return `<tr>
+        <td><code>#${p.jobId}</code></td>
+        <td><code>${esc(p.queue)}</code></td>
+        <td><code>${esc(p.name)}</code></td>
+        <td><span class="badge ${stCls}">${esc(p.status)}</span></td>
+        <td style="min-width:140px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${barCol}"></div></div>
+            <span style="font-size:11px;min-width:30px;text-align:right">${pct}%</span>
+          </div>
+        </td>
+        <td style="font-size:12px">${esc(p.message || p.error || '—')}</td>
+        <td style="white-space:nowrap">${esc(fmtTs(p.updatedAt))}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" class="muted">No tracked progress yet. Call <code>$job->progress($pct, $msg)</code> inside a job handler.</td></tr>';
+
     setMain(`
       <h1>Queue &amp; Jobs <div class="row">
         <button class="btn" onclick="queueWork()">Work Ready Jobs</button>
@@ -1462,6 +1486,10 @@ async function renderDb(sub) {
       <div class="card">
         <div class="card-head"><span>Active &amp; Delayed Jobs</span><span>${(q.jobs || []).length} shown</span></div>
         <div style="overflow:auto"><table><thead><tr><th>ID</th><th>Queue</th><th>Job</th><th>Prio</th><th>Attempts</th><th>Available</th><th>Payload</th><th>Last Error</th></tr></thead><tbody>${jobRows}</tbody></table></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="card-head"><span>Job Progress</span><span>${progItems.length} tracked</span></div>
+        <div style="overflow:auto"><table><thead><tr><th>Job ID</th><th>Queue</th><th>Job</th><th>Status</th><th>Progress</th><th>Message</th><th>Updated</th></tr></thead><tbody>${progRows}</tbody></table></div>
       </div>
       <div class="card" style="margin-top:14px">
         <div class="card-head"><span>Dead-Letter (Failed Jobs)</span><span>${(q.failed || []).length} shown</span></div>

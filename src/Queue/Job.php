@@ -26,11 +26,29 @@ final readonly class Job
         public ?string $uniqueKey,
         public ?string $lastError,
         public int $createdAt,
+        public string $connection = 'default',
     ) {
     }
 
+    /**
+     * Reports progress (0–100) for this job so UIs can poll `job_progress($jobId)` or `Queue::progress($jobId)`.
+     * Only writes to `_lyn_job_progress` when called — zero overhead for jobs that don't report progress.
+     */
+    public function progress(int $percent, ?string $message = null, mixed $result = null): void
+    {
+        Queue::reportProgress(
+            jobId: $this->id,
+            percent: $percent,
+            message: $message,
+            result: $result,
+            queue: $this->queue,
+            name: $this->name,
+            connection: $this->connection,
+        );
+    }
+
     /** @param array<string, mixed> $row */
-    public static function fromRow(array $row): self
+    public static function fromRow(array $row, string $connection = 'default'): self
     {
         $decoded = json_decode((string) ($row['payload'] ?? '{}'), true);
         return new self(
@@ -47,6 +65,7 @@ final readonly class Job
             uniqueKey: isset($row['unique_key']) && $row['unique_key'] !== null ? (string) $row['unique_key'] : null,
             lastError: isset($row['last_error']) && $row['last_error'] !== null ? (string) $row['last_error'] : null,
             createdAt: (int) $row['created_at'],
+            connection: $connection,
         );
     }
 }
