@@ -236,19 +236,44 @@ LYN);
                 Assert::same('http://127.0.0.1:9001/_lyn/rpc', $forwardedTo, 'gateway forwarded to billing replica');
                 Assert::same('billing', $gwResp['body']['result']['node'] ?? null);
 
-                // Isolated billing worker (LYN_SERVICE=billing) executes heavy_bill locally & rejects local_ping (403)
+                // Isolated billing worker (LYN_SERVICE=billing + INTERNAL_SERVICE_KEY) rejects unsigned requests (401),
+                // accepts valid signed gateway Bearer token (200), and rejects non-billing function (403)
                 Mesh::reset();
                 putenv('LYN_SERVICE=billing');
                 putenv('LYN_SPLIT_SERVICES=');
                 Mesh::bootFromEnv();
                 Assert::same(true, Mesh::isIsolatedService());
 
-                $wOk = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]])));
-                Assert::same(200, $wOk['status'], 'billing worker runs heavy_bill locally');
+                $wUnauth = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]])));
+                Assert::same(401, $wUnauth['status'], 'isolated worker rejects unsigned direct RPC with 401');
+
+                $svcToken = Auth::issueToken(['svc' => 'gateway', 'user' => ['id' => 9, 'role' => 'admin']], ttlSeconds: 60, secret: 'split-test-key');
+                $signedHdrs = $rpcHdrs + ['authorization' => 'Bearer ' . $svcToken];
+
+                $wOk = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $signedHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]])));
+                Assert::same(200, $wOk['status'], 'billing worker runs heavy_bill with valid service token');
                 Assert::same('billing', $wOk['body']['result']['node'] ?? null);
 
-                $wDenied = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\local_ping', 'args' => []])));
+                $wDenied = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $signedHdrs, json_encode(['fn' => 'SplitApp\\Pages\\local_ping', 'args' => []])));
                 Assert::same(403, $wDenied['status'], 'isolated billing worker rejects non-billing function');
+
+                // Hardening: URL scheme validation (blocks file://, phar://) & hop-limit loop protection (508)
+                try {
+                    Mesh::register('evil', 'file:///etc/passwd');
+                    Assert::true(false, 'non-http URL scheme must be rejected');
+                } catch (\InvalidArgumentException) {
+                    Assert::true(true);
+                }
+
+                Mesh::reset();
+                Mesh::register('loop', 'http://127.0.0.1:9999/_lyn/rpc', secret: 'k');
+                Mesh::setCurrentHop(Mesh::MAX_HOPS);
+                try {
+                    Mesh::call('loop', 'Any\\fn', []);
+                    Assert::true(false, 'exceeding MAX_HOPS must throw 508');
+                } catch (RpcError $e) {
+                    Assert::same(508, $e->status, 'forwarding loop returns 508 Loop Detected');
+                }
             } finally {
                 putenv('LYN_SERVICE=');
                 putenv('LYN_SPLIT_SERVICES=');

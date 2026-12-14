@@ -199,9 +199,40 @@ final class ServerRegistry
             return $refuse(413, 'Request body is too large');
         }
 
-        $result = self::dispatch($request->body);
-        $result['headers'] = [];
-        return $result;
+        // Propagate microservice hop counter and enforce INTERNAL_SERVICE_KEY Bearer auth on isolated split workers
+        $prevHop = \Lyn\Service\Mesh::currentHop();
+        $hopHeader = $request->header('x-lyn-hop');
+        $incomingHop = $hopHeader !== null && is_numeric($hopHeader) ? max(0, (int) $hopHeader) : 0;
+        \Lyn\Service\Mesh::setCurrentHop($incomingHop);
+
+        $propagatedUserSet = false;
+        if (\Lyn\Service\Mesh::isIsolatedService()) {
+            $svcSecret = \Lyn\Service\Mesh::serviceSecret();
+            if ($svcSecret !== null) {
+                $authHeader = $request->header('authorization') ?? '';
+                $bearer = preg_match('/^Bearer\s+(\S+)$/i', $authHeader, $bm) === 1 ? $bm[1] : '';
+                $claims = $bearer !== '' ? \Lyn\Auth::verifyToken($bearer, $svcSecret) : null;
+                if ($claims === null || !isset($claims['svc']) || !is_string($claims['svc']) || $claims['svc'] === '') {
+                    \Lyn\Service\Mesh::setCurrentHop($prevHop);
+                    return $refuse(401, 'Missing or invalid service Bearer token');
+                }
+                if (isset($claims['user']) && is_array($claims['user'])) {
+                    \Lyn\Auth::setPropagatedUser($claims['user']);
+                    $propagatedUserSet = true;
+                }
+            }
+        }
+
+        try {
+            $result = self::dispatch($request->body);
+            $result['headers'] = [];
+            return $result;
+        } finally {
+            \Lyn\Service\Mesh::setCurrentHop($prevHop);
+            if ($propagatedUserSet) {
+                \Lyn\Auth::clearPropagatedUser();
+            }
+        }
     }
 
     /**

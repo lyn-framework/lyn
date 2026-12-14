@@ -62,7 +62,16 @@ final class Live
      */
     public static function useHub(?string $url, ?string $secret = null): void
     {
-        self::$hubUrl = $url !== null && trim($url) !== '' ? rtrim(trim($url), '/') : null;
+        if ($url === null || trim($url) === '') {
+            self::$hubUrl = null;
+            self::$hubSecret = null;
+            return;
+        }
+        $clean = rtrim(trim($url), '/');
+        if (preg_match('#^https?://#i', $clean) !== 1) {
+            throw new InvalidArgumentException('Live hub URL must use http:// or https:// scheme');
+        }
+        self::$hubUrl = $clean;
         self::$hubSecret = $secret;
     }
 
@@ -216,7 +225,7 @@ final class Live
     public static function canSubscribe(string $channel, ?array $user = null): bool
     {
         $clean = trim($channel);
-        if ($clean === '' || strlen($clean) > 191) {
+        if ($clean === '' || strlen($clean) > 191 || preg_match('/[\x00-\x1F\x7F]/', $clean) === 1) {
             return false;
         }
         foreach (self::$channels as $entry) {
@@ -345,7 +354,10 @@ final class Live
             return;
         }
         $channelList = is_array($channels) ? $channels : [$channels];
-        $payload = ['table' => $table, 'action' => $action] + $context;
+        // Never leak arbitrary WHERE clause values (e.g. reset tokens, emails) into public event payloads
+        $publicContext = $context;
+        unset($publicContext['where']);
+        $payload = ['table' => $table, 'action' => $action] + $publicContext;
 
         foreach ($channelList as $ch) {
             $ch = trim((string) $ch);
@@ -385,8 +397,8 @@ final class Live
         ?int $now = null,
     ): int {
         $clean = trim($channel);
-        if ($clean === '') {
-            throw new InvalidArgumentException('Live channel cannot be empty');
+        if ($clean === '' || strlen($clean) > 191 || preg_match('/[\x00-\x1F\x7F]/', $clean) === 1) {
+            throw new InvalidArgumentException('Live channel must be a non-empty string without control characters (max 191 chars)');
         }
         $conn = $connection ?? self::$connection;
         self::ensureTable($conn);

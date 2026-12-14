@@ -27,6 +27,7 @@ final class Queue
     public const JOBS_TABLE = '_lyn_jobs';
     public const FAILED_TABLE = '_lyn_failed_jobs';
     public const PROGRESS_TABLE = '_lyn_job_progress';
+    public const MAX_PAYLOAD_BYTES = 1_048_576; // 1 MiB safety cap
 
     /** @var array<string, Closure(array<string, mixed>, Job): void> */
     private static array $handlers = [];
@@ -170,6 +171,9 @@ final class Queue
         $ts = $now ?? time();
         $availableAt = $ts + max(0, $delaySeconds);
         $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (strlen($encoded) > self::MAX_PAYLOAD_BYTES) {
+            throw new InvalidArgumentException('Job payload exceeds maximum size of ' . self::MAX_PAYLOAD_BYTES . ' bytes');
+        }
 
         return Db::transaction(static function () use ($conn, $queue, $job, $encoded, $maxAttempts, $priority, $availableAt, $uniqueKey, $ts): int {
             if ($uniqueKey !== null && $uniqueKey !== '') {
@@ -720,14 +724,21 @@ final class Queue
             return self::$handlers[$name];
         }
         if (class_exists($name)) {
-            $instance = new $name();
-            if (method_exists($instance, 'handle')) {
+            $ref = new \ReflectionClass($name);
+            $hasHandle = $ref->hasMethod('handle') && $ref->getMethod('handle')->isPublic();
+            $hasInvoke = $ref->hasMethod('__invoke') && $ref->getMethod('__invoke')->isPublic();
+            if (!$ref->isInstantiable() || (!$hasHandle && !$hasInvoke)) {
+                throw new RuntimeException("Job class '{$name}' must be instantiable and implement public handle(array \$payload) or __invoke(array \$payload)");
+            }
+            $ctor = $ref->getConstructor();
+            if ($ctor !== null && (!$ctor->isPublic() || $ctor->getNumberOfRequiredParameters() > 0)) {
+                throw new RuntimeException("Job class '{$name}' must have a public zero-required-argument constructor");
+            }
+            $instance = $ref->newInstance();
+            if ($hasHandle) {
                 return static fn (array $payload, Job $job): mixed => $instance->handle($payload, $job);
             }
-            if (is_callable($instance)) {
-                return static fn (array $payload, Job $job): mixed => $instance($payload, $job);
-            }
-            throw new RuntimeException("Job class '{$name}' must implement handle(array \$payload) or __invoke(array \$payload)");
+            return static fn (array $payload, Job $job): mixed => $instance($payload, $job);
         }
         throw new RuntimeException("No job handler registered for '{$name}'");
     }

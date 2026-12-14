@@ -355,14 +355,31 @@ LYN);
             Assert::contains('"single":{"channels":["orders:' . $insertedId . '"]', $autoPage->body, '1-arg parameterized live() auto-detected row channel orders:{id}');
             Assert::contains('"rpc":"LiveApp\\\\Pages\\\\get_order_by_id","args":[' . $insertedId . ']', $autoPage->body, 'parameterized live() bound RPC args');
 
-            // Updating that specific row via ->where('id', $insertedId)->update(...) auto-notifies orders:{id}!
+            // Updating that specific row via ->where('id', $insertedId)->update(...) auto-notifies orders:{id}
+            // AND never leaks arbitrary WHERE values (like sensitive tokens/titles) into the public event payload!
             $cRow = Live::latestCursor();
-            Db::table('orders')->where('id', $insertedId)->update(['title' => 'Auto Updated']);
+            Db::table('orders')->where('id', $insertedId)->where('title', 'Auto Tracked')->update(['title' => 'Auto Updated']);
             $rowPoll = $app->handle('GET', Live::PATH . '?channels=orders:' . $insertedId . '&since=' . $cRow);
             Assert::same(200, $rowPoll->status);
             $rowData = json_decode($rowPoll->body, true);
             Assert::same(1, count($rowData['events'] ?? []), 'row-specific orders:{id} received update event automatically');
             Assert::same('update', $rowData['events'][0]['event'] ?? null);
+            Assert::same(false, array_key_exists('where', $rowData['events'][0]['payload'] ?? []), 'WHERE values stripped from public live event payload');
+
+            // Hardening: hub URL scheme check & control-character rejection in channels
+            try {
+                Live::useHub('file:///etc/passwd', 'sec');
+                Assert::true(false, 'non-http hub URL must throw');
+            } catch (InvalidArgumentException) {
+                Assert::true(true);
+            }
+            Assert::same(false, Live::canSubscribe("orders\r\nX-Injected: 1", ['id' => 1]), 'CRLF rejected in channel');
+            try {
+                Live::publish("orders\nfoo");
+                Assert::true(false, 'control chars in publish channel must throw');
+            } catch (InvalidArgumentException) {
+                Assert::true(true);
+            }
         } finally {
             self::rmDir($dir);
         }

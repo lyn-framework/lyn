@@ -36,6 +36,12 @@ final class QueueTestInvokableJob
 
 final class QueueTestInvalidJob
 {
+    public static bool $constructed = false;
+
+    public function __construct()
+    {
+        self::$constructed = true;
+    }
 }
 
 final class QueueTest
@@ -46,6 +52,7 @@ final class QueueTest
         Queue::reset();
         QueueTestHandleJob::$ran = [];
         QueueTestInvokableJob::$calls = 0;
+        QueueTestInvalidJob::$constructed = false;
 
         $dbFile = sys_get_temp_dir() . '/lyn_queue_' . bin2hex(random_bytes(4)) . '.sqlite';
         try {
@@ -353,5 +360,16 @@ final class QueueTest
         Assert::same(0, Queue::pruneProgress(null, $now + 50), 'nothing expired yet');
         Assert::same(2, Queue::pruneProgress(null, $now + 500), 'pruneProgress removes expired rows');
         Assert::same(null, Queue::progress($id), 'pruned job progress returns null');
+
+        // Hardening: QueueTestInvalidJob constructor must NOT have run (rejected via Reflection before instantiation)
+        Assert::same(false, QueueTestInvalidJob::$constructed, 'invalid job class is never instantiated');
+
+        // Hardening: oversized payload (> 1 MiB) rejected at dispatch time
+        try {
+            Queue::dispatch('fast_noop', ['blob' => str_repeat('A', Queue::MAX_PAYLOAD_BYTES + 10)]);
+            Assert::true(false, 'oversized job payload must throw');
+        } catch (InvalidArgumentException) {
+            Assert::true(true);
+        }
     }
 }

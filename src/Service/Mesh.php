@@ -29,9 +29,13 @@ use RuntimeException;
  */
 final class Mesh
 {
+    public const MAX_HOPS = 4;
+
     private static string $selfName = 'app';
 
     private static bool $isolated = false;
+
+    private static int $currentHop = 0;
 
     /**
      * @var array<string, array{
@@ -72,6 +76,26 @@ final class Mesh
     public static function isIsolatedService(): bool
     {
         return self::$isolated;
+    }
+
+    public static function setCurrentHop(int $hop): void
+    {
+        self::$currentHop = max(0, $hop);
+    }
+
+    public static function currentHop(): int
+    {
+        return self::$currentHop;
+    }
+
+    /** Returns the configured `INTERNAL_SERVICE_KEY` from env, or null if not set. */
+    public static function serviceSecret(): ?string
+    {
+        $secret = getenv('INTERNAL_SERVICE_KEY');
+        if (!is_string($secret) || trim($secret) === '') {
+            $secret = Env::get('INTERNAL_SERVICE_KEY');
+        }
+        return is_string($secret) && trim($secret) !== '' ? trim($secret) : null;
     }
 
     /**
@@ -216,6 +240,11 @@ final class Mesh
         if ($urls === []) {
             throw new \InvalidArgumentException("Microservice '{$name}' requires at least one URL");
         }
+        foreach ($urls as $u) {
+            if (preg_match('#^https?://#i', $u) !== 1) {
+                throw new \InvalidArgumentException("Microservice '{$name}' URL must use http:// or https:// scheme");
+            }
+        }
         self::$services[$name] = [
             'name' => $name,
             'url' => $urls[0],
@@ -284,6 +313,9 @@ final class Mesh
         if (!isset(self::$services[$service])) {
             throw new RpcError("Unknown microservice '{$service}'", 502);
         }
+        if (self::$currentHop >= self::MAX_HOPS) {
+            throw new RpcError("Microservice forwarding loop detected (max hops: " . self::MAX_HOPS . ')', 508);
+        }
         $cfg = self::$services[$service];
         $secret = $cfg['secret'] ?? (string) (Env::get('INTERNAL_SERVICE_KEY') ?? Env::get('APP_KEY', ''));
 
@@ -301,6 +333,7 @@ final class Mesh
             'Accept' => 'application/json',
             'X-Lyn-Rpc' => '1',
             'X-Lyn-Service' => self::$selfName,
+            'X-Lyn-Hop' => (string) (self::$currentHop + 1),
         ];
         if ($secret !== '') {
             $headers['Authorization'] = 'Bearer ' . Auth::issueToken($claims, ttlSeconds: 60, secret: $secret);
@@ -390,6 +423,7 @@ final class Mesh
     {
         self::$selfName = 'app';
         self::$isolated = false;
+        self::$currentHop = 0;
         self::$services = [];
         self::$rrIndex = [];
         self::$envBooted = false;
