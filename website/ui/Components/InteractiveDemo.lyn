@@ -15,8 +15,8 @@ function InteractiveDemo(): mixed
         <div class="demo-card">
             <div class="demo-head">
                 <div class="demo-title">
-                    <span class="badge b-live">LIVE LYN COMPONENT</span>
-                    <span>Zero Node.js · Zero Bundler · Pure PHP 8.2+</span>
+                    <span class="badge b-live">LIVE .LYN COMPONENT</span>
+                    <span>Counter.lyn · Zero Node.js · Pure PHP 8.2+</span>
                 </div>
                 <div class="demo-tabs">
                     <button type="button" class={$tab === 'component' ? 'dtab active' : 'dtab'} onClick={() => { $tab = 'component'; }}>Interactive</button>

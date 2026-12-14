@@ -20,7 +20,7 @@ Db::transaction(function () use ($accountId, $amount) {
 PHP;
 
     $routeCode = <<<'PHP'
-// Realtime live() DB subscriptions — zero manual channel strings
+// ui/Pages/Orders.lyn — realtime live() DB subscriptions
 Live::channel('orders', fn (?array $user): bool => $user !== null);
 
 function Orders(): mixed {
@@ -35,7 +35,7 @@ PHP;
                 <div>
                     <h1>Full-Stack PHP 8.2+.<br />Zero Dependencies.</h1>
                     <p class="lead">
-                        Write reactive UI components, <code>live()</code> realtime DB subscriptions, durable job queues, ActiveRecord ORM models, Auth, Middleware, and Microservices in pure PHP — with a built-in Developer Studio and no Node.js build step.
+                        Write reactive <code>.lyn</code> UI components, <code>live()</code> realtime DB subscriptions, durable job queues, ActiveRecord ORM models, Auth, Middleware, and Microservices in pure PHP — with a built-in Developer Studio and no Node.js build step.
                     </p>
                     <div class="install-box">
                         <span class="prompt">$</span>
@@ -56,7 +56,7 @@ PHP;
             <section class="card" style="margin-bottom:26px;padding:24px 26px">
                 <h2 style="margin:0 0 10px;font-size:22px;border-bottom:1px solid var(--h1-border);padding-bottom:8px">What is Lyn?</h2>
                 <p style="margin:0 0 16px;font-size:15px;color:var(--text);max-width:920px">
-                    <strong>Lyn</strong> is a component-based, zero-dependency PHP 8.2+ framework with JSX-style <code>.lyn</code> syntax and a built-in PHP compiler. It lets you build reactive full-stack web apps in pure PHP — without a JavaScript framework, without a bundler, and without Node.js.
+                    <strong>Lyn</strong> is a component-based, zero-dependency PHP 8.2+ framework built around <code>.lyn</code> files — plain PHP functions with inline JSX-style markup compiled by Lyn's built-in PHP compiler. Build reactive full-stack web apps in pure PHP with full VS Code syntax support, no JavaScript framework, no bundler, and no Node.js.
                 </p>
                 <div class="grid-3">
                     <div>
@@ -128,7 +128,7 @@ PHP;
                     <pre class="demo-code">{new RawHtml(highlightCode($ormCode, 'php'))}</pre>
                 </div>
                 <div class="card">
-                    <h3>Realtime <code>live()</code> Subscriptions</h3>
+                    <h3>Realtime <code>live()</code> Subscriptions (<code>Orders.lyn</code>)</h3>
                     <pre class="demo-code">{new RawHtml(highlightCode($routeCode, 'php'))}</pre>
                 </div>
             </section>
