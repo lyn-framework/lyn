@@ -7,7 +7,7 @@ namespace Lyn\Db;
 use Closure;
 
 /**
- * Cross-driver DDL and schema introspection (SQLite, MySQL, PostgreSQL).
+ * Cross-driver DDL and schema introspection (SQLite, MySQL, PostgreSQL, SQL Server).
  */
 final class Schema
 {
@@ -56,6 +56,11 @@ final class Schema
                 $connection,
             ),
             'mysql' => Db::select('SHOW TABLES', [], $connection),
+            'sqlsrv' => Db::select(
+                "SELECT TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+                [],
+                $connection,
+            ),
             default => [],
         };
 
@@ -101,6 +106,21 @@ final class Schema
                 'type' => (string) $r['data_type'],
                 'nullable' => strtoupper((string) $r['is_nullable']) === 'YES',
                 'default' => $r['column_default'],
+                'pk' => false,
+            ], $rows);
+        }
+
+        if ($driver === 'sqlsrv') {
+            $rows = Db::select(
+                "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                [$table],
+                $connection,
+            );
+            return array_map(static fn (array $r): array => [
+                'name' => (string) $r['COLUMN_NAME'],
+                'type' => (string) $r['DATA_TYPE'],
+                'nullable' => strtoupper((string) $r['IS_NULLABLE']) === 'YES',
+                'default' => $r['COLUMN_DEFAULT'],
                 'pk' => false,
             ], $rows);
         }

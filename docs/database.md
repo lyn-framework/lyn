@@ -1,6 +1,15 @@
 # Database, Migrations & ORM
 
-Lyn ships a zero-dependency PDO database layer (`Lyn\Db\Db`), a SQL-injection-hardened fluent query builder (`Lyn\Db\Query`), cross-driver schema migrations (`Schema`, `Migrator`), and an Active Record ORM (`Model`, `ModelQuery`, `Relation`). It works with SQLite, MySQL, and PostgreSQL.
+Lyn ships a zero-dependency PDO database layer (`Lyn\Db\Db`), a SQL-injection-hardened fluent query builder (`Lyn\Db\Query`), cross-driver schema migrations (`Schema`, `Migrator`), and an Active Record ORM (`Model`, `ModelQuery`, `Relation`). It has full native dialect support for **SQLite**, **MySQL / MariaDB**, **PostgreSQL**, and **Microsoft SQL Server (`sqlsrv`)**.
+
+## Supported Databases & Cloud DSNs
+
+| Database | PDO Driver | Works With |
+| --- | --- | --- |
+| **SQLite 3** | `pdo_sqlite` | Local `.sqlite` files, `:memory:` (tests) |
+| **MySQL / MariaDB** | `pdo_mysql` | MySQL 8+, MariaDB, TiDB, Aurora MySQL, PlanetScale |
+| **PostgreSQL** | `pdo_pgsql` | PostgreSQL 13+, Supabase, Neon, CockroachDB, Aurora Postgres |
+| **SQL Server** | `pdo_sqlsrv` | SQL Server 2016+, Azure SQL (`IDENTITY`, `NVARCHAR`, `OFFSET/FETCH`, `MERGE`, `WITH (UPDLOCK)`) |
 
 ## Connecting
 
@@ -17,15 +26,25 @@ APP_KEY=replace-with-64-char-hex-secret
 # 1) SQLite (default — zero setup)
 DB_DSN=sqlite:database/app.sqlite
 
-# 2) MySQL / MariaDB
+# 2) MySQL / MariaDB / TiDB
 # DB_DSN=mysql:host=127.0.0.1;port=3306;dbname=myapp;charset=utf8mb4
 # DB_USER=root
 # DB_PASS=secret
 
-# 3) PostgreSQL
+# 3) PostgreSQL (local)
 # DB_DSN=pgsql:host=127.0.0.1;port=5432;dbname=myapp
 # DB_USER=postgres
 # DB_PASS=secret
+
+# 4) Cloud PostgreSQL (Supabase / Neon / CockroachDB — TLS required)
+# DB_DSN=pgsql:host=db.example.supabase.co;port=5432;dbname=postgres;sslmode=require
+# DB_USER=postgres
+# DB_PASS=secret
+
+# 5) Microsoft SQL Server / Azure SQL
+# DB_DSN=sqlsrv:Server=127.0.0.1,1433;Database=myapp;Encrypt=yes;TrustServerCertificate=yes
+# DB_USER=sa
+# DB_PASS=YourStrong!Passw0rd
 ```
 
 Load `.env` and register your connection once in your `bootstrap` file (referenced by `"bootstrap": "app/boot.php"` in `lyn.json`):
@@ -426,4 +445,29 @@ Db::transaction(function () use ($accountId, $amount): void {
 
 - On **SQLite**, `immediate: true` issues `BEGIN IMMEDIATE` (acquiring the write lock up front so two simultaneous transactions serialize cleanly instead of throwing `SQLITE_BUSY` deadlocks).
 - On **MySQL / PostgreSQL**, `lockForUpdate()` emits `SELECT ... FOR UPDATE`.
+- On **SQL Server (`sqlsrv`)**, `lockForUpdate()` emits `WITH (UPDLOCK, ROWLOCK)` and nested transactions use `SAVE TRANSACTION` / `ROLLBACK TRANSACTION`.
 - Nested `Db::transaction()` calls automatically use SQL `SAVEPOINT`s.
+
+---
+
+## Using NoSQL / Key-Value Stores (Redis, MongoDB, etc.)
+
+Because Lyn is pure PHP with zero container lock-in, you can use PHP extensions (`ext-redis`, `ext-mongodb`) or any Composer SDK directly inside `.lyn` pages, JSON endpoints, and `#[Server]` functions alongside `Lyn\Db`:
+
+```php
+// Example: caching a query with native ext-redis inside a server function
+function cached_leaderboard(): array
+{
+    $redis = new \Redis();
+    $redis->connect((string) env('REDIS_HOST', '127.0.0.1'), (int) env('REDIS_PORT', 6379));
+
+    $cached = $redis->get('leaderboard:top10');
+    if (is_string($cached)) {
+        return json_decode($cached, true);
+    }
+
+    $rows = db('scores')->orderBy('points', 'DESC')->limit(10)->get();
+    $redis->setex('leaderboard:top10', 60, json_encode($rows));
+    return $rows;
+}
+```

@@ -171,6 +171,61 @@ PHP);
                 Db::disconnect();
                 Db::connect('sqlite:' . $dbFile, wal: true);
                 Assert::true(Db::isConnected());
+
+                // Cross-driver dialect generation (sqlsrv, pgsql, mysql) via lazy Db::register()
+                Db::register('sqlsrv:Server=127.0.0.1,1433;Database=app', 'sa', 'pw', name: 'ms');
+                Db::register('pgsql:host=127.0.0.1;port=5432;dbname=app', 'pg', 'pw', name: 'pg');
+                Db::register('mysql:host=127.0.0.1;port=3306;dbname=app', 'root', 'pw', name: 'my');
+
+                Assert::same('sqlsrv', Db::driver('ms'));
+                Assert::same('[users].[email]', Db::quoteIdentifier('users.email', 'ms'));
+                Assert::same('"users"."email"', Db::quoteIdentifier('users.email', 'pg'));
+                Assert::same('`users`.`email`', Db::quoteIdentifier('users.email', 'my'));
+
+                // SQL Server DDL (IDENTITY, NVARCHAR, BIT, DATETIME2, IF OBJECT_ID, sys.indexes)
+                $msTable = new Table('orders', 'ms');
+                $msTable->id();
+                $msTable->string('title', 120);
+                $msTable->text('notes')->nullable();
+                $msTable->boolean('paid')->default(false);
+                $msTable->json('meta')->nullable();
+                $msTable->timestamp('created_at')->defaultCurrent();
+                $msTable->index('title');
+                $msSqls = $msTable->toSql(ifNotExists: true);
+                Assert::contains("IF OBJECT_ID(N'orders', N'U') IS NULL CREATE TABLE [orders]", $msSqls[0]);
+                Assert::contains('[id] BIGINT IDENTITY(1,1) PRIMARY KEY', $msSqls[0]);
+                Assert::contains('[title] NVARCHAR(120) NOT NULL', $msSqls[0]);
+                Assert::contains('[paid] BIT NOT NULL DEFAULT 0', $msSqls[0]);
+                Assert::contains('[meta] NVARCHAR(MAX)', $msSqls[0]);
+                Assert::contains('[created_at] DATETIME2 NOT NULL DEFAULT CURRENT_TIMESTAMP', $msSqls[0]);
+                Assert::contains('sys.indexes', $msSqls[1]);
+
+                // SQL Server SELECT: TOP, OFFSET...FETCH NEXT, WITH (UPDLOCK, ROWLOCK)
+                [$topSql] = Db::table('orders', 'ms')->limit(10)->toSql();
+                Assert::same('SELECT TOP 10 * FROM [orders]', $topSql);
+
+                [$pageSql, $pageBindings] = Db::table('orders', 'ms')
+                    ->where('paid', 1)
+                    ->orderBy('id', 'DESC')
+                    ->limit(20)
+                    ->offset(40)
+                    ->lockForUpdate()
+                    ->toSql();
+                Assert::same('SELECT * FROM [orders] WITH (UPDLOCK, ROWLOCK) WHERE [paid] = ? ORDER BY [id] DESC OFFSET 40 ROWS FETCH NEXT 20 ROWS ONLY', $pageSql);
+                Assert::same([1], $pageBindings);
+
+                // PostgreSQL & MySQL DDL sanity checks
+                $pgTable = new Table('orders', 'pg');
+                $pgTable->id();
+                $pgTable->json('meta');
+                Assert::contains('"id" BIGSERIAL PRIMARY KEY', $pgTable->toSql()[0]);
+                Assert::contains('"meta" JSONB NOT NULL', $pgTable->toSql()[0]);
+
+                $myTable = new Table('orders', 'my');
+                $myTable->id();
+                $myTable->json('meta');
+                Assert::contains('`id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY', $myTable->toSql()[0]);
+                Assert::contains('`meta` JSON NOT NULL', $myTable->toSql()[0]);
             } finally {
                 Db::reset();
                 @unlink($dbFile);

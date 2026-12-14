@@ -140,17 +140,30 @@ final class Table
             $defs[] = "FOREIGN KEY ({$qCol}) REFERENCES {$qRefTable} ({$qRefCol}) ON DELETE {$fk['onDelete']}";
         }
 
-        $sqls = [
-            'CREATE TABLE ' . ($ifNotExists ? 'IF NOT EXISTS ' : '') . "{$qTable} (\n  "
-            . implode(",\n  ", $defs) . "\n)",
-        ];
+        if ($driver === 'sqlsrv' && $ifNotExists) {
+            $escaped = str_replace("'", "''", $this->name);
+            $createSql = "IF OBJECT_ID(N'{$escaped}', N'U') IS NULL CREATE TABLE {$qTable} (\n  "
+                . implode(",\n  ", $defs) . "\n)";
+        } else {
+            $createSql = 'CREATE TABLE ' . ($ifNotExists ? 'IF NOT EXISTS ' : '') . "{$qTable} (\n  "
+                . implode(",\n  ", $defs) . "\n)";
+        }
+
+        $sqls = [$createSql];
 
         foreach ($this->indexes as $idx) {
             $idxName = $idx['name'] ?? ($this->name . '_' . implode('_', $idx['columns']) . ($idx['unique'] ? '_uniq' : '_idx'));
             $qIdx = Db::quoteIdentifier($idxName, $this->connection);
             $qCols = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $idx['columns']);
             $unique = $idx['unique'] ? 'UNIQUE ' : '';
-            $sqls[] = "CREATE {$unique}INDEX IF NOT EXISTS {$qIdx} ON {$qTable} (" . implode(', ', $qCols) . ')';
+            if ($driver === 'sqlsrv') {
+                $escIdx = str_replace("'", "''", $idxName);
+                $escTbl = str_replace("'", "''", $this->name);
+                $sqls[] = "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{$escIdx}' AND object_id = OBJECT_ID(N'{$escTbl}')) "
+                    . "CREATE {$unique}INDEX {$qIdx} ON {$qTable} (" . implode(', ', $qCols) . ')';
+            } else {
+                $sqls[] = "CREATE {$unique}INDEX IF NOT EXISTS {$qIdx} ON {$qTable} (" . implode(', ', $qCols) . ')';
+            }
         }
 
         return $sqls;
@@ -215,19 +228,41 @@ final class ColumnDef
             return match ($driver) {
                 'mysql' => "{$qName} BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY",
                 'pgsql' => "{$qName} BIGSERIAL PRIMARY KEY",
+                'sqlsrv' => "{$qName} BIGINT IDENTITY(1,1) PRIMARY KEY",
                 default => "{$qName} INTEGER PRIMARY KEY AUTOINCREMENT",
             };
         }
 
         $sqlType = match ($this->type) {
-            'string' => $driver === 'sqlite' ? 'TEXT' : 'VARCHAR(' . ($this->length ?? 255) . ')',
-            'text' => 'TEXT',
+            'string' => match ($driver) {
+                'sqlite' => 'TEXT',
+                'sqlsrv' => 'NVARCHAR(' . ($this->length ?? 255) . ')',
+                default => 'VARCHAR(' . ($this->length ?? 255) . ')',
+            },
+            'text' => $driver === 'sqlsrv' ? 'NVARCHAR(MAX)' : 'TEXT',
             'integer' => 'INTEGER',
-            'float' => $driver === 'pgsql' ? 'DOUBLE PRECISION' : 'REAL',
-            'boolean' => $driver === 'pgsql' ? 'BOOLEAN' : 'INTEGER',
-            'timestamp' => $driver === 'sqlite' ? 'TEXT' : 'TIMESTAMP',
-            'json' => $driver === 'pgsql' ? 'JSONB' : ($driver === 'mysql' ? 'JSON' : 'TEXT'),
-            default => 'TEXT',
+            'float' => match ($driver) {
+                'pgsql' => 'DOUBLE PRECISION',
+                'sqlsrv' => 'FLOAT',
+                default => 'REAL',
+            },
+            'boolean' => match ($driver) {
+                'pgsql' => 'BOOLEAN',
+                'sqlsrv' => 'BIT',
+                default => 'INTEGER',
+            },
+            'timestamp' => match ($driver) {
+                'sqlite' => 'TEXT',
+                'sqlsrv' => 'DATETIME2',
+                default => 'TIMESTAMP',
+            },
+            'json' => match ($driver) {
+                'pgsql' => 'JSONB',
+                'mysql' => 'JSON',
+                'sqlsrv' => 'NVARCHAR(MAX)',
+                default => 'TEXT',
+            },
+            default => $driver === 'sqlsrv' ? 'NVARCHAR(MAX)' : 'TEXT',
         };
 
         $parts = [$qName, $sqlType];

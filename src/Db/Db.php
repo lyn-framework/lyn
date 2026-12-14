@@ -155,6 +155,13 @@ final class Db
     public static function driver(string $name = 'default'): string
     {
         if (!isset(self::$drivers[$name])) {
+            if (isset(self::$configs[$name])) {
+                $dsn = self::$configs[$name]['dsn'];
+                $colon = strpos($dsn, ':');
+                if ($colon !== false && $colon > 0) {
+                    return strtolower(substr($dsn, 0, $colon));
+                }
+            }
             self::pdo($name);
         }
         return self::$drivers[$name];
@@ -253,7 +260,7 @@ final class Db
                     $pdo->beginTransaction();
                 }
             } else {
-                $pdo->exec('SAVEPOINT lyn_sp_' . $depth);
+                $pdo->exec($driver === 'sqlsrv' ? 'SAVE TRANSACTION lyn_sp_' . $depth : 'SAVEPOINT lyn_sp_' . $depth);
             }
             self::$txDepth[$connection] = $depth + 1;
 
@@ -266,7 +273,7 @@ final class Db
                     } else {
                         $pdo->commit();
                     }
-                } else {
+                } elseif ($driver !== 'sqlsrv') {
                     $pdo->exec('RELEASE SAVEPOINT lyn_sp_' . $depth);
                 }
                 return $result;
@@ -283,7 +290,7 @@ final class Db
                         $pdo->rollBack();
                     }
                 } else {
-                    $pdo->exec('ROLLBACK TO SAVEPOINT lyn_sp_' . $depth);
+                    $pdo->exec($driver === 'sqlsrv' ? 'ROLLBACK TRANSACTION lyn_sp_' . $depth : 'ROLLBACK TO SAVEPOINT lyn_sp_' . $depth);
                 }
 
                 if ($try < $maxAttempts && self::isRetryableLockError($e)) {
@@ -304,11 +311,12 @@ final class Db
         }
         $state = (string) $e->getCode();
         $msg = strtolower($e->getMessage());
-        return in_array($state, ['40001', '40P01'], true)
+        return in_array($state, ['40001', '40P01', '1205'], true)
             || str_contains($msg, 'database is locked')
             || str_contains($msg, 'database table is locked')
             || str_contains($msg, 'deadlock found')
             || str_contains($msg, 'deadlock detected')
+            || str_contains($msg, 'deadlock victim')
             || str_contains($msg, 'serialization failure');
     }
 
@@ -339,8 +347,12 @@ final class Db
         if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $part)) {
             throw new InvalidArgumentException("Invalid SQL identifier: '{$part}'");
         }
-        $driver = self::$drivers[$connection] ?? 'sqlite';
-        return $driver === 'mysql' ? "`{$part}`" : "\"{$part}\"";
+        $driver = self::$drivers[$connection] ?? (self::hasConnection($connection) ? self::driver($connection) : 'sqlite');
+        return match ($driver) {
+            'mysql' => "`{$part}`",
+            'sqlsrv' => "[{$part}]",
+            default => "\"{$part}\"",
+        };
     }
 
     public static function enableQueryLog(bool $enabled = true): void

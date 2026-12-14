@@ -509,6 +509,26 @@ final class Query
         $updateCols = $updateColumns ?? array_values(array_diff($keys, $uniqueBy));
         $driver = Db::driver($this->connection);
 
+        if ($driver === 'sqlsrv') {
+            $qTable = Db::quoteIdentifier($this->table, $this->connection);
+            $sourceCols = implode(', ', array_map(static fn (string $q): string => "? AS {$q}", $qCols));
+            $onClause = implode(' AND ', array_map(function (string $c): string {
+                $q = Db::quoteIdentifier($c, $this->connection);
+                return "[t].{$q} = [s].{$q}";
+            }, $uniqueBy));
+            $merge = "MERGE INTO {$qTable} WITH (HOLDLOCK) AS [t] USING (SELECT {$sourceCols}) AS [s] ON ({$onClause})";
+            if ($updateCols !== []) {
+                $setClause = implode(', ', array_map(function (string $c): string {
+                    $q = Db::quoteIdentifier($c, $this->connection);
+                    return "[t].{$q} = [s].{$q}";
+                }, $updateCols));
+                $merge .= " WHEN MATCHED THEN UPDATE SET {$setClause}";
+            }
+            $srcVals = implode(', ', array_map(static fn (string $q): string => "[s].{$q}", $qCols));
+            $merge .= ' WHEN NOT MATCHED THEN INSERT (' . implode(', ', $qCols) . ") VALUES ({$srcVals});";
+            return Db::statement($merge, array_values($data), $this->connection);
+        }
+
         $sql = 'INSERT INTO ' . Db::quoteIdentifier($this->table, $this->connection)
             . ' (' . implode(', ', $qCols) . ") VALUES ({$placeholders})";
 
@@ -541,9 +561,16 @@ final class Query
      */
     public function toSql(): array
     {
+        $driver = Db::driver($this->connection);
         $cols = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $this->columns);
-        $sql = 'SELECT ' . ($this->distinct ? 'DISTINCT ' : '') . implode(', ', $cols)
+        $top = ($driver === 'sqlsrv' && $this->limitValue !== null && $this->offsetValue === null && $this->orders === [])
+            ? 'TOP ' . $this->limitValue . ' '
+            : '';
+        $sql = 'SELECT ' . ($this->distinct ? 'DISTINCT ' : '') . $top . implode(', ', $cols)
             . ' FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+        if ($driver === 'sqlsrv' && $this->lockMode !== null) {
+            $sql .= $this->lockMode === 'FOR UPDATE' ? ' WITH (UPDLOCK, ROWLOCK)' : ' WITH (HOLDLOCK, ROWLOCK)';
+        }
         $sql .= $this->compileJoins();
 
         [$whereSql, $bindings] = $this->compileWheres();
@@ -557,14 +584,26 @@ final class Query
             $parts = array_map(static fn (array $o): string => "{$o['column']} {$o['direction']}", $this->orders);
             $sql .= ' ORDER BY ' . implode(', ', $parts);
         }
-        if ($this->limitValue !== null) {
-            $sql .= ' LIMIT ' . $this->limitValue;
-        }
-        if ($this->offsetValue !== null) {
-            $sql .= ' OFFSET ' . $this->offsetValue;
-        }
-        if ($this->lockMode !== null && Db::driver($this->connection) !== 'sqlite') {
-            $sql .= ' ' . $this->lockMode;
+        if ($driver === 'sqlsrv') {
+            if ($top === '' && ($this->limitValue !== null || $this->offsetValue !== null)) {
+                if ($this->orders === []) {
+                    $sql .= ' ORDER BY (SELECT NULL)';
+                }
+                $sql .= ' OFFSET ' . ($this->offsetValue ?? 0) . ' ROWS';
+                if ($this->limitValue !== null) {
+                    $sql .= ' FETCH NEXT ' . $this->limitValue . ' ROWS ONLY';
+                }
+            }
+        } else {
+            if ($this->limitValue !== null) {
+                $sql .= ' LIMIT ' . $this->limitValue;
+            }
+            if ($this->offsetValue !== null) {
+                $sql .= ' OFFSET ' . $this->offsetValue;
+            }
+            if ($this->lockMode !== null && $driver !== 'sqlite') {
+                $sql .= ' ' . $this->lockMode;
+            }
         }
 
         return [$sql, $bindings];
