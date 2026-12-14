@@ -4,14 +4,44 @@ Lyn ships a zero-dependency PDO database layer (`Lyn\Db\Db`), a SQL-injection-ha
 
 ## Connecting
 
-Connect once in your `bootstrap` file (referenced by `"bootstrap": "app/boot.php"` in `lyn.json`):
+Put your connection details in a project-root `.env` file (created automatically by `lyn new`, and git-ignored):
+
+```ini
+# .env
+APP_NAME="My Lyn App"
+APP_ENV=local
+APP_DEBUG=true
+APP_KEY=replace-with-64-char-hex-secret
+
+# Pick one driver:
+# 1) SQLite (default — zero setup)
+DB_DSN=sqlite:database/app.sqlite
+
+# 2) MySQL / MariaDB
+# DB_DSN=mysql:host=127.0.0.1;port=3306;dbname=myapp;charset=utf8mb4
+# DB_USER=root
+# DB_PASS=secret
+
+# 3) PostgreSQL
+# DB_DSN=pgsql:host=127.0.0.1;port=5432;dbname=myapp
+# DB_USER=postgres
+# DB_PASS=secret
+```
+
+Load `.env` and register your connection once in your `bootstrap` file (referenced by `"bootstrap": "app/boot.php"` in `lyn.json`):
 
 ```php
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 
 Env::load(__DIR__ . '/../.env');
-Db::connect((string) Env::get('DB_DSN', 'sqlite:' . __DIR__ . '/../database/app.sqlite'));
+
+// Prefer Db::register() in PHP-FPM so non-DB endpoints open 0 PDO connections
+Db::register(
+    dsn: (string) Env::get('DB_DSN', 'sqlite:' . __DIR__ . '/../database/app.sqlite'),
+    username: Env::get('DB_USER'),
+    password: Env::get('DB_PASS'),
+);
 ```
 
 SQLite connections automatically enable `PRAGMA foreign_keys = ON` and `busy_timeout = 5000`, and create missing parent directories. For file-based SQLite databases, enable WAL mode once via `Db::enableWal()`, `Db::connect($dsn, wal: true)`, or automatically during `Migrator::migrate()` (WAL persists in the database file header so you don't pay the pragma lock on every PHP-FPM request).

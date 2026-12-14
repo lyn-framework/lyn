@@ -4,6 +4,40 @@ Lyn provides a complete, zero-dependency backend security and HTTP layer built a
 
 ## `.env` & Configuration
 
+Example `.env` file at your project root (generated automatically by `lyn new`):
+
+```ini
+# Application
+APP_NAME="My Lyn App"
+APP_ENV=local             # local | production
+APP_DEBUG=true            # false in production
+APP_KEY=64-hex-char-key   # generate with: php -r "echo bin2hex(random_bytes(32));"
+
+# Database (SQLite, MySQL, or PostgreSQL PDO DSN)
+DB_DSN=sqlite:database/app.sqlite
+# DB_DSN=mysql:host=127.0.0.1;port=3306;dbname=myapp;charset=utf8mb4
+# DB_DSN=pgsql:host=127.0.0.1;port=5432;dbname=myapp
+# DB_USER=root
+# DB_PASS=secret
+
+# Optional: Microservices (--split) & Realtime Push Hub
+# INTERNAL_SERVICE_KEY=separate-secret-for-service-to-service-jwt
+# LYN_SERVICE=gateway
+# LYN_SPLIT_SERVICES='{"billing":["http://127.0.0.1:8081/_lyn/rpc"]}'
+```
+
+| Key | Purpose |
+| --- | --- |
+| `APP_NAME` | Application display name |
+| `APP_ENV` | Environment (`local`, `staging`, `production`) |
+| `APP_DEBUG` | Enables verbose errors in dev (keep `false` in production) |
+| `APP_KEY` | Signing secret for `Auth::issueToken()` / `Auth::verifyToken()` & session security |
+| `DB_DSN` | PDO DSN (`sqlite:...`, `mysql:...`, `pgsql:...`) |
+| `DB_USER` / `DB_PASS` | Database credentials (for MySQL / PostgreSQL) |
+| `INTERNAL_SERVICE_KEY` | Shared HMAC secret for `--split` microservice RPC authentication |
+| `LYN_SERVICE` | Current node role (`gateway`, or an isolated service name like `billing`) |
+| `LYN_SPLIT_SERVICES` | Remote microservice URLs (JSON or `svc=url1,url2;svc2=url3`) |
+
 ```php
 use Lyn\Config\Config;
 use Lyn\Config\Env;
