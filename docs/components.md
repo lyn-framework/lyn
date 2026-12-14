@@ -6,9 +6,8 @@
 - **A lowercase function is plain PHP.** `function pluralize(...)` stays a normal function.
 - **`state()` makes a value reactive.** `$count = state(0)` renders `0` on the server; event handlers change it in
   the browser and everything that reads it updates.
-- **A function an event handler calls runs on the server.** If `onClick` calls `saveNote($text)` and `saveNote`
-  is a `.lyn` function (in this file or another file of the project), the browser sends the arguments to PHP
-  and waits for the result. There is no attribute or keyword to add.
+- **The component body runs on the server.** You can call any PHP function, database query, or ORM model directly at the top of a component to render HTML or seed `state()` / `live()`. Functions called only during server rendering stay private and are never exposed over HTTP.
+- **Event handlers run in the browser — and automatically call PHP on the server when needed.** State updates (`$count++`) run locally in the browser; calling a `.lyn` PHP function (like `saveNote($text)`) from `onClick` / `onSubmit` automatically sends its arguments to PHP over typed RPC and awaits the result — no API route or keyword needed.
 - **A function markup calls runs in the browser when it can, on the server when it can't.** `{pluralize($n,
   'item')}` is compiled to JavaScript; `{priceOf($qty)}`, which reads the database, runs on the server, and the
   browser asks for its value when `$qty` changes.
