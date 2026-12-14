@@ -53,14 +53,35 @@ PHP;
                 </div>
             </section>
 
+            <section class="card" style="margin-bottom:26px;padding:24px 26px">
+                <h2 style="margin:0 0 10px;font-size:22px;border-bottom:1px solid var(--h1-border);padding-bottom:8px">What is Lyn?</h2>
+                <p style="margin:0 0 16px;font-size:15px;color:var(--text);max-width:920px">
+                    <strong>Lyn</strong> is a component-based, zero-dependency PHP 8.2+ framework with JSX-style <code>.lyn</code> syntax and a built-in PHP compiler. It lets you build reactive full-stack web apps in pure PHP — without a JavaScript framework, without a bundler, and without Node.js.
+                </p>
+                <div class="grid-3">
+                    <div>
+                        <h3 style="margin:0 0 6px;font-size:15px">1. HTML First, Zero JS When Static</h3>
+                        <p>Components render complete HTML on the server. Static pages ship <strong>0 bytes of JavaScript</strong>; interactive components compile only the ~80 familiar PHP functions they actually use into a lean client runtime.</p>
+                    </div>
+                    <div>
+                        <h3 style="margin:0 0 6px;font-size:15px">2. One Language, No API Glue</h3>
+                        <p>Write UI markup, reactive <code>state()</code> / <code>live()</code> bindings, and server functions side by side in typed PHP. Calling a server function from an <code>onClick</code> handler automatically runs over secure, type-checked RPC.</p>
+                    </div>
+                    <div>
+                        <h3 style="margin:0 0 6px;font-size:15px">3. Full Stack Included</h3>
+                        <p>Ships with multi-engine SQL (SQLite, MySQL, PostgreSQL, SQL Server), ActiveRecord ORM, durable queues, <code>--split</code> microservices, hot reload, and <strong>Lyn Studio</strong> — standalone or inside Laravel.</p>
+                    </div>
+                </div>
+            </section>
+
             <section class="stat-row">
                 <div class="stat">
                     <div class="k">Composer Dependencies</div>
                     <div class="v">0</div>
                 </div>
                 <div class="stat">
-                    <div class="k">Prod Dispatch (OPcache)</div>
-                    <div class="v">~1.3 ms</div>
+                    <div class="k">SSR Latency (OPcache)</div>
+                    <div class="v">~0.94 ms</div>
                 </div>
                 <div class="stat">
                     <div class="k">PHP Version</div>
