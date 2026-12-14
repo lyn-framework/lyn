@@ -14,7 +14,7 @@ Env::load(__DIR__ . '/../.env');
 Db::connect((string) Env::get('DB_DSN', 'sqlite:' . __DIR__ . '/../database/app.sqlite'));
 ```
 
-SQLite connections automatically enable `PRAGMA foreign_keys = ON`, `busy_timeout = 5000`, and `journal_mode = WAL` (for file databases) and create missing parent directories.
+SQLite connections automatically enable `PRAGMA foreign_keys = ON` and `busy_timeout = 5000`, and create missing parent directories. For file-based SQLite databases, enable WAL mode once via `Db::enableWal()`, `Db::connect($dsn, wal: true)`, or automatically during `Migrator::migrate()` (WAL persists in the database file header so you don't pay the pragma lock on every PHP-FPM request).
 
 Named connections are supported via `Db::connect($dsn, $user, $pass, name: 'analytics')` and `Db::table('events', 'analytics')`.
 
@@ -50,9 +50,33 @@ $active = db('users')
 ```
 
 Supported methods:
-- **Clauses**: `select()`, `distinct()`, `where()`, `orWhere()`, `whereIn()` (safely emits `1 = 0` on empty arrays), `whereNotIn()`, `whereNull()`, `whereNotNull()`, `join()`, `leftJoin()`, `groupBy()`, `orderBy()`, `limit()`, `offset()`.
+- **Clauses**: `select()`, `distinct()`, `where()`, `orWhere()`, `whereIn()` (safely emits `1 = 0` on empty arrays), `whereNotIn()`, `whereNull()`, `whereNotNull()`, `join()`, `leftJoin()`, `groupBy()`, `orderBy()`, `limit()`, `offset()`, `lockForUpdate()`, `sharedLock()`.
 - **Reads**: `get()`, `first()`, `find($id)`, `value($col)`, `pluck($col, $key)`, `count()`, `exists()`, `paginate($perPage, $page)`.
 - **Writes**: `insert($rowOrRows)`, `insertGetId($row)`, `update($data)`, `increment($col, $n)`, `decrement($col, $n)`, `upsert($data, $uniqueBy, $updateCols)`, `delete()`.
+
+### Joins, Pluck & Bulk Upsert
+
+```php
+// Join orders with customers
+$rows = db('orders')
+    ->select('orders.id', 'orders.total_cents', 'users.name')
+    ->join('users', 'users.id', '=', 'orders.user_id')
+    ->where('orders.status', 'paid')
+    ->orderBy('orders.id', 'DESC')
+    ->limit(25)
+    ->get();
+
+// Pluck key => value map (e.g. for <select> dropdowns)
+$roles = db('roles')->orderBy('name')->pluck('name', 'id');
+// [1 => 'Admin', 2 => 'Member', ...]
+
+// Cross-driver upsert (SQLite / MySQL / PostgreSQL)
+db('settings')->upsert(
+    [['key' => 'site_name', 'value' => 'Lyn Shop'], ['key' => 'currency', 'value' => 'USD']],
+    uniqueBy: ['key'],
+    updateCols: ['value'],
+);
+```
 
 ## Schema & Migrations
 
@@ -157,10 +181,187 @@ $users = User::with('profile', 'posts.comments', 'posts.tags')
     ->latest()
     ->paginate(20, $page);
 
-// Many-to-many pivot helpers
+// Check whether a relation was eager-loaded
+if ($user->relationLoaded('posts')) {
+    foreach ($user->posts as $post) {
+        echo $post->title;
+    }
+}
+
+// Many-to-many pivot helpers (including extra pivot columns)
 $post->tags()->attach([$tagA->getKey(), $tagB->getKey()]); // deduplicates automatically
+$post->tags()->attach($tagA->getKey(), ['added_by' => $user->getKey()]);
 $post->tags()->detach($tagA->getKey());
 $post->tags()->sync([$tagB->getKey(), $tagC->getKey()]);   // transactional replace
+```
+
+### Creating, Reading, Updating & Deleting Models
+
+```php
+use App\Models\User;
+use Lyn\Auth;
+
+// Create & persist in one call (respects $fillable and $casts)
+$user = User::create([
+    'name' => 'Ada Lovelace',
+    'email' => 'ada@example.com',
+    'password' => Auth::hash('super-secret'),
+    'meta' => ['plan' => 'pro', 'seats' => 5], // auto-encoded via $casts['meta'] = 'json'
+]);
+
+// Or instantiate, assign properties, and save
+$draft = new User(['name' => 'Grace Hopper']);
+$draft->email = 'grace@example.com';
+$draft->save();
+
+// Lookup by primary key (find returns null; findOrFail throws HTTP 404 RpcError)
+$found = User::find($user->getKey());
+$strict = User::findOrFail($user->getKey());
+
+// Query chaining on ModelQuery
+$proUsers = User::where('is_admin', false)
+    ->whereNotNull('email')
+    ->whereIn('id', [1, 2, 3])
+    ->orderBy('name', 'ASC')
+    ->limit(50)
+    ->get();
+
+$count = User::where('is_admin', true)->count();
+$emails = User::where('is_admin', false)->pluck('email', 'id');
+
+// Update attributes (only dirty columns are sent to SQL)
+$user->update(['name' => 'Augusta Ada']);
+$user->refresh(); // reload fresh column values from DB
+```
+
+### `firstOrCreate` & `updateOrCreate`
+
+```php
+// Find by email, or insert with combined attributes + defaults if missing
+$user = User::firstOrCreate(
+    ['email' => 'dev@example.com'],
+    ['name' => 'New Dev', 'password' => Auth::hash('changeme')],
+);
+
+// Find by email and update name/meta, or insert a new record if not found
+$user = User::updateOrCreate(
+    ['email' => 'dev@example.com'],
+    ['name' => 'Updated Dev', 'meta' => ['verified' => true]],
+);
+```
+
+### Dirty Tracking & Safe JSON Serialization
+
+```php
+$user = User::findOrFail($id);
+$user->name = 'Renamed User';
+
+$user->isDirty();          // true
+$user->isDirty('name');    // true
+$user->isDirty('email');   // false
+$user->getDirty();         // ['name' => 'Renamed User']
+$user->getOriginal('name'); // previous name from DB
+
+$user->save();             // runs UPDATE "users" SET "name" = ? WHERE "id" = ?
+$user->save();             // no-op: 0 SQL queries when nothing is dirty
+
+// $hidden columns (e.g. 'password') are automatically stripped in toArray() & json_encode()
+$safeArray = $user->toArray();
+```
+
+### Soft Deletes & Trash Recovery
+
+```php
+// Model with `protected static bool $softDeletes = true;`
+$user = User::findOrFail($id);
+$user->delete();       // sets deleted_at = current timestamp (row remains in DB)
+$user->trashed();      // true
+
+// Default queries automatically exclude soft-deleted rows
+User::find($id);                       // null
+User::withTrashed()->find($id);        // returns the soft-deleted User
+User::onlyTrashed()->latest()->get();  // lists all trashed users
+
+// Restore or permanently erase
+$user->restore();      // clears deleted_at
+$user->forceDelete();  // executes DELETE FROM "users" WHERE "id" = ?
+```
+
+### Lifecycle Hooks & Custom Table / Connection Config
+
+```php
+<?php
+
+namespace App\Models;
+
+use Lyn\Db\Model;
+
+final class Article extends Model
+{
+    protected static string $table = 'blog_articles';   // override inferred table name
+    protected static string $primaryKey = 'id';         // custom PK if needed
+    protected static string $connection = 'default';    // or 'analytics' for secondary DB
+    protected static bool $timestamps = true;           // auto-manage created_at / updated_at
+    protected static array $fillable = ['title', 'slug', 'body', 'published'];
+    protected static array $casts = ['published' => 'bool'];
+
+    protected function creating(): void
+    {
+        if (empty($this->slug)) {
+            $this->slug = strtolower(trim((string) preg_replace('/[^a-z0-9]+/i', '-', (string) $this->title), '-'));
+        }
+    }
+
+    protected function deleting(): void
+    {
+        // Clean up child records or emit audit logs before delete
+    }
+}
+```
+
+### Using ORM Models Inside `.lyn` Pages & Server Functions
+
+```php
+<?php
+
+namespace App\Ui\Pages;
+
+use App\Models\Post;
+use Lyn\Auth;
+
+#[Auth]
+function create_post(string $title, string $body): array
+{
+    $data = validate(
+        ['title' => $title, 'body' => $body],
+        ['title' => 'required|min:3|max:140', 'body' => 'required|min:10'],
+    );
+
+    $post = Post::create([
+        'user_id' => Auth::id(),
+        'title' => $data['title'],
+        'body' => $data['body'],
+    ]);
+
+    return $post->toArray(); // JSON-safe array for the browser
+}
+
+function Posts(int $page = 1): mixed
+{
+    $result = Post::with('author', 'tags')->latest()->paginate(15, $page);
+
+    return (
+        <main>
+            <h1>Posts ({$result['total']})</h1>
+            {array_map(fn (Post $p) => (
+                <article key={$p->getKey()}>
+                    <h2>{$p->title}</h2>
+                    <p>By {$p->author?->name ?? 'Unknown'}</p>
+                </article>
+            ), $result['items'])}
+        </main>
+    );
+}
 ```
 
 ---
