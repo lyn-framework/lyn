@@ -15,6 +15,8 @@ use Lyn\Http\Attributes;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
+use Lyn\Queue\Job;
+use Lyn\Queue\Queue;
 use Lyn\Ui\RemoteRegistry;
 use Lyn\Ui\UiKit;
 use Throwable;
@@ -102,6 +104,10 @@ final class Studio
                 'migrations' => $this->apiMigrations(),
                 'migrations/run' => $this->requireMutation($request, fn (): Response => $this->apiMigrationsRun()),
                 'migrations/rollback' => $this->requireMutation($request, fn (): Response => $this->apiMigrationsRollback()),
+                'queue' => $this->apiQueue(),
+                'queue/work' => $this->requireMutation($request, fn (): Response => $this->apiQueueWork($request)),
+                'queue/retry' => $this->requireMutation($request, fn (): Response => $this->apiQueueRetry($request)),
+                'queue/forget' => $this->requireMutation($request, fn (): Response => $this->apiQueueForget($request)),
                 'profiler' => Response::json(['entries' => $this->profiler->entries()]),
                 'profiler/clear' => $this->requireMutation($request, function (): Response {
                     $this->profiler->clear();
@@ -521,6 +527,107 @@ final class Studio
         $migrator = new Migrator($this->resolveMigrationsDir());
         $rolledBack = $migrator->rollback(1);
         return Response::json(['ok' => true, 'rolledBack' => $rolledBack, 'migrations' => $migrator->status()]);
+    }
+
+    private function apiQueue(): Response
+    {
+        if (!Db::hasConnection()) {
+            return Response::json([
+                'connected' => false,
+                'initialized' => false,
+                'stats' => null,
+                'jobs' => [],
+                'failed' => [],
+            ]);
+        }
+
+        if (!Schema::hasTable(Queue::JOBS_TABLE) && !Schema::hasTable(Queue::FAILED_TABLE)) {
+            return Response::json([
+                'connected' => true,
+                'initialized' => false,
+                'stats' => ['pending' => 0, 'delayed' => 0, 'reserved' => 0, 'failed' => 0, 'queues' => []],
+                'jobs' => [],
+                'failed' => [],
+            ]);
+        }
+
+        $stats = Queue::stats();
+        $jobs = array_map(static fn (Job $j): array => [
+            'id' => $j->id,
+            'queue' => $j->queue,
+            'name' => $j->name,
+            'payload' => $j->payload,
+            'attempts' => $j->attempts,
+            'maxAttempts' => $j->maxAttempts,
+            'priority' => $j->priority,
+            'availableAt' => $j->availableAt,
+            'reservedAt' => $j->reservedAt,
+            'reservedBy' => $j->reservedBy,
+            'uniqueKey' => $j->uniqueKey,
+            'lastError' => $j->lastError,
+            'createdAt' => $j->createdAt,
+        ], Queue::list(limit: 50));
+
+        return Response::json([
+            'connected' => true,
+            'initialized' => true,
+            'stats' => $stats,
+            'jobs' => $jobs,
+            'failed' => Queue::failed(50),
+        ]);
+    }
+
+    private function apiQueueWork(Request $request): Response
+    {
+        if (!Db::hasConnection()) {
+            return Response::json(['error' => 'Database is not connected'], 400);
+        }
+        $this->project->boot();
+        $payload = $request->json() ?? [];
+        $queue = trim((string) ($payload['queue'] ?? ''));
+        if ($queue === '') {
+            $activeQueues = array_keys(Queue::stats()['queues']);
+            $queue = $activeQueues !== [] ? implode(',', $activeQueues) : 'default';
+        }
+        $maxJobs = max(1, min(100, (int) ($payload['maxJobs'] ?? 25)));
+        $processed = Queue::work(queues: $queue, sleepMs: 10, maxJobs: $maxJobs, stopWhenEmpty: true);
+        return Response::json(['ok' => true, 'processed' => $processed, 'stats' => Queue::stats()]);
+    }
+
+    private function apiQueueRetry(Request $request): Response
+    {
+        if (!Db::hasConnection()) {
+            return Response::json(['error' => 'Database is not connected'], 400);
+        }
+        $payload = $request->json() ?? [];
+        if (!empty($payload['all'])) {
+            $count = Queue::retryAll();
+            return Response::json(['ok' => true, 'retried' => $count, 'stats' => Queue::stats()]);
+        }
+        $id = (int) ($payload['id'] ?? 0);
+        if ($id <= 0) {
+            return Response::json(['error' => 'Specify a failed job id or all=true'], 400);
+        }
+        $newId = Queue::retry($id);
+        return Response::json(['ok' => true, 'retried' => 1, 'jobId' => $newId, 'stats' => Queue::stats()]);
+    }
+
+    private function apiQueueForget(Request $request): Response
+    {
+        if (!Db::hasConnection()) {
+            return Response::json(['error' => 'Database is not connected'], 400);
+        }
+        $payload = $request->json() ?? [];
+        if (!empty($payload['all'])) {
+            $removed = Queue::flushFailed();
+            return Response::json(['ok' => true, 'removed' => $removed, 'stats' => Queue::stats()]);
+        }
+        $id = (int) ($payload['id'] ?? 0);
+        if ($id <= 0) {
+            return Response::json(['error' => 'Specify a failed job id or all=true'], 400);
+        }
+        $deleted = Queue::forget($id);
+        return Response::json(['ok' => $deleted, 'removed' => $deleted ? 1 : 0, 'stats' => Queue::stats()]);
     }
 
     private function apiDiagnostics(): Response
@@ -1281,12 +1388,15 @@ window.stopImpersonating = async () => {
 // --- 4. DATABASE & MIGRATIONS (Sidebar lists every table directly!) ---
 async function renderDb(sub) {
   activeSub = sub;
-  const [t, m] = await Promise.all([api('db/tables'), api('migrations')]);
+  const [t, m, q] = await Promise.all([api('db/tables'), api('migrations'), api('queue')]);
   if (!t.connected) {
     setSidebar('<div class="side-group">Database</div><div class="pad muted" style="font-size:12px">Not connected</div>');
     setMain('<h1>Database &amp; Migrations</h1><div class="card"><div class="pad muted">No database connected. Call <code>Db::connect(\'sqlite:...\')</code> in your bootstrap file.</div></div>');
     return;
   }
+
+  const qStats = q.stats || {pending:0, delayed:0, reserved:0, failed:0, queues:{}};
+  const qTotal = (qStats.pending || 0) + (qStats.delayed || 0) + (qStats.reserved || 0) + (qStats.failed || 0);
 
   const tableNav = (t.tables || []).map(tb => {
     const key = 'table:' + tb.name;
@@ -1298,9 +1408,67 @@ async function renderDb(sub) {
     <button class="nav ${sub === 'tables' ? 'active' : ''}" onclick="renderDb('tables')"><span>All Tables</span><span class="nav-count">${t.tables.length}</span></button>
     <button class="nav ${sub === 'sql' ? 'active' : ''}" onclick="renderDb('sql')"><span>SQL Runner</span></button>
     <button class="nav ${sub === 'migrations' ? 'active' : ''}" onclick="renderDb('migrations')"><span>Migrations</span><span class="nav-count">${(m.migrations || []).length}</span></button>
+    <button class="nav ${sub === 'queue' ? 'active' : ''}" onclick="renderDb('queue')"><span>Queue &amp; Jobs</span><span class="nav-count">${qTotal}</span></button>
     <div class="side-group">Tables (${esc(t.driver)})</div>
     ${tableNav}
   `);
+
+  if (sub === 'queue') {
+    const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString() : '—';
+    const nowSec = Math.floor(Date.now() / 1000);
+    const jobRows = (q.jobs || []).map(j => {
+      const stateBadge = j.reservedAt
+        ? '<span class="badge b-warn">reserved</span>'
+        : (j.availableAt > nowSec ? '<span class="badge b-post">delayed</span>' : '<span class="badge b-get">ready</span>');
+      return `<tr>
+        <td><code>#${j.id}</code></td>
+        <td><code>${esc(j.queue)}</code></td>
+        <td><code>${esc(j.name)}</code> ${stateBadge}</td>
+        <td>${j.priority}</td>
+        <td>${j.attempts}/${j.maxAttempts}</td>
+        <td style="white-space:nowrap">${esc(fmtTs(j.availableAt))}</td>
+        <td><code style="font-size:11px">${esc(JSON.stringify(j.payload || {}))}</code></td>
+        <td style="color:var(--err);font-size:11px">${esc(j.lastError || '')}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="8" class="muted">No active or delayed jobs in queue. Dispatch jobs with <code>dispatch(\'job_name\', [...])</code>.</td></tr>';
+
+    const failRows = (q.failed || []).map(f => `<tr>
+      <td><code>#${f.id}</code></td>
+      <td><code>${esc(f.queue)}</code></td>
+      <td><code>${esc(f.name)}</code></td>
+      <td><code>${esc(f.exception_class || '')}</code></td>
+      <td style="color:var(--err);font-size:11px">${esc(f.error_message || '')}</td>
+      <td><code style="font-size:11px">${esc(f.payload || '{}')}</code></td>
+      <td style="white-space:nowrap;text-align:right">
+        <button class="btn sec" data-id="${f.id}" onclick="queueRetry(Number(this.dataset.id))">Retry</button>
+        <button class="btn sec" data-id="${f.id}" onclick="queueForget(Number(this.dataset.id))">Forget</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="7" class="muted">No failed jobs in dead-letter table.</td></tr>';
+
+    setMain(`
+      <h1>Queue &amp; Jobs <div class="row">
+        <button class="btn" onclick="queueWork()">Work Ready Jobs</button>
+        <button class="btn sec" onclick="queueRetry(0, true)">Retry All Failed</button>
+        <button class="btn sec" onclick="queueForget(0, true)">Flush Failed</button>
+        <button class="btn sec" onclick="renderDb('queue')">Refresh</button>
+      </div></h1>
+      <div class="grid">
+        <div class="stat"><div class="label">Pending (Ready)</div><div class="val">${qStats.pending || 0}</div></div>
+        <div class="stat"><div class="label">Delayed</div><div class="val">${qStats.delayed || 0}</div></div>
+        <div class="stat"><div class="label">Reserved</div><div class="val">${qStats.reserved || 0}</div></div>
+        <div class="stat"><div class="label">Failed (Dead-Letter)</div><div class="val" style="color:${qStats.failed ? 'var(--err)' : 'var(--ok)'}">${qStats.failed || 0}</div></div>
+      </div>
+      <div id="queue-msg" class="muted" style="font-size:12px;margin-bottom:10px"></div>
+      <div class="card">
+        <div class="card-head"><span>Active &amp; Delayed Jobs</span><span>${(q.jobs || []).length} shown</span></div>
+        <div style="overflow:auto"><table><thead><tr><th>ID</th><th>Queue</th><th>Job</th><th>Prio</th><th>Attempts</th><th>Available</th><th>Payload</th><th>Last Error</th></tr></thead><tbody>${jobRows}</tbody></table></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="card-head"><span>Dead-Letter (Failed Jobs)</span><span>${(q.failed || []).length} shown</span></div>
+        <div style="overflow:auto"><table><thead><tr><th>ID</th><th>Queue</th><th>Job</th><th>Exception</th><th>Error</th><th>Payload</th><th></th></tr></thead><tbody>${failRows}</tbody></table></div>
+      </div>`);
+    return;
+  }
 
   if (sub.startsWith('table:')) {
     const name = sub.slice(6);
@@ -1350,6 +1518,24 @@ window.runSql = async () => {
 };
 window.runMigrate = async () => { await api('migrations/run', {method:'POST'}); renderDb('migrations'); refreshChrome(); };
 window.runRollback = async () => { await api('migrations/rollback', {method:'POST'}); renderDb('migrations'); refreshChrome(); };
+window.queueWork = async () => {
+  const res = await api('queue/work', {method:'POST', body: JSON.stringify({})});
+  await renderDb('queue');
+  const el = document.getElementById('queue-msg');
+  if (el) el.textContent = res.error ? ('Error: ' + res.error) : (`Processed ${res.processed ?? 0} job(s).`);
+};
+window.queueRetry = async (id, all = false) => {
+  const res = await api('queue/retry', {method:'POST', body: JSON.stringify(all ? {all:true} : {id})});
+  await renderDb('queue');
+  const el = document.getElementById('queue-msg');
+  if (el) el.textContent = res.error ? ('Error: ' + res.error) : (`Re-queued ${res.retried ?? 0} failed job(s).`);
+};
+window.queueForget = async (id, all = false) => {
+  const res = await api('queue/forget', {method:'POST', body: JSON.stringify(all ? {all:true} : {id})});
+  await renderDb('queue');
+  const el = document.getElementById('queue-msg');
+  if (el) el.textContent = res.error ? ('Error: ' + res.error) : (`Removed ${res.removed ?? 0} failed job(s).`);
+};
 
 // --- 4B. UI LIBRARY & MODEL CRUD GENERATOR ---
 async function renderUi(sub) {

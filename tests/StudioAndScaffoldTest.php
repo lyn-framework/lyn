@@ -12,6 +12,7 @@ use Lyn\Db\Db;
 use Lyn\Dev\Studio;
 use Lyn\Http\App;
 use Lyn\Project;
+use Lyn\Queue\Queue;
 
 final class StudioAndScaffoldTest
 {
@@ -200,6 +201,79 @@ final class StudioAndScaffoldTest
             Assert::same(200, $expResp->status, 'Studio ui/export 200');
             $expData = json_decode($expResp->body, true);
             Assert::same('lyn-ui/v1', $expData['bundle']['schema'] ?? null, 'Studio exported lyn-ui/v1 bundle');
+
+            // Studio Queue Monitor API (stats, work, retry, forget)
+            Queue::reset();
+            $qInit = $devApp->handle('GET', Studio::PREFIX . '/api/queue');
+            Assert::same(200, $qInit->status, 'Studio queue GET 200 before init');
+            $qInitData = json_decode($qInit->body, true);
+            Assert::same(false, $qInitData['initialized'] ?? true, 'Queue GET does not create tables eagerly');
+
+            $handled = [];
+            Queue::register('studio_ok', static function (array $payload) use (&$handled): void {
+                $handled[] = $payload['v'] ?? null;
+            });
+            Queue::register('studio_fail', static function (): void {
+                throw new \RuntimeException('studio boom');
+            });
+
+            Queue::dispatch('studio_ok', ['v' => 42]);
+            Queue::dispatch('studio_fail', ['v' => 99], maxAttempts: 1);
+
+            $qList = $devApp->handle('GET', Studio::PREFIX . '/api/queue');
+            Assert::same(200, $qList->status, 'Studio queue GET 200 after dispatch');
+            $qListData = json_decode($qList->body, true);
+            Assert::same(true, $qListData['initialized'] ?? false, 'Queue reports initialized');
+            Assert::same(2, $qListData['stats']['pending'] ?? 0, 'Queue reports 2 pending jobs');
+            Assert::same(2, count($qListData['jobs'] ?? []), 'Queue lists 2 jobs');
+
+            // Work requires X-Lyn-Studio header
+            $qWorkNoHdr = $devApp->handle('POST', Studio::PREFIX . '/api/queue/work', [], '{}');
+            Assert::same(403, $qWorkNoHdr->status, 'Queue work rejects missing X-Lyn-Studio');
+
+            $qWork = $devApp->handle('POST', Studio::PREFIX . '/api/queue/work', [
+                'x-lyn-studio' => '1',
+                'content-type' => 'application/json',
+            ], json_encode([]));
+            Assert::same(200, $qWork->status, 'Studio queue/work 200');
+            $qWorkData = json_decode($qWork->body, true);
+            Assert::same(2, $qWorkData['processed'] ?? 0, 'Studio queue/work processed 2 jobs');
+            Assert::same([42], $handled, 'studio_ok handler ran');
+            Assert::same(1, $qWorkData['stats']['failed'] ?? 0, 'studio_fail moved to dead-letter');
+
+            $qAfterWork = json_decode($devApp->handle('GET', Studio::PREFIX . '/api/queue')->body, true);
+            $failedId = (int) ($qAfterWork['failed'][0]['id'] ?? 0);
+            Assert::true($failedId > 0, 'Failed job ID returned in Studio queue API');
+
+            // Retry single failed job
+            $qRetry = $devApp->handle('POST', Studio::PREFIX . '/api/queue/retry', [
+                'x-lyn-studio' => '1',
+                'content-type' => 'application/json',
+            ], json_encode(['id' => $failedId]));
+            Assert::same(200, $qRetry->status, 'Studio queue/retry 200');
+            $qRetryData = json_decode($qRetry->body, true);
+            Assert::same(1, $qRetryData['retried'] ?? 0, 'Studio queue/retry re-queued 1 job');
+            Assert::same(1, $qRetryData['stats']['pending'] ?? 0, 'Re-queued job is pending');
+            Assert::same(0, $qRetryData['stats']['failed'] ?? 0, 'Failed table empty after retry');
+
+            // Work again so it fails back to dead-letter, then forget it
+            $devApp->handle('POST', Studio::PREFIX . '/api/queue/work', [
+                'x-lyn-studio' => '1',
+                'content-type' => 'application/json',
+            ], json_encode([]));
+            $qFailed2 = json_decode($devApp->handle('GET', Studio::PREFIX . '/api/queue')->body, true);
+            $failedId2 = (int) ($qFailed2['failed'][0]['id'] ?? 0);
+            Assert::true($failedId2 > 0, 'Second failed job ID present');
+
+            $qForget = $devApp->handle('POST', Studio::PREFIX . '/api/queue/forget', [
+                'x-lyn-studio' => '1',
+                'content-type' => 'application/json',
+            ], json_encode(['id' => $failedId2]));
+            Assert::same(200, $qForget->status, 'Studio queue/forget 200');
+            $qForgetData = json_decode($qForget->body, true);
+            Assert::same(1, $qForgetData['removed'] ?? 0, 'Studio queue/forget removed 1 failed job');
+            Assert::same(0, $qForgetData['stats']['failed'] ?? -1, 'Failed count is 0 after forget');
+            Queue::reset();
 
             // Starter presets: minimal, api, saas all compile with 0 problems
             foreach (['minimal', 'api', 'saas'] as $preset) {
