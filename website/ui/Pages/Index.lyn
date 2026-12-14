@@ -20,12 +20,13 @@ Db::transaction(function () use ($accountId, $amount) {
 PHP;
 
     $routeCode = <<<'PHP'
-// File-based pages, JSON endpoints, and PHP 8 attribute guards
-#[Route('/api/orders/{id}', method: 'POST')]
-#[Auth(role: 'staff')]
-#[RateLimit(max: 60, per: 60)]
-function approveOrder(int $id): array {
-    return ['approved' => $id];
+// Realtime live() DB subscriptions + durable background jobs
+Live::channel('orders', fn (?array $user): bool => $user !== null);
+Live::watch('orders');
+
+function Orders(): mixed {
+    $orders = live('orders', list_orders());
+    return <ul>{array_map(fn($o) => <li>{$o['title']}</li>, $orders)}</ul>;
 }
 PHP;
 
@@ -35,7 +36,7 @@ PHP;
                 <div>
                     <h1>Full-Stack PHP 8.2+.<br />Zero Dependencies.</h1>
                     <p class="lead">
-                        Write reactive UI components, server functions, ActiveRecord ORM models, Auth, Middleware, and Microservices in pure PHP — with a built-in Developer Studio and no Node.js build step.
+                        Write reactive UI components, <code>live()</code> realtime DB subscriptions, durable job queues, ActiveRecord ORM models, Auth, Middleware, and Microservices in pure PHP — with a built-in Developer Studio and no Node.js build step.
                     </p>
                     <div class="install-box">
                         <span class="prompt">$</span>
@@ -75,12 +76,12 @@ PHP;
             <h2 class="sec-title">Everything You Need in One Cohesive PHP Stack</h2>
             <section class="grid-3">
                 <div class="card">
-                    <h3>Reactive .lyn Components</h3>
-                    <p>Author UI components in typed PHP with inline JSX-like syntax, local handler functions (<code>function inc(): void</code>), shared <code>context()</code>, and zero JS shipped on static pages.</p>
+                    <h3>Reactive .lyn Components &amp; <code>live()</code></h3>
+                    <p>Author UI in typed PHP with JSX-like syntax, local handler functions, shared <code>context()</code>, and scalable <code>live()</code> DB/job subscriptions — shipping zero JS on static pages.</p>
                 </div>
                 <div class="card">
-                    <h3>Native ORM &amp; Migrations</h3>
-                    <p>Fluent Query Builder, ActiveRecord Models with relationships, Schema Builder, SQLite/MySQL/PostgreSQL support, <code>BEGIN IMMEDIATE</code> + <code>lockForUpdate()</code> concurrency safety.</p>
+                    <h3>Native ORM, Migrations &amp; Queues</h3>
+                    <p>Fluent Query Builder, ActiveRecord Models, Schema Builder, lazy <code>Db::register()</code>, plus a durable job queue with <code>$job->progress()</code>, retries, and dead-letter recovery.</p>
                 </div>
                 <div class="card">
                     <h3>Auth, Sessions &amp; Attributes</h3>
@@ -88,7 +89,7 @@ PHP;
                 </div>
                 <div class="card">
                     <h3>Lyn Studio (<code>/_lyn/studio</code>)</h3>
-                    <p>Built-in developer UI with live Request &amp; SQL Profiler, Account Impersonation, Route &amp; RPC Playground, Database Browser, CRUD Generator, and Online Component Explorer.</p>
+                    <p>Built-in developer UI with live Request &amp; SQL Profiler, Queue &amp; Jobs Monitor, Account Impersonation, Route &amp; RPC Playground, Database Browser, and Online Component Explorer.</p>
                 </div>
                 <div class="card">
                     <h3>Z-Index Manager &amp; UI Registry</h3>
@@ -107,7 +108,7 @@ PHP;
                     <pre class="demo-code">{new RawHtml(highlightCode($ormCode, 'php'))}</pre>
                 </div>
                 <div class="card">
-                    <h3>Attribute-Driven Endpoints &amp; Guards</h3>
+                    <h3>Realtime <code>live()</code> Subscriptions</h3>
                     <pre class="demo-code">{new RawHtml(highlightCode($routeCode, 'php'))}</pre>
                 </div>
             </section>

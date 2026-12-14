@@ -2,13 +2,13 @@
 
 > Reclaiming Old Glory of PHP. Lyn is a PHP framework for interactive web apps: components are PHP functions that return JSX, in `.lyn` files. The server renders the HTML; the parts that change with state are compiled to small JavaScript; a PHP function called from an event handler runs on the server, with no API or routes to write. It works standalone or inside Laravel. Requires PHP 8.2+; Node.js is not needed to build or run apps.
 
-Install (not on Packagist yet):
+Install from Packagist:
 
 ```bash
-composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
-composer require lyn/lyn:^0.3
-vendor/bin/lyn check   # every problem with file:line:column
-vendor/bin/lyn serve   # dev server with hot reloading, http://127.0.0.1:8080
+composer require lyn-framework/lyn
+vendor/bin/lyn new my-app  # presets: --minimal, --api, --saas
+vendor/bin/lyn check       # every problem with file:line:column
+vendor/bin/lyn serve       # dev server with hot reloading, http://127.0.0.1:8080
 ```
 
 A project has a `lyn.json`: `{"sources": {"ui": "App\\Ui"}, "cache": ".lyn-cache"}`. Optional keys: `"pages"` (folder or `false`), `"navigation"` (`"spa"` or `"ssr"`), `"bootstrap"` (a PHP file every entry point runs first, for `Context::define()` and `ServerRegistry::configure()`). The namespace follows the folder, like PSR-4.
@@ -59,7 +59,9 @@ Rules that matter when writing Lyn code:
   - Database, Migrations & ORM: `Lyn\Db\Db::connect($dsn)`, `db('table')` / `Db::table()`, `Db::transaction(fn)` (nested savepoints), `Lyn\Db\Schema` / `Table`, `Lyn\Db\Migrator`, and `Lyn\Db\Model` (`$fillable`, `$hidden`, `$casts`, dirty tracking, `$softDeletes`, `hasOne`/`hasMany`/`belongsTo`/`belongsToMany` with `with('a.b')` batched eager loading, `findOrFail()` -> 404 `RpcError`).
   - Validation: `validate($data, $rules)` returns only validated keys and throws `Lyn\Validation\ValidationError` (HTTP 422 `RpcError` with field errors).
   - Auth, Rate Limiting & Middleware: `#[Auth]` / `#[Auth('ability')]` + `Lyn\Auth::attempt()/login()/logout()/user()/can()/issueToken()/impersonate()`, `Lyn\Auth\Session` (CSRF + flash), `#[RateLimit(max: 60, decaySeconds: 60)]`, `#[Middleware(MyMw::class)]`, `$app->use(new SecurityHeaders(), new Cors())`.
-  - Dev UI: `lyn serve` enables Lyn Studio at `/_lyn/studio` (Overview, Routes & RPC Playground, Auth & Middleware with Account Impersonation, Database & Migrations, Request & SQL Profiler, Diagnostics) and a `.lyn`-mapped dev error page.
+  - Durable Job Queue & Progress: `dispatch('job', $payload)`, `Lyn\Queue\Queue::register()/dispatch()/work()/stats()/failed()/retry()`, `$job->progress($pct, $msg, $result)`, `job_progress($jobId)`, CLI `lyn queue:work|status|failed|retry`.
+  - Realtime `live()` Subscriptions: `Live::channel($pattern, $guard)`, `Live::watch($tables)`, `Live::publish()`, `$rows = live('orders', list_orders())`, APCu zero-DB fast path, ETag 304, adaptive backoff, BroadcastChannel, and optional SSE Hub (`Live::useHub()`).
+  - Dev UI: `lyn serve` enables Lyn Studio at `/_lyn/studio` (Overview, Routes & RPC Playground, Auth & Middleware with Account Impersonation, Database & Migrations, Queue & Jobs Monitor, Request & SQL Profiler, Diagnostics) and a `.lyn`-mapped dev error page.
 - PHP function names ignore case: don't name a component after a PHP built-in or a function you import (`Time` vs `time()`, `Leaderboard` vs `use function ...\leaderboard`), and not after a reserved word (`New`, `List`, `Match`). `lyn check` reports these.
 - State and values captured by handlers must be JSON: scalars and arrays, no objects or closures.
 
@@ -71,6 +73,8 @@ Rules that matter when writing Lyn code:
 - [Pages and navigation](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/pages.md): file-based URLs, `#[Route]`, layouts, `Lyn\Page`, SPA navigation
 - [JSON endpoints](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/endpoints.md): `#[Route]` on a function, arguments, responses, errors
 - [Database, Migrations & ORM](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/database.md): `Db`, hardened `Query` builder, `Schema`, `Migrator`, and `Model` ORM
+- [Durable Job Queue & Progress](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/queue.md): `dispatch()`, `Queue`, `$job->progress()`, `job_progress()`, CLI workers, and Studio monitor
+- [Realtime live() Subscriptions](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/live.md): `Live::channel()`, `Live::watch()`, `live()`, APCu fast path, ETag 304, and SSE Hub upgrade
 - [Config, Validation, Auth & Middleware](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/auth-and-middleware.md): `.env`, `validate()`, `Session`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`
 - [Lyn Studio & Dev Error Page](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/studio.md): `/_lyn/studio` management UI (RPC playground, impersonation, middleware audit, DB/migrations, profiler)
 - [Context](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/context.md): request-wide values, state shared across islands, the bootstrap file
