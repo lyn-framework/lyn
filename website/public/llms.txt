@@ -69,6 +69,7 @@ Rules that matter when writing Lyn code:
 ## Docs
 
 - [Getting started](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/getting-started.md): install, a first page, the examples
+- [Common Snippets & Cookbook](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/snippets.md): copy-paste recipes for forms, auth, transactions, ORM, live(), queues, --split, context, z-index, and JSON APIs
 - [Components, state and server functions](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/components.md): the rules, what runs where, trusted HTML, onMount
 - [PHP in the browser](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/php-in-the-browser.md): the PHP functions available in the browser, JavaScript interop, what a page downloads
 - [Pages and navigation](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/pages.md): file-based URLs, `#[Route]`, layouts, `Lyn\Page`, SPA navigation

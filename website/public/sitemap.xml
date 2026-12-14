@@ -3,7 +3,13 @@
   <url><loc>https://lynphp.com/</loc><priority>1.0</priority></url>
   <url><loc>https://lynphp.com/docs</loc><priority>0.9</priority></url>
   <url><loc>https://lynphp.com/docs/overview</loc><priority>0.9</priority></url>
+  <url><loc>https://lynphp.com/docs/snippets</loc><priority>0.9</priority></url>
   <url><loc>https://lynphp.com/docs/cli</loc><priority>0.8</priority></url>
+  <url><loc>https://lynphp.com/docs/components</loc><priority>0.8</priority></url>
+  <url><loc>https://lynphp.com/docs/pages</loc><priority>0.8</priority></url>
+  <url><loc>https://lynphp.com/docs/context</loc><priority>0.8</priority></url>
+  <url><loc>https://lynphp.com/docs/php-in-the-browser</loc><priority>0.8</priority></url>
+  <url><loc>https://lynphp.com/docs/endpoints</loc><priority>0.8</priority></url>
   <url><loc>https://lynphp.com/docs/database</loc><priority>0.8</priority></url>
   <url><loc>https://lynphp.com/docs/queue</loc><priority>0.8</priority></url>
   <url><loc>https://lynphp.com/docs/live</loc><priority>0.8</priority></url>

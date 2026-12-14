@@ -63,3 +63,50 @@ Set these environment variables on your nodes (no `bootstrap.php` wiring needed 
 - **Signed JWT Propagation**: Every gateway → worker RPC carries a short-lived HMAC-signed `Authorization: Bearer` token with the caller's `Auth::user()` context and `X-Lyn-Service` identity.
 - **Round-Robin + Automatic Failover**: Passing multiple replica URLs to `Mesh::register()` or `LYN_SPLIT_SERVICES` distributes calls round-robin and automatically fails over to the next replica on 5xx or network failure.
 - **Zero-Overhead When Unused**: Apps that don't set `LYN_SERVICE` or `LYN_SPLIT_SERVICES` pay zero routing overhead.
+
+## Common Snippets
+
+### Manual Mesh Registration (Custom Timeouts, Retries & Prefixes)
+
+```php
+// bootstrap.php
+use Lyn\Config\Env;
+use Lyn\Service\Mesh;
+
+Mesh::identify('gateway');
+Mesh::register(
+    name: 'billing',
+    url: ['http://10.0.0.11:8081/_lyn/rpc', 'http://10.0.0.12:8081/_lyn/rpc'],
+    secret: Env::require('INTERNAL_SERVICE_KEY'),
+    prefixes: ['App\\Billing\\'],
+    timeoutSeconds: 8,
+    retries: 2,
+);
+
+// Direct server-to-server call from any PHP code
+$receipt = Mesh::call('billing', 'App\\Billing\\charge', [42, 1999]);
+```
+
+### Systemd Template for Production Split Workers
+
+```ini
+# /etc/systemd/system/lyn-billing@.service
+[Unit]
+Description=Lyn Billing Service Replica (%i)
+After=network.target
+
+[Service]
+User=www-data
+WorkingDirectory=/srv/myapp
+Environment=LYN_SERVICE=billing
+Environment=INTERNAL_SERVICE_KEY=replace-with-strong-secret
+ExecStart=/usr/bin/php -d opcache.enable_cli=1 -S 127.0.0.1:%i -t public public/index.php
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl enable --now lyn-billing@8081 lyn-billing@8082
+```

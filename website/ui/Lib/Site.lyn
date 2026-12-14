@@ -54,7 +54,13 @@ function docCatalog(): array
 {
     return [
         'overview' => ['slug' => 'overview', 'title' => 'Overview & Quickstart', 'file' => 'README.md', 'group' => 'Getting Started'],
+        'snippets' => ['slug' => 'snippets', 'title' => 'Common Snippets & Cookbook', 'file' => 'docs/snippets.md', 'group' => 'Getting Started'],
         'cli' => ['slug' => 'cli', 'title' => 'CLI & Scaffolding', 'file' => 'docs/cli.md', 'group' => 'Getting Started'],
+        'components' => ['slug' => 'components', 'title' => 'Components, State & Handlers', 'file' => 'docs/components.md', 'group' => 'Frontend & UI'],
+        'pages' => ['slug' => 'pages', 'title' => 'Pages, Layouts & Navigation', 'file' => 'docs/pages.md', 'group' => 'Frontend & UI'],
+        'context' => ['slug' => 'context', 'title' => 'Shared Context & Global State', 'file' => 'docs/context.md', 'group' => 'Frontend & UI'],
+        'php-in-the-browser' => ['slug' => 'php-in-the-browser', 'title' => 'PHP Functions in the Browser', 'file' => 'docs/php-in-the-browser.md', 'group' => 'Frontend & UI'],
+        'endpoints' => ['slug' => 'endpoints', 'title' => 'JSON Endpoints & Attributes', 'file' => 'docs/endpoints.md', 'group' => 'Backend'],
         'database' => ['slug' => 'database', 'title' => 'Database, ORM & Migrations', 'file' => 'docs/database.md', 'group' => 'Backend'],
         'queue' => ['slug' => 'queue', 'title' => 'Durable Job Queue & Progress', 'file' => 'docs/queue.md', 'group' => 'Backend'],
         'live' => ['slug' => 'live', 'title' => 'Realtime live() Subscriptions', 'file' => 'docs/live.md', 'group' => 'Backend'],

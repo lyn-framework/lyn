@@ -34,7 +34,89 @@ $jobId = Queue::dispatch(
 );
 ```
 
-You can also dispatch invokable or `handle(array $payload, Job $job)` job classes without registering closures.
+You can also dispatch invokable or `handle(array $payload, Job $job)` job classes without registering closures:
+
+```php
+<?php
+
+namespace App\Jobs;
+
+use Lyn\Queue\Job;
+
+final class SendReceiptJob
+{
+    public function handle(array $payload, Job $job): void
+    {
+        $job->progress(20, 'Rendering PDF...');
+        // ... generate PDF ...
+        $job->progress(80, 'Sending email...');
+        // ... send email ...
+    }
+}
+
+// Dispatch directly by class name:
+dispatch(SendReceiptJob::class, ['order_id' => 1042], queue: 'emails');
+```
+
+## Common Snippets
+
+### Trigger a Job & Show Live Progress + Error State
+
+```php
+function start_import(string $file): int
+{
+    return dispatch('import_customers', ['file' => $file], maxAttempts: 3);
+}
+
+function ImportWidget(): mixed
+{
+    $jobId = state(0);
+    $status = state(null);
+
+    $start = async () => {
+        $jobId = await start_import('customers.csv');
+    };
+
+    $refresh = async () => {
+        if ($jobId > 0) {
+            $status = await get_export_progress($jobId);
+        }
+    };
+
+    return (
+        <div>
+            <button onClick={$start}>Start Import</button>
+            {$jobId > 0 ? <button onClick={$refresh}>Check Status (#{$jobId})</button> : null}
+            {$status !== null ? (
+                <p>{$status['status']} ({$status['progress']}%) — {$status['message'] ?? $status['error'] ?? ''}</p>
+            ) : null}
+        </div>
+    );
+}
+```
+
+### Deduplicate Rapid Dispatches (`uniqueKey`)
+
+Prevent duplicate jobs when a user double-clicks or webhooks fire twice:
+
+```php
+// Second call while the first job is pending/reserved returns the same job ID
+$id1 = Queue::dispatch('sync_stripe', ['customer_id' => 9], uniqueKey: 'stripe:9');
+$id2 = Queue::dispatch('sync_stripe', ['customer_id' => 9], uniqueKey: 'stripe:9');
+// $id1 === $id2
+```
+
+### API Reference
+
+| Method | Purpose |
+| --- | --- |
+| `dispatch($job, $payload = [], $queue = 'default', ...)` | Global helper to enqueue a durable job and return its ID |
+| `Queue::dispatchAfter($delaySec, $job, $payload, ...)` | Schedule a delayed job |
+| `Queue::register($name, $handler)` | Register a closure handler `fn (array $payload, Job $job)` |
+| `$job->progress($pct, $msg = null, $result = null)` | Report progress (`0–100`) for tracked jobs (0 overhead if unused) |
+| `job_progress($jobId)` / `Queue::progress($jobId)` | Read `{status, progress, message, result, error}` for a job |
+| `Queue::stats()` / `Queue::failed()` / `Queue::retry($id)` | Inspect queue metrics and manage dead-lettered jobs |
+| `Queue::useConnection($name)` | Isolate queue tables on a dedicated DB connection |
 
 ## Displaying Job Progress in `.lyn`
 

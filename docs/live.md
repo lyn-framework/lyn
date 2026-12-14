@@ -72,6 +72,118 @@ Live::watch('orders', fn (string $table, string $action, array $ctx): array =>
 Live::publish('metrics', ['online' => 142, 'rpm' => 380]);
 ```
 
+## Common Snippets
+
+### Live Chat Room (Parameterized by `$roomId`)
+
+```php
+// bootstrap.php
+Live::channel('room:{id}', fn (?array $user, string $id): bool =>
+    $user !== null && is_room_member($user['id'], (int) $id)
+);
+```
+
+```php
+// ui/Pages/Room.lyn
+#[Route('/rooms/{roomId}')]
+function list_messages(int $roomId): array
+{
+    return Db::table('messages')->where('room_id', $roomId)->orderBy('id', 'asc')->limit(50)->get();
+}
+
+function post_message(int $roomId, string $body): void
+{
+    $user = \Lyn\Auth::user();
+    Db::table('messages')->insert([
+        'room_id' => $roomId,
+        'author' => $user['name'],
+        'body' => trim($body),
+        'created_at' => time(),
+    ]);
+    \Lyn\Live\Live::publish("room:{$roomId}");
+}
+
+function Room(int $roomId): mixed
+{
+    $messages = live("room:{$roomId}", list_messages($roomId));
+    $draft = state('');
+
+    $send = async (e) => {
+        e.preventDefault();
+        if (trim($draft) === '') return;
+        await post_message($roomId, $draft);
+        $draft = '';
+    };
+
+    return (
+        <section>
+            <ul>
+                {array_map(fn ($m) => <li key={$m['id']}><strong>{$m['author']}:</strong> {$m['body']}</li>, $messages)}
+            </ul>
+            <form onSubmit={$send}>
+                <input value={$draft} onInput={(e) => $draft = e.target.value} placeholder="Write a message..." />
+                <button type="submit">Send</button>
+            </form>
+        </section>
+    );
+}
+```
+
+### Multi-Table Dashboard (Auto-Tracked)
+
+When a server function queries multiple tables, 1-arg `live()` automatically subscribes to **all** of them:
+
+```php
+// bootstrap.php
+Live::channel('orders', fn (?array $u): bool => $u !== null);
+Live::channel('invoices', fn (?array $u): bool => $u !== null);
+
+// ui/Pages/Stats.lyn
+function dashboard_stats(): array
+{
+    return [
+        'orders' => Db::table('orders')->count(),
+        'unpaid' => Db::table('invoices')->where('status', 'unpaid')->count(),
+    ];
+}
+
+function Stats(): mixed
+{
+    // Subscribes to both 'orders' and 'invoices' automatically!
+    $stats = live(dashboard_stats());
+    return <p>Orders: {$stats['orders']} · Unpaid Invoices: {$stats['unpaid']}</p>;
+}
+```
+
+### Live Pushed Metrics (No RPC Re-Fetch)
+
+Pass an initial value without a server function — whenever `Live::publish('metrics', $data)` runs, the pushed payload replaces state directly:
+
+```php
+// bootstrap.php
+Live::channel('metrics', fn (): bool => true);
+
+// ui/Components/OnlineCounter.lyn
+function OnlineCounter(): mixed
+{
+    $m = live('metrics', ['online' => 0, 'rpm' => 0]);
+    return <span>{$m['online']} online · {$m['rpm']} req/min</span>;
+}
+```
+
+### API Reference
+
+| Method | Purpose |
+| --- | --- |
+| `live($queryExpr)` | 1-arg form: auto-tracks queried DB tables & `where('id', ...)` row channels |
+| `live($channel, $initial)` | 2-arg form: explicit channel name (static or dynamic string) |
+| `Live::channel($pattern, $guard, $watch = true)` | Authorize a channel (`'orders'`, `'orders:{id}'`, `'job:{id}'`) |
+| `Live::watch($tables, $mapper = null)` | Opt tables into DB mutation notifications with optional custom mapper |
+| `Live::publish($channel, $payload = null, $event = 'change')` | Emit an event and return its monotonic cursor ID |
+| `Live::useConnection($name)` | Isolate `_lyn_live_events` on its own DB connection |
+| `Live::setRetention($seconds)` | Set auto-prune retention window (default `3600`s) |
+| `Live::useHub($url, $secret)` | Enable zero-polling external SSE Push Hub with HMAC-signed tokens |
+
 ## Built for Production Scale
 
 Holding open SSE connections inside PHP-FPM ties up one worker per browser tab. Lyn avoids PHP-FPM starvation with layered scalability built in:
