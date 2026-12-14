@@ -9,7 +9,7 @@ use RuntimeException;
 
 final class ComponentRegistry
 {
-    /** @var array<string, array{name: string, fn: callable}> lowercase name => declared name and function */
+    /** @var array<string, array{name: string, fn: callable, noParams?: bool}> lowercase name => declared name and function */
     private static array $components = [];
 
     /** @var array<string, string> */
@@ -72,10 +72,10 @@ final class ComponentRegistry
      * @param string|null $compiledJs the component's browser code, minified
      * @param string|null $debugJs the same code readable, named for DevTools and with a source map to the .lyn file
      */
-    public static function register(string $name, ?callable $callable = null, ?string $compiledJs = null, ?string $debugJs = null): void
+    public static function register(string $name, ?callable $callable = null, ?string $compiledJs = null, ?string $debugJs = null, bool $noParams = false): void
     {
         if ($callable !== null) {
-            self::$components[strtolower($name)] = ['name' => $name, 'fn' => $callable];
+            self::$components[strtolower($name)] = ['name' => $name, 'fn' => $callable, 'noParams' => $noParams];
         }
         if ($compiledJs !== null && $compiledJs !== '') {
             self::$compiledScripts[$name] = $compiledJs;
@@ -160,8 +160,10 @@ final class ComponentRegistry
         if ($entry !== null) {
             $name = $entry['name'];
             $fn = $entry['fn'];
+            $noParams = (bool) ($entry['noParams'] ?? false);
         } elseif (function_exists($name)) {
             $fn = $name;
+            $noParams = false;
         } else {
             throw new RuntimeException("Component '{$name}' is not defined.");
         }
@@ -173,7 +175,7 @@ final class ComponentRegistry
         self::$contextStack[] = $context;
         self::$plainDepth += $plain ? 1 : 0;
         try {
-            $args = self::bindArguments($fn, $props, $children, $context);
+            $args = $noParams ? [] : self::bindArguments($fn, $props, $children, $context);
             self::$expectingRenderEntry = true;
             $result = $fn(...$args);
         } finally {

@@ -69,8 +69,18 @@ final class BrowserFunctions
     }
 
     /** @return array{params: string, helpers: array<string, string>, functions: array<string, string>, needs: array<string, list<string>>} */
+    public static function parsedData(): array
+    {
+        return self::parsed();
+    }
+
+    /** @return array{params: string, helpers: array<string, string>, functions: array<string, string>, needs: array<string, list<string>>} */
     private static function parsed(): array
     {
+        $bundle = BrowserRuntime::frozenBundle();
+        if ($bundle !== null && isset($bundle['php']['params'], $bundle['php']['functions'])) {
+            return $bundle['php'];
+        }
         if (self::$parsed !== null) {
             return self::$parsed;
         }

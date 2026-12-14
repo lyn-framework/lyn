@@ -192,7 +192,10 @@ final class Project implements SymbolSource
                 throw new RuntimeException("The Lyn cache in {$this->cacheDir} is empty. Compile the project first (lyn build, or php artisan lyn:cache)");
             }
             $this->manifest = $manifest;
-            $this->table = $this->tableFromManifest($manifest);
+            $this->table = null; // built lazily in tableOrRefresh() only when full symbol graph is needed
+            if ($frozen) {
+                \Lyn\Runtime\BrowserRuntime::useFrozenCache($this->cacheDir);
+            }
             return;
         }
 
@@ -416,6 +419,7 @@ final class Project implements SymbolSource
         if ($problems === []) {
             $this->manifest['frozen'] = true;
             $this->writeManifest($this->manifest);
+            \Lyn\Runtime\BrowserRuntime::writeFrozenBundle($this->cacheDir);
         }
         return $problems;
     }
@@ -427,6 +431,8 @@ final class Project implements SymbolSource
             @unlink($file);
         }
         @unlink($this->cacheDir . '/manifest.php');
+        @unlink($this->cacheDir . '/runtime-bundle.php');
+        \Lyn\Runtime\BrowserRuntime::useFrozenCache(null);
         $this->manifest = null;
         $this->table = null;
         $this->routes = null;
@@ -487,7 +493,7 @@ final class Project implements SymbolSource
         $out = [];
         $fileCache = [];
 
-        foreach ($this->table?->all() ?? [] as $symbol) {
+        foreach ($this->tableOrRefresh()->all() as $symbol) {
             if (!$symbol->isComponent()) {
                 continue;
             }
@@ -594,7 +600,7 @@ final class Project implements SymbolSource
     {
         $manifest = $this->manifestOrRefresh();
         $out = [];
-        foreach ($this->table?->all() ?? [] as $symbol) {
+        foreach ($this->tableOrRefresh()->all() as $symbol) {
             if (!$symbol->isComponent()) {
                 continue;
             }
@@ -619,9 +625,10 @@ final class Project implements SymbolSource
     {
         $manifest = $this->manifestOrRefresh();
         $out = [];
+        $table = $this->tableOrRefresh();
         foreach ($manifest['files'] as $entry) {
             foreach ($entry['serverCalls'] as $call) {
-                $symbol = $this->table?->get($call['fqn']);
+                $symbol = $table->get($call['fqn']);
                 if ($symbol === null) {
                     continue;
                 }
@@ -796,6 +803,12 @@ final class Project implements SymbolSource
 
     public function loadComponent(string $fqn): bool
     {
+        $manifest = $this->manifestOrRefresh();
+        $key = strtolower(ltrim($fqn, '\\'));
+        if (isset($manifest['componentMap'][$key])) {
+            $this->requireFile($manifest['componentMap'][$key]);
+            return true;
+        }
         $symbol = $this->tableOrRefresh()->get($fqn);
         if ($symbol === null || !$symbol->isComponent()) {
             return false;
@@ -806,6 +819,16 @@ final class Project implements SymbolSource
 
     public function loadServerFunction(string $fqn): bool
     {
+        $manifest = $this->manifestOrRefresh();
+        $key = strtolower(ltrim($fqn, '\\'));
+        if (isset($manifest['serverFnMap'][$key])) {
+            $entry = $manifest['serverFnMap'][$key];
+            $this->requireFile($entry['path']);
+            if (!ServerRegistry::has($entry['fqn'])) {
+                ServerRegistry::register($entry['fqn'], \Closure::fromCallable($entry['fqn']));
+            }
+            return true;
+        }
         $exposed = $this->serverFunctions();
         $symbol = $this->tableOrRefresh()->get($fqn);
         if ($symbol === null || $symbol->isComponent() || !isset($exposed[$symbol->fqn])) {
@@ -1192,7 +1215,12 @@ final class Project implements SymbolSource
     private function tableOrRefresh(): SymbolTable
     {
         if ($this->table === null) {
-            $this->refresh();
+            if ($this->manifest === null) {
+                $this->refresh();
+            }
+            if ($this->table === null && $this->manifest !== null) {
+                $this->table = $this->tableFromManifest($this->manifest);
+            }
         }
         return $this->table;
     }
@@ -1221,17 +1249,45 @@ final class Project implements SymbolSource
     /** @return array<string, mixed>|null */
     private function readManifest(): ?array
     {
-        $file = $this->cacheDir . '/manifest.php';
-        if (!is_file($file)) {
-            return null;
-        }
-        $data = @include $file;
+        $data = @include $this->cacheDir . '/manifest.php';
         return is_array($data) && ($data['version'] ?? null) === self::MANIFEST_VERSION ? $data : null;
     }
 
     /** @param array<string, mixed> $manifest */
     private function writeManifest(array $manifest): void
     {
+        // Precompute O(1) lookup maps so frozen production requests skip SymbolTable allocation completely
+        $componentMap = [];
+        $fnPaths = [];
+        foreach ($manifest['files'] ?? [] as $entry) {
+            if (($entry['error'] ?? null) !== null) {
+                continue;
+            }
+            foreach ($entry['symbols'] ?? [] as $sym) {
+                $k = strtolower(ltrim((string) $sym['fqn'], '\\'));
+                if (($sym['kind'] ?? null) === Symbol::COMPONENT) {
+                    $componentMap[$k] = (string) $sym['path'];
+                } elseif (($sym['kind'] ?? null) === Symbol::FUNCTION) {
+                    $fnPaths[$k] = ['fqn' => (string) $sym['fqn'], 'path' => (string) $sym['path']];
+                }
+            }
+        }
+        $serverFnMap = [];
+        foreach ($manifest['files'] ?? [] as $entry) {
+            if (($entry['error'] ?? null) !== null) {
+                continue;
+            }
+            foreach ($entry['serverCalls'] ?? [] as $call) {
+                $fqn = is_array($call) ? (string) ($call['fqn'] ?? '') : (string) $call;
+                $k = strtolower(ltrim($fqn, '\\'));
+                if (isset($fnPaths[$k])) {
+                    $serverFnMap[$k] = $fnPaths[$k];
+                }
+            }
+        }
+        $manifest['componentMap'] = $componentMap;
+        $manifest['serverFnMap'] = $serverFnMap;
+
         $this->ensureDir($this->cacheDir);
         $this->writeAtomic($this->cacheDir . '/manifest.php', "<?php\n\n// Generated by Lyn. Do not edit.\nreturn " . var_export($manifest, true) . ";\n");
         $this->manifest = $manifest;

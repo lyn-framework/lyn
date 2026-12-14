@@ -177,6 +177,10 @@ final class FileCompiler
             $registerArgs .= ', ' . self::jsLiteral($debugJs);
         }
 
+        $noParams = trim($comp->signatureParams) === '';
+        if ($noParams) {
+            $registerArgs .= ($browserJs === '' ? ', null' : '') . ', true';
+        }
         $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$registerArgs});";
 
         return [$fnPhp . $registerPhp, $plainJs];
