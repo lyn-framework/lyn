@@ -56,6 +56,7 @@ final class ComponentAnalyzer
                     bodyEndOffset: $decl['bodyEndOffset'],
                     states: $analysis['states'],
                     contexts: $analysis['contexts'],
+                    lives: $analysis['lives'],
                     derived: $analysis['derived'],
                     dependents: $analysis['dependents'],
                     locals: $analysis['locals'],
@@ -102,6 +103,7 @@ final class ComponentAnalyzer
             bodyEndOffset: $decl['bodyEndOffset'],
             states: $analysis['states'],
             contexts: $analysis['contexts'],
+            lives: $analysis['lives'],
             derived: $analysis['derived'],
             dependents: $analysis['dependents'],
             locals: $analysis['locals'],
@@ -637,6 +639,8 @@ final class ComponentAnalyzer
         $stateOffsets = [];
         /** @var array<string, string> $contexts variable => context name, for $x = context('name', ...) */
         $contexts = [];
+        /** @var array<string, true> $lives variable => true, for $x = live($channel, ...) */
+        $lives = [];
 
         $mentioned = [];
         /** @var list<array{var: string, op: string, from: int, to: int, blocks: list<int>, depth: int, p: int}> $assignments */
@@ -835,12 +839,14 @@ final class ComponentAnalyzer
             $rhsTo = $this->statementEnd($toks, $rhsFrom);
             $op = $mutation ? 'mut' : (is_string($opTok) ? $opTok : 'op=');
 
-            // $x = state(...)
+            // $x = state(...) / context(...) / live(...)
             $first = $toks[$rhsFrom] ?? null;
             if (!$mutation && $opTok === '=' && $first !== null && $first['t'] === T_STRING
-                && in_array(strtolower($first['v']), ['state', 'usestate', 'context'], true) && ($toks[$rhsFrom + 1]['t'] ?? null) === '(') {
-                $isContext = strtolower($first['v']) === 'context';
-                $fn = $isContext ? 'context' : 'state';
+                && in_array(strtolower($first['v']), ['state', 'usestate', 'context', 'live'], true) && ($toks[$rhsFrom + 1]['t'] ?? null) === '(') {
+                $lower = strtolower($first['v']);
+                $isContext = $lower === 'context';
+                $isLive = $lower === 'live';
+                $fn = $isContext ? 'context' : ($isLive ? 'live' : 'state');
                 if ($blockStack !== []) {
                     throw $err("{$fn}() can only be used at the top level of a component, not inside if/loops/closures", $first['p']);
                 }
@@ -865,6 +871,26 @@ final class ComponentAnalyzer
                     }
                     $contexts[$var] = $key;
                     $initFrom = $afterKey === ',' ? ($toks[$rhsFrom + 4]['p'] ?? $toks[$callClose]['p']) : $toks[$callClose]['p'];
+                } elseif ($isLive) {
+                    // live($channel, $initial): find top-level comma separating $channel and $initial
+                    $lives[$var] = true;
+                    $depth = 0;
+                    $commaIdx = null;
+                    for ($k = $rhsFrom + 2; $k < $callClose; $k++) {
+                        $kt = $toks[$k]['t'];
+                        if ($kt === '(' || $kt === '[' || $kt === '{') {
+                            $depth++;
+                        } elseif ($kt === ')' || $kt === ']' || $kt === '}') {
+                            $depth--;
+                        } elseif ($kt === ',' && $depth === 0) {
+                            $commaIdx = $k;
+                            break;
+                        }
+                    }
+                    if ($commaIdx === null && $rhsFrom + 2 >= $callClose) {
+                        throw $err("live() requires a channel name: \${$var} = live('orders', list_orders())", $first['p']);
+                    }
+                    $initFrom = $commaIdx !== null ? ($toks[$commaIdx + 1]['p'] ?? $toks[$callClose]['p']) : $toks[$callClose]['p'];
                 }
                 $init = substr($body, $initFrom, $toks[$callClose]['p'] - $initFrom);
                 $stateOffsets[$var] = $bodyOffset + $initFrom + strlen($init) - strlen(ltrim($init));
@@ -1005,7 +1031,7 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets];
+        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets];
     }
 
     /**

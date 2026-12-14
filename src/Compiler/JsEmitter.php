@@ -61,6 +61,11 @@ final class JsEmitter
             $handlersPart .= ",\n  context: " . json_encode($state->component->contexts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         }
 
+        // Live subscriptions: triggers bundling of the `live` runtime module only on pages that use live()
+        if ($state->component->lives !== []) {
+            $handlersPart .= ",\n  live: true";
+        }
+
         $prelude = '';
         foreach ($helpers as $fqn => $js) {
             $prelude .= \Lyn\Compiler\Client\ClientEnv::fnRef($fqn) . " = {$js};\n";

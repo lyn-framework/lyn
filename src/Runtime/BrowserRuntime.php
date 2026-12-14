@@ -22,13 +22,14 @@ use InvalidArgumentException;
 final class BrowserRuntime
 {
     public const PARTS = ['nav', 'hmr'];
-    public const MODULES = ['blocks', 'components', 'context', 'server'];
+    public const MODULES = ['blocks', 'components', 'context', 'live', 'server'];
 
     /** @var array<string, string> module => a pattern compiled component code matches when it needs it, in the order they come */
     private const USES = [
         'blocks' => '/__pe\.(?:h|frag|l|t|c)\(|\bblocks: ?\{/',
         'components' => '/__pe\.c\(/',
         'context' => '/\bcontext: ?\{/',
+        'live' => '/\blive: ?true\b/',
         'server' => '/__lyn\.(?:callServer|serverValue)\(/',
     ];
 

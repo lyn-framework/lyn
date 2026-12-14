@@ -97,6 +97,21 @@ if (!function_exists('z_index_release')) {
     }
 }
 
+if (!function_exists('live')) {
+    /**
+     * Subscribes a component state variable to live updates on $channel.
+     * Compiled inside `.lyn` components to `$__pe->live(...)`; outside components returns $initial.
+     */
+    function live(string $channel, mixed $initial = null): mixed
+    {
+        $ctx = \Lyn\Runtime\ComponentRegistry::currentContext();
+        if ($ctx === null) {
+            return $initial;
+        }
+        return $ctx->live('live_' . substr(md5($channel), 0, 8), $channel, $initial);
+    }
+}
+
 if (!function_exists('dispatch')) {
     /**
      * Dispatches a durable background job onto the Lyn Queue and returns its job ID.

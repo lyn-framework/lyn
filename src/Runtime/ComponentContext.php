@@ -19,6 +19,9 @@ final class ComponentContext
     /** @var array<string, mixed> results of server functions markup that updates in the browser calls, by callKey() */
     private array $calls = [];
 
+    /** @var array<string, array{channel: string, cursor: int, rpc?: string, args?: list<mixed>}> live() bindings */
+    private array $live = [];
+
     /** @var array<string, true> binding keys already rendered by this instance */
     private array $renderedBindings = [];
 
@@ -51,6 +54,29 @@ final class ComponentContext
     public function context(string $name, string $key, mixed $default = null): mixed
     {
         return $this->state($name, \Lyn\Context::use($key, $default, $this->componentName));
+    }
+
+    /**
+     * $var = live($channel, $initial): reactive state backed by a live subscription channel.
+     * On the server it renders $initial and records the channel + starting cursor (plus optional RPC
+     * refresh function & args); in the browser, `runtime/live.js` subscribes to `/_lyn/live`.
+     *
+     * @param list<mixed> $rpcArgs
+     */
+    public function live(string $name, string $channel, mixed $initial = null, ?string $rpc = null, array $rpcArgs = []): mixed
+    {
+        $value = $this->state($name, $initial);
+        $entry = [
+            'channel' => $channel,
+            'cursor' => \Lyn\Live\Live::latestCursor(),
+        ];
+        if ($rpc !== null && $rpc !== '') {
+            $this->assertBrowserSafe($rpcArgs, "arguments of live() refresh function {$rpc}()");
+            $entry['rpc'] = $rpc;
+            $entry['args'] = array_values($rpcArgs);
+        }
+        $this->live[$name] = $entry;
+        return $value;
     }
 
     /**
@@ -194,6 +220,9 @@ final class ComponentContext
         ];
         if ($this->calls !== []) {
             $payload['calls'] = (object) $this->calls;
+        }
+        if ($this->live !== []) {
+            $payload['live'] = (object) $this->live;
         }
 
         try {

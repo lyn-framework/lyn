@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use Lyn\Db\Db;
 use Lyn\Db\Schema;
 use Lyn\Db\Table;
+use Lyn\Live\Live;
 use RuntimeException;
 use Throwable;
 
@@ -528,6 +529,7 @@ final class Queue
         }
 
         self::$trackedProgress[$conn][$jobId] = true;
+        self::publishProgressLive($jobId, $conn, $ts);
     }
 
     /**
@@ -645,6 +647,7 @@ final class Queue
                     'expires_at' => $ts + self::$progressTtlSeconds,
                 ]);
                 unset(self::$trackedProgress[$conn][$job->id]);
+                self::publishProgressLive($job->id, $conn, $ts);
             }
             return true;
         } catch (Throwable $e) {
@@ -667,6 +670,7 @@ final class Queue
                         'expires_at' => $ts + self::$progressTtlSeconds,
                     ]);
                     unset(self::$trackedProgress[$conn][$job->id]);
+                    self::publishProgressLive($job->id, $conn, $ts);
                 }
             } else {
                 Db::transaction(static function () use ($conn, $job, $e, $ts, $errText): void {
@@ -691,8 +695,21 @@ final class Queue
                         unset(self::$trackedProgress[$conn][$job->id]);
                     }
                 }, $conn);
+                self::publishProgressLive($job->id, $conn, $ts);
             }
             return false;
+        }
+    }
+
+    private static function publishProgressLive(int $jobId, string $conn, int $ts): void
+    {
+        $channel = 'job:' . $jobId;
+        if (!Live::hasChannels() || !Live::hasChannelMatching($channel)) {
+            return;
+        }
+        $snap = self::progress($jobId, $conn);
+        if ($snap !== null) {
+            Live::publish($channel, $snap, 'progress', $conn, $ts);
         }
     }
 

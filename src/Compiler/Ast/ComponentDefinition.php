@@ -18,6 +18,8 @@ final readonly class ComponentDefinition
      *        server-side values when markup that updates in the browser reads them
      * @param array<string, string> $contexts state variables declared with context('name', ...): varName => name.
      *        They are also in $states; in the browser their value is shared by every island using the name
+     * @param array<string, true> $lives state variables declared with live($channel, ...): varName => true.
+     *        They are also in $states; in the browser they subscribe to `/_lyn/live` channel updates
      * @param array<string, int> $stateOffsets template offset of each state's initial value
      * @param bool $browser rendered by the browser, in markup that re-renders there (see
      *        ComponentAnalyzer::browserDefinition()): its props change too, and every value it assigns is derived
@@ -37,6 +39,7 @@ final readonly class ComponentDefinition
         public array $dependents = [],
         public array $locals = [],
         public array $contexts = [],
+        public array $lives = [],
         public ?array $root = null,
         public array $markup = [],
         public array $stateOffsets = [],

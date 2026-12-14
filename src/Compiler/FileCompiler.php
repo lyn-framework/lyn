@@ -131,7 +131,12 @@ final class FileCompiler
 
         // $var = state(...)  →  $var = $__pe->state('var', ...)
         // $var = context('name', ...)  →  $var = $__pe->context('var', 'name', ...)
+        // $var = live($channel, ...)  →  $var = $__pe->live('var', $channel, ...[, $rpcFqn, [$rpcArgs]])
         foreach ($comp->states as $varName => $initExpr) {
+            if (isset($comp->lives[$varName])) {
+                $body = $this->rewriteLiveDeclaration($body, $varName, $initExpr, $comp, $env);
+                continue;
+            }
             $isContext = isset($comp->contexts[$varName]);
             $pattern = '/(\$' . preg_quote($varName, '/') . '\s*=\s*)' . ($isContext ? 'context' : '(?:state|useState)') . '\s*\(/i';
             $replacement = '$1$__pe->' . ($isContext ? 'context' : 'state') . '(' . var_export($varName, true) . ', ';
@@ -175,6 +180,59 @@ final class FileCompiler
         $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$registerArgs});";
 
         return [$fnPhp . $registerPhp, $plainJs];
+    }
+
+    private function rewriteLiveDeclaration(string $body, string $varName, string $initExpr, ComponentDefinition $comp, ClientEnv $env): string
+    {
+        $pattern = '/(\$' . preg_quote($varName, '/') . '\s*=\s*)live\s*\(/i';
+        if (!preg_match($pattern, $body, $m, PREG_OFFSET_CAPTURE)) {
+            return $body;
+        }
+        $openPos = $m[0][1] + strlen($m[0][0]) - 1;
+        $depth = 0;
+        $closePos = null;
+        $len = strlen($body);
+        $inStr = null;
+        for ($i = $openPos; $i < $len; $i++) {
+            $ch = $body[$i];
+            if ($inStr !== null) {
+                if ($ch === '\\') {
+                    $i++;
+                } elseif ($ch === $inStr) {
+                    $inStr = null;
+                }
+                continue;
+            }
+            if ($ch === '\'' || $ch === '"') {
+                $inStr = $ch;
+            } elseif ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')') {
+                $depth--;
+                if ($depth === 0) {
+                    $closePos = $i;
+                    break;
+                }
+            }
+        }
+        if ($closePos === null) {
+            return $body;
+        }
+
+        $rpcSuffix = '';
+        $trimmedInit = trim($initExpr);
+        if (preg_match('/^([\\\\A-Za-z_][\\\\A-Za-z0-9_]*)\s*\((.*)\)$/s', $trimmedInit, $cm)) {
+            $sym = $env->resolve($cm[1]);
+            if ($sym !== null && $sym->kind === \Lyn\Compiler\Project\Symbol::FUNCTION) {
+                $env->markServerCall($sym, $comp->stateOffsets[$varName] ?? $comp->bodyStartOffset);
+                $argsCode = trim($cm[2]);
+                $rpcSuffix = ', ' . var_export($sym->fqn, true) . ', [' . $argsCode . ']';
+            }
+        }
+
+        $innerArgs = substr($body, $openPos + 1, $closePos - $openPos - 1);
+        $replacement = $m[1][0] . '$__pe->live(' . var_export($varName, true) . ', ' . $innerArgs . $rpcSuffix . ')';
+        return substr($body, 0, $m[0][1]) . $replacement . substr($body, $closePos + 1);
     }
 
     /** JavaScript as a PHP literal in the compiled file: a nowdoc when it can be one. */

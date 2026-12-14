@@ -11,6 +11,7 @@ use Lyn\Dev\Hmr;
 use Lyn\Dev\Profiler;
 use Lyn\Dev\Studio;
 use Lyn\Integration\Islands;
+use Lyn\Live\Live;
 use Lyn\Runtime\BrowserRuntime;
 use Lyn\Project;
 use Lyn\Routing\Endpoints;
@@ -181,6 +182,36 @@ final class App
         }
     }
 
+    private function handleLive(string $method, string $uri): Response
+    {
+        if (strtoupper($method) !== 'GET') {
+            return Response::json(['error' => 'Method Not Allowed'], 405, ['Allow' => 'GET']);
+        }
+        $this->project->boot();
+        parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
+        $rawChannels = isset($query['channels']) && is_string($query['channels']) ? $query['channels'] : '';
+        $channels = array_values(array_unique(array_filter(
+            array_map('trim', explode(',', $rawChannels)),
+            static fn (string $c): bool => $c !== '',
+        )));
+        if ($channels === []) {
+            return Response::json(['error' => 'Specify at least one channel'], 400);
+        }
+        if (count($channels) > 32) {
+            return Response::json(['error' => 'Too many channels (max 32)'], 400);
+        }
+
+        $user = \Lyn\Auth::user();
+        foreach ($channels as $ch) {
+            if (!Live::canSubscribe($ch, $user)) {
+                return Response::json(['error' => "Forbidden channel: {$ch}"], 403);
+            }
+        }
+
+        $since = isset($query['since']) && is_numeric($query['since']) ? max(0, (int) $query['since']) : 0;
+        return Response::json(Live::since($channels, $since));
+    }
+
     /** @return array<string, mixed>|null */
     private function resolveRouteInfo(Request $request): ?array
     {
@@ -229,6 +260,9 @@ final class App
         $path = (string) parse_url($uri, PHP_URL_PATH);
         if ($path === $this->rpcPath) {
             return $this->rpc(new RpcRequest(strtoupper($method), $headers, $body));
+        }
+        if ($path === Live::PATH) {
+            return $this->handleLive($method, $uri);
         }
         if ($this->hmr !== null && $path === Hmr::PATH) {
             return $this->hmr->response();

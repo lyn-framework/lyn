@@ -670,6 +670,10 @@
     if (shared) shared.bind(target, def.context, rootEl, schedule);
     const state = reactive(target, schedule);
     rootEl.__peState = state;
+    if (initial.live) {
+      const liveMod = need('live', compName);
+      if (liveMod) liveMod.bind(state, initial.live, rootEl);
+    }
 
     // Elements owned by this island (not by nested islands)
     const elementsById = new Map();

@@ -6,6 +6,7 @@ namespace Lyn\Db;
 
 use Closure;
 use InvalidArgumentException;
+use Lyn\Live\Live;
 
 /**
  * SQL-injection-hardened fluent query builder.
@@ -352,6 +353,31 @@ final class Query
      */
     public function insert(array $data): int
     {
+        $affected = $this->insertRows($data);
+        if ($affected > 0 && Live::hasWatchers()) {
+            Live::notifyTable($this->table, 'insert', ['rows' => $affected], $this->connection);
+        }
+        return $affected;
+    }
+
+    /**
+     * Inserts one row and returns its auto-increment ID.
+     *
+     * @param array<string, mixed> $data
+     */
+    public function insertGetId(array $data): string
+    {
+        $this->insertRows($data);
+        $id = (string) Db::pdo($this->connection)->lastInsertId();
+        if (Live::hasWatchers()) {
+            Live::notifyTable($this->table, 'insert', ['id' => $id], $this->connection);
+        }
+        return $id;
+    }
+
+    /** @param array<string, mixed>|list<array<string, mixed>> $data */
+    private function insertRows(array $data): int
+    {
         if ($data === []) {
             return 0;
         }
@@ -379,17 +405,6 @@ final class Query
     }
 
     /**
-     * Inserts one row and returns its auto-increment ID.
-     *
-     * @param array<string, mixed> $data
-     */
-    public function insertGetId(array $data): string
-    {
-        $this->insert($data);
-        return (string) Db::pdo($this->connection)->lastInsertId();
-    }
-
-    /**
      * Updates matching rows.
      *
      * @param array<string, mixed> $data
@@ -410,7 +425,11 @@ final class Query
         if ($whereSql !== '') {
             $sql .= ' WHERE ' . $whereSql;
         }
-        return Db::statement($sql, array_merge($bindings, $whereBindings), $this->connection);
+        $affected = Db::statement($sql, array_merge($bindings, $whereBindings), $this->connection);
+        if ($affected > 0 && Live::hasWatchers()) {
+            Live::notifyTable($this->table, 'update', ['rows' => $affected], $this->connection);
+        }
+        return $affected;
     }
 
     public function increment(string $column, int|float $amount = 1): int
@@ -421,7 +440,11 @@ final class Query
         if ($whereSql !== '') {
             $sql .= ' WHERE ' . $whereSql;
         }
-        return Db::statement($sql, array_merge([$amount], $whereBindings), $this->connection);
+        $affected = Db::statement($sql, array_merge([$amount], $whereBindings), $this->connection);
+        if ($affected > 0 && Live::hasWatchers()) {
+            Live::notifyTable($this->table, 'update', ['rows' => $affected], $this->connection);
+        }
+        return $affected;
     }
 
     public function decrement(string $column, int|float $amount = 1): int
@@ -436,7 +459,11 @@ final class Query
         if ($whereSql !== '') {
             $sql .= ' WHERE ' . $whereSql;
         }
-        return Db::statement($sql, $whereBindings, $this->connection);
+        $affected = Db::statement($sql, $whereBindings, $this->connection);
+        if ($affected > 0 && Live::hasWatchers()) {
+            Live::notifyTable($this->table, 'delete', ['rows' => $affected], $this->connection);
+        }
+        return $affected;
     }
 
     /**
