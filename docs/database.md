@@ -65,7 +65,47 @@ Db::register(
 
 SQLite connections automatically enable `PRAGMA foreign_keys = ON` and `busy_timeout = 5000`, and create missing parent directories. For file-based SQLite databases, enable WAL mode once via `Db::enableWal()`, `Db::connect($dsn, wal: true)`, or automatically during `Migrator::migrate()` (WAL persists in the database file header so you don't pay the pragma lock on every PHP-FPM request).
 
-Named connections are supported via `Db::connect($dsn, $user, $pass, name: 'analytics')` and `Db::table('events', 'analytics')`.
+Named connections let you run **multiple different database engines** (e.g., PostgreSQL + MySQL + SQL Server + SQLite) side by side in the same app. Each connection keeps its own PDO handle, SQL dialect, identifier quoting, and transaction stack:
+
+```php
+// app/boot.php
+use Lyn\Db\Db;
+use Lyn\Live\Live;
+use Lyn\Queue\Queue;
+
+// Primary app DB (PostgreSQL)
+Db::register(env('DB_DSN'), env('DB_USER'), env('DB_PASS'), name: 'default');
+
+// Legacy reporting DB (MySQL / MariaDB)
+Db::register(env('LEGACY_DSN'), env('LEGACY_USER'), env('LEGACY_PASS'), name: 'legacy');
+
+// Enterprise ERP DB (Microsoft SQL Server)
+Db::register(env('ERP_DSN'), env('ERP_USER'), env('ERP_PASS'), name: 'erp');
+
+// Dedicated local SQLite for Queue & Live events (zero contention with main DB)
+Db::register('sqlite:' . __DIR__ . '/../storage/queue.sqlite', name: 'queue');
+Queue::useConnection('queue');
+Live::useConnection('queue');
+```
+
+```php
+// Query Builder — each connection uses its own SQL dialect automatically
+$users   = db('users')->limit(20)->get();            // PostgreSQL ("users", LIMIT)
+$reports = db('sales', 'legacy')->limit(20)->get();  // MySQL (`sales`, LIMIT)
+$items   = db('inventory', 'erp')->limit(20)->get(); // SQL Server ([inventory], TOP 20)
+
+// ORM Model bound to a specific connection
+final class ErpInvoice extends \Lyn\Db\Model
+{
+    protected static string $connection = 'erp';
+    protected static string $table = 'invoices';
+}
+
+// Per-connection transactions, schemas & migrations
+Db::transaction(fn () => db('inventory', 'erp')->where('id', 5)->decrement('qty'), connection: 'erp');
+Schema::create('audit', fn ($t) => $t->id(), connection: 'legacy');
+$migrator = new \Lyn\Db\Migrator(__DIR__ . '/migrations/erp', connection: 'erp');
+```
 
 ### Raw queries & nested transactions
 
