@@ -45,6 +45,11 @@ final class Live
 
     private static bool $suppressNotify = false;
 
+    private static int $trackDepth = 0;
+
+    /** @var list<list<array{table: string, where: array<string, mixed>}>> */
+    private static array $trackedReads = [];
+
     /** Sets the DB connection name used for `_lyn_live_events` (default: 'default'). */
     public static function useConnection(string $connection): void
     {
@@ -147,12 +152,15 @@ final class Live
      * Registers an authorization guard for a live channel (exact name or `{param}` pattern).
      * Unregistered channels are denied (`403 Forbidden`) by default.
      *
+     * When $watch is true (default), table-shaped patterns like `'orders'` or `'orders:{id}'` also
+     * automatically opt the `'orders'` table into live change notifications (unless already watched).
+     *
      *     Live::channel('orders', fn (?array $user): bool => $user !== null);
-     *     Live::channel('job:{id}', fn (?array $user, string $id): bool => $user !== null);
+     *     Live::channel('orders:{id}', fn (?array $user, string $id): bool => $user !== null);
      *
      * @param callable(?array<string, mixed>, string ...$params): bool $guard
      */
-    public static function channel(string $pattern, callable $guard): void
+    public static function channel(string $pattern, callable $guard, bool $watch = true): void
     {
         $clean = trim($pattern);
         if ($clean === '') {
@@ -161,13 +169,26 @@ final class Live
         $regex = self::compilePattern($clean);
         $closure = Closure::fromCallable($guard);
 
+        $updated = false;
         foreach (self::$channels as $idx => $entry) {
             if ($entry['pattern'] === $clean) {
                 self::$channels[$idx] = ['pattern' => $clean, 'regex' => $regex, 'guard' => $closure];
-                return;
+                $updated = true;
+                break;
             }
         }
-        self::$channels[] = ['pattern' => $clean, 'regex' => $regex, 'guard' => $closure];
+        if (!$updated) {
+            self::$channels[] = ['pattern' => $clean, 'regex' => $regex, 'guard' => $closure];
+        }
+
+        if ($watch) {
+            if (preg_match('/^([A-Za-z_][A-Za-z0-9_]*)$/', $clean, $m) === 1 && !array_key_exists($m[1], self::$watchedTables)) {
+                self::$watchedTables[$m[1]] = null;
+            } elseif (preg_match('/^([A-Za-z_][A-Za-z0-9_]*):\{[A-Za-z_][A-Za-z0-9_]*\}$/', $clean, $m) === 1
+                && $m[1] !== 'job' && !array_key_exists($m[1], self::$watchedTables)) {
+                self::$watchedTables[$m[1]] = null;
+            }
+        }
     }
 
     /** Returns true if any channel guards have been registered. */
@@ -238,6 +259,65 @@ final class Live
         return array_key_exists($table, self::$watchedTables);
     }
 
+    /** Fast O(1) check used by `Query` during `live(list_orders())` SSR read-tracking. */
+    public static function isTrackingReads(): bool
+    {
+        return self::$trackDepth > 0;
+    }
+
+    /**
+     * Records a table read (and simple `where` equality filters) during `Live::trackReads()`.
+     *
+     * @param array<string, mixed> $where
+     */
+    public static function recordRead(string $table, array $where = []): void
+    {
+        if (self::$trackDepth <= 0 || $table === self::EVENTS_TABLE) {
+            return;
+        }
+        self::$trackedReads[self::$trackDepth - 1][] = ['table' => $table, 'where' => $where];
+    }
+
+    /**
+     * Executes $fn while tracking every DB table queried via `Query::get()` / `Query::count()`,
+     * returning `[$result, $inferredChannels]`.
+     *
+     * @template T
+     * @param Closure(): T $fn
+     * @return array{0: T, 1: list<string>}
+     */
+    public static function trackReads(Closure $fn): array
+    {
+        self::$trackedReads[self::$trackDepth] = [];
+        self::$trackDepth++;
+        try {
+            $result = $fn();
+        } finally {
+            self::$trackDepth--;
+            $reads = self::$trackedReads[self::$trackDepth] ?? [];
+            unset(self::$trackedReads[self::$trackDepth]);
+        }
+
+        $channels = [];
+        foreach ($reads as $read) {
+            $table = $read['table'];
+            $where = $read['where'];
+            $specific = null;
+            if (isset($where['id']) && (is_int($where['id']) || is_string($where['id']))) {
+                $candidate = $table . ':' . $where['id'];
+                if (self::hasChannelMatching($candidate)) {
+                    $specific = $candidate;
+                }
+            }
+            $ch = $specific ?? $table;
+            if (!in_array($ch, $channels, true)) {
+                $channels[] = $ch;
+            }
+        }
+
+        return [$result, $channels];
+    }
+
     /**
      * Called by `Lyn\Db\Query` after a mutating statement succeeds on $table.
      *
@@ -249,7 +329,18 @@ final class Live
             return;
         }
         $mapper = self::$watchedTables[$table];
-        $channels = $mapper !== null ? $mapper($table, $action, $context) : [$table];
+        if ($mapper !== null) {
+            $channels = $mapper($table, $action, $context);
+        } else {
+            $channels = [$table];
+            $rowId = $context['id'] ?? ($context['where']['id'] ?? null);
+            if ($rowId !== null && (is_int($rowId) || is_string($rowId))) {
+                $rowChannel = $table . ':' . $rowId;
+                if (self::hasChannelMatching($rowChannel)) {
+                    $channels[] = $rowChannel;
+                }
+            }
+        }
         if ($channels === null) {
             return;
         }
@@ -448,6 +539,8 @@ final class Live
         self::$retentionSeconds = 3600;
         self::$lastAutoPruneAt = 0;
         self::$suppressNotify = false;
+        self::$trackDepth = 0;
+        self::$trackedReads = [];
     }
 
     private static function hasApcu(): bool

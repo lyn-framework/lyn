@@ -872,7 +872,7 @@ final class ComponentAnalyzer
                     $contexts[$var] = $key;
                     $initFrom = $afterKey === ',' ? ($toks[$rhsFrom + 4]['p'] ?? $toks[$callClose]['p']) : $toks[$callClose]['p'];
                 } elseif ($isLive) {
-                    // live($channel, $initial): find top-level comma separating $channel and $initial
+                    // live($initial) OR live($channel, $initial): find top-level comma if present
                     $lives[$var] = true;
                     $depth = 0;
                     $commaIdx = null;
@@ -887,10 +887,12 @@ final class ComponentAnalyzer
                             break;
                         }
                     }
-                    if ($commaIdx === null && $rhsFrom + 2 >= $callClose) {
-                        throw $err("live() requires a channel name: \${$var} = live('orders', list_orders())", $first['p']);
+                    if ($rhsFrom + 2 >= $callClose) {
+                        throw $err("live() requires a query or channel: \${$var} = live(list_orders()) or live('orders', list_orders())", $first['p']);
                     }
-                    $initFrom = $commaIdx !== null ? ($toks[$commaIdx + 1]['p'] ?? $toks[$callClose]['p']) : $toks[$callClose]['p'];
+                    $initFrom = $commaIdx !== null
+                        ? ($toks[$commaIdx + 1]['p'] ?? $toks[$callClose]['p'])
+                        : ($toks[$rhsFrom + 2]['p'] ?? $toks[$callClose]['p']);
                 }
                 $init = substr($body, $initFrom, $toks[$callClose]['p'] - $initFrom);
                 $stateOffsets[$var] = $bodyOffset + $initFrom + strlen($init) - strlen(ltrim($init));

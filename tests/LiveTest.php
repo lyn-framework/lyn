@@ -244,6 +244,34 @@ function About(): mixed
 }
 LYN);
 
+            file_put_contents($dir . '/ui/Pages/Auto.lyn', <<<'LYN'
+<?php
+
+namespace LiveApp\Pages;
+
+use Lyn\Db\Db;
+use Lyn\Route;
+
+#[Server]
+function get_order_by_id(int $id): ?array
+{
+    return Db::table('orders')->where('id', $id)->first();
+}
+
+#[Route('/auto/{id}')]
+function Auto(int $id = 1): mixed
+{
+    $orders = live(list_orders());
+    $single = live(get_order_by_id($id));
+    return (
+        <section>
+            <h1>Total: {count($orders)}</h1>
+            <p>Focus: {$single['title'] ?? 'none'}</p>
+        </section>
+    );
+}
+LYN);
+
             Db::table('orders')->insert(['title' => 'First Order', 'qty' => 1]);
             Live::watch('orders');
 
@@ -313,6 +341,28 @@ LYN);
             Assert::same(200, $rpc->status, 'auto-registered live refresh RPC returns 200');
             $rpcData = json_decode($rpc->body, true);
             Assert::same(2, count($rpcData['result'] ?? []), 'RPC returns both orders');
+
+            // 1-arg live(list_orders()) + parameterized live(get_order_by_id($id)) with auto-detected channels!
+            Live::reset();
+            Live::channel('orders', static fn (): bool => true);
+            Live::channel('orders:{id}', static fn (): bool => true);
+            $insertedId = (int) Db::table('orders')->insertGetId(['title' => 'Auto Tracked', 'qty' => 5]);
+
+            $autoPage = $app->handle('GET', '/auto/' . $insertedId);
+            Assert::same(200, $autoPage->status, '1-arg live() page renders 200');
+            Assert::contains('Auto Tracked', $autoPage->body, '1-arg live() SSRs focused order');
+            Assert::contains('"orders":{"channels":["orders"]', $autoPage->body, '1-arg live(list_orders()) auto-detected orders table');
+            Assert::contains('"single":{"channels":["orders:' . $insertedId . '"]', $autoPage->body, '1-arg parameterized live() auto-detected row channel orders:{id}');
+            Assert::contains('"rpc":"LiveApp\\\\Pages\\\\get_order_by_id","args":[' . $insertedId . ']', $autoPage->body, 'parameterized live() bound RPC args');
+
+            // Updating that specific row via ->where('id', $insertedId)->update(...) auto-notifies orders:{id}!
+            $cRow = Live::latestCursor();
+            Db::table('orders')->where('id', $insertedId)->update(['title' => 'Auto Updated']);
+            $rowPoll = $app->handle('GET', Live::PATH . '?channels=orders:' . $insertedId . '&since=' . $cRow);
+            Assert::same(200, $rowPoll->status);
+            $rowData = json_decode($rowPoll->body, true);
+            Assert::same(1, count($rowData['events'] ?? []), 'row-specific orders:{id} received update event automatically');
+            Assert::same('update', $rowData['events'][0]['event'] ?? null);
         } finally {
             self::rmDir($dir);
         }

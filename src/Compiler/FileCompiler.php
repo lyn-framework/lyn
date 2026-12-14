@@ -231,7 +231,37 @@ final class FileCompiler
         }
 
         $innerArgs = substr($body, $openPos + 1, $closePos - $openPos - 1);
-        $replacement = $m[1][0] . '$__pe->live(' . var_export($varName, true) . ', ' . $innerArgs . $rpcSuffix . ')';
+        $hasTopComma = false;
+        $d2 = 0;
+        $str2 = null;
+        $iLen = strlen($innerArgs);
+        for ($j = 0; $j < $iLen; $j++) {
+            $c = $innerArgs[$j];
+            if ($str2 !== null) {
+                if ($c === '\\') {
+                    $j++;
+                } elseif ($c === $str2) {
+                    $str2 = null;
+                }
+                continue;
+            }
+            if ($c === '\'' || $c === '"') {
+                $str2 = $c;
+            } elseif ($c === '(' || $c === '[' || $c === '{') {
+                $d2++;
+            } elseif ($c === ')' || $c === ']' || $c === '}') {
+                $d2--;
+            } elseif ($c === ',' && $d2 === 0) {
+                $hasTopComma = true;
+                break;
+            }
+        }
+
+        if ($hasTopComma) {
+            $replacement = $m[1][0] . '$__pe->live(' . var_export($varName, true) . ', ' . $innerArgs . $rpcSuffix . ')';
+        } else {
+            $replacement = $m[1][0] . '$__pe->liveAuto(' . var_export($varName, true) . ', fn () => (' . $innerArgs . ')' . $rpcSuffix . ')';
+        }
         return substr($body, 0, $m[0][1]) . $replacement . substr($body, $closePos + 1);
     }
 

@@ -202,19 +202,26 @@ __lyn.extend('live', ({ lyn, report }) => {
     initBroadcast();
     for (const varName of Object.keys(spec)) {
       const cfg = spec[varName];
-      if (!cfg || !cfg.channel) continue;
+      if (!cfg) continue;
+      const list = Array.isArray(cfg.channels)
+        ? cfg.channels
+        : (cfg.channel ? [cfg.channel] : []);
+      if (list.length === 0) continue;
       if (typeof cfg.cursor === 'number' && cfg.cursor > cursor) {
         cursor = cfg.cursor;
       }
-      subs.push({
-        state,
-        varName,
-        channel: String(cfg.channel),
-        rpc: cfg.rpc ? String(cfg.rpc) : null,
-        args: Array.isArray(cfg.args) ? cfg.args : [],
-        el,
-        inflight: false,
-      });
+      for (const ch of list) {
+        if (!ch) continue;
+        subs.push({
+          state,
+          varName,
+          channel: String(ch),
+          rpc: cfg.rpc ? String(cfg.rpc) : null,
+          args: Array.isArray(cfg.args) ? cfg.args : [],
+          el,
+          inflight: false,
+        });
+      }
     }
     if (!visBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       visBound = true;

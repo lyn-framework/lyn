@@ -28,6 +28,9 @@ final class Query
     /** @var list<array{bool: string, sql: string, bindings: list<mixed>}> */
     private array $wheres = [];
 
+    /** @var array<string, int|string> simple AND equality wheres (for live() row-channel tracking) */
+    private array $eqWheres = [];
+
     /** @var list<string> */
     private array $groups = [];
 
@@ -114,6 +117,10 @@ final class Query
         }
 
         $clone->wheres[] = ['bool' => $bool, 'sql' => "{$qCol} {$op} ?", 'bindings' => [$value]];
+        if ($bool === 'AND' && $op === '=' && (is_int($value) || is_string($value))) {
+            $colName = str_contains($column, '.') ? substr($column, strrpos($column, '.') + 1) : $column;
+            $clone->eqWheres[$colName] = $value;
+        }
         return $clone;
     }
 
@@ -255,6 +262,9 @@ final class Query
     /** @return list<array<string, mixed>> */
     public function get(): array
     {
+        if (Live::isTrackingReads()) {
+            Live::recordRead($this->table, $this->eqWheres);
+        }
         [$sql, $bindings] = $this->toSql();
         return Db::select($sql, $bindings, $this->connection);
     }
@@ -307,6 +317,9 @@ final class Query
 
     public function count(string $column = '*'): int
     {
+        if (Live::isTrackingReads()) {
+            Live::recordRead($this->table, $this->eqWheres);
+        }
         $qCol = $column === '*' ? '*' : Db::quoteIdentifier($column, $this->connection);
         [$whereSql, $bindings] = $this->compileWheres();
         $sql = 'SELECT COUNT(' . $qCol . ') AS _lyn_count FROM ' . Db::quoteIdentifier($this->table, $this->connection);
@@ -427,7 +440,11 @@ final class Query
         }
         $affected = Db::statement($sql, array_merge($bindings, $whereBindings), $this->connection);
         if ($affected > 0 && Live::hasWatchers()) {
-            Live::notifyTable($this->table, 'update', ['rows' => $affected], $this->connection);
+            $ctx = ['rows' => $affected];
+            if ($this->eqWheres !== []) {
+                $ctx['where'] = $this->eqWheres;
+            }
+            Live::notifyTable($this->table, 'update', $ctx, $this->connection);
         }
         return $affected;
     }
@@ -442,7 +459,11 @@ final class Query
         }
         $affected = Db::statement($sql, array_merge([$amount], $whereBindings), $this->connection);
         if ($affected > 0 && Live::hasWatchers()) {
-            Live::notifyTable($this->table, 'update', ['rows' => $affected], $this->connection);
+            $ctx = ['rows' => $affected];
+            if ($this->eqWheres !== []) {
+                $ctx['where'] = $this->eqWheres;
+            }
+            Live::notifyTable($this->table, 'update', $ctx, $this->connection);
         }
         return $affected;
     }
@@ -461,7 +482,11 @@ final class Query
         }
         $affected = Db::statement($sql, $whereBindings, $this->connection);
         if ($affected > 0 && Live::hasWatchers()) {
-            Live::notifyTable($this->table, 'delete', ['rows' => $affected], $this->connection);
+            $ctx = ['rows' => $affected];
+            if ($this->eqWheres !== []) {
+                $ctx['where'] = $this->eqWheres;
+            }
+            Live::notifyTable($this->table, 'delete', $ctx, $this->connection);
         }
         return $affected;
     }

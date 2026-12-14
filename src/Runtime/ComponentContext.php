@@ -19,7 +19,7 @@ final class ComponentContext
     /** @var array<string, mixed> results of server functions markup that updates in the browser calls, by callKey() */
     private array $calls = [];
 
-    /** @var array<string, array{channel: string, cursor: int, rpc?: string, args?: list<mixed>}> live() bindings */
+    /** @var array<string, array{channel?: string, channels?: list<string>, cursor: int, rpc?: string, args?: list<mixed>}> live() bindings */
     private array $live = [];
 
     /** @var array<string, true> binding keys already rendered by this instance */
@@ -76,6 +76,32 @@ final class ComponentContext
             $entry['args'] = array_values($rpcArgs);
         }
         $this->live[$name] = $entry;
+        return $value;
+    }
+
+    /**
+     * $var = live(list_orders()): 1-argument form that automatically discovers the DB table(s) and row IDs
+     * queried by $loader during SSR via `Live::trackReads()`, with zero manual channel names.
+     *
+     * @param \Closure(): mixed $loader
+     * @param list<mixed> $rpcArgs
+     */
+    public function liveAuto(string $name, \Closure $loader, ?string $rpc = null, array $rpcArgs = []): mixed
+    {
+        [$initial, $channels] = \Lyn\Live\Live::trackReads($loader);
+        $value = $this->state($name, $initial);
+        if ($channels !== []) {
+            $entry = [
+                'channels' => $channels,
+                'cursor' => \Lyn\Live\Live::latestCursor(),
+            ];
+            if ($rpc !== null && $rpc !== '') {
+                $this->assertBrowserSafe($rpcArgs, "arguments of live() refresh function {$rpc}()");
+                $entry['rpc'] = $rpc;
+                $entry['args'] = array_values($rpcArgs);
+            }
+            $this->live[$name] = $entry;
+        }
         return $value;
     }
 

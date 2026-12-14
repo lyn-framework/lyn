@@ -99,16 +99,21 @@ if (!function_exists('z_index_release')) {
 
 if (!function_exists('live')) {
     /**
-     * Subscribes a component state variable to live updates on $channel.
-     * Compiled inside `.lyn` components to `$__pe->live(...)`; outside components returns $initial.
+     * Subscribes a component state variable to live updates:
+     *   - 1-arg: `live(list_orders())` — auto-tracks queried DB tables during SSR.
+     *   - 2-arg: `live('orders', list_orders())` or `live("job:{$id}", job_progress($id))` — explicit channel.
      */
-    function live(string $channel, mixed $initial = null): mixed
+    function live(mixed $channelOrInitial, mixed $initial = null): mixed
     {
         $ctx = \Lyn\Runtime\ComponentRegistry::currentContext();
+        if (func_num_args() === 1) {
+            return $channelOrInitial;
+        }
         if ($ctx === null) {
             return $initial;
         }
-        return $ctx->live('live_' . substr(md5($channel), 0, 8), $channel, $initial);
+        $ch = (string) $channelOrInitial;
+        return $ctx->live('live_' . substr(md5($ch), 0, 8), $ch, $initial);
     }
 }
 

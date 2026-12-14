@@ -4,23 +4,20 @@ Lyn's `live()` API lets `.lyn` components subscribe to database table mutations,
 
 ## Quickstart
 
-### 1. Authorize channels & watch tables (`bootstrap.php`)
+### 1. Authorize channels (`bootstrap.php`)
 
-Channels are **deny-by-default** (`403 Forbidden`) unless explicitly registered with `Live::channel()`. Database change tracking is **opt-in** via `Live::watch()`, so unwatched tables pay zero overhead.
+Channels are **deny-by-default** (`403 Forbidden`) unless explicitly registered with `Live::channel()`. Table-shaped patterns like `'orders'` or `'orders:{id}'` automatically opt the `'orders'` table into live change notifications (unwatched tables pay zero overhead).
 
 ```php
 use Lyn\Live\Live;
 
-// Authorize who can subscribe
+// Authorize who can subscribe (auto-watches the 'orders' table)
 Live::channel('orders', fn (?array $user): bool => $user !== null);
-Live::channel('order:{id}', fn (?array $user, string $id): bool => $user !== null);
+Live::channel('orders:{id}', fn (?array $user, string $id): bool => $user !== null);
 Live::channel('job:{id}', fn (?array $user, string $id): bool => $user !== null);
-
-// Automatically emit events on insert/update/delete for 'orders'
-Live::watch('orders');
 ```
 
-### 2. Subscribe in a `.lyn` component
+### 2. Subscribe in a `.lyn` component (no channel string needed!)
 
 ```php
 <?php
@@ -35,14 +32,24 @@ function list_orders(): array
     return Db::table('orders')->orderBy('id', 'desc')->limit(20)->get();
 }
 
-function Orders(): mixed
+#[Server]
+function get_order(int $id): ?array
 {
-    // SSR renders initial rows; client auto-updates whenever 'orders' changes
-    $orders = live('orders', list_orders());
+    return Db::table('orders')->where('id', $id)->first();
+}
+
+function Orders(int $orderId = 1): mixed
+{
+    // Auto-tracks the 'orders' table queried by list_orders()
+    $orders = live(list_orders());
+
+    // Parameterized: auto-tracks 'orders:{$orderId}' from ->where('id', $orderId)
+    $current = live(get_order($orderId));
 
     return (
         <main>
             <h1>Live Orders ({count($orders)})</h1>
+            <p>Selected: {$current['status'] ?? '—'}</p>
             <ul>
                 {array_map(fn($o) => <li>#{$o['id']} — {$o['status']}</li>, $orders)}
             </ul>
@@ -51,7 +58,7 @@ function Orders(): mixed
 }
 ```
 
-When the initial expression is a `#[Server]` function call (like `list_orders()`), Lyn automatically registers it for RPC refresh and re-fetches fresh rows whenever an event arrives on `'orders'`. When no server function is passed, pushed event payloads update the state directly (ideal for `job:{id}` progress).
+You can also pass an explicit channel name as the first argument (`live("job:{$jobId}", job_progress($jobId))` or `live('metrics', ['online' => 0])`) for custom non-DB channels and job progress streams.
 
 ## Custom Publishing & Row-Scoped Channels
 

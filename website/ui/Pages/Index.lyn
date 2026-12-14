@@ -20,12 +20,11 @@ Db::transaction(function () use ($accountId, $amount) {
 PHP;
 
     $routeCode = <<<'PHP'
-// Realtime live() DB subscriptions + durable background jobs
+// Realtime live() DB subscriptions — zero manual channel strings
 Live::channel('orders', fn (?array $user): bool => $user !== null);
-Live::watch('orders');
 
 function Orders(): mixed {
-    $orders = live('orders', list_orders());
+    $orders = live(list_orders());
     return <ul>{array_map(fn($o) => <li>{$o['title']}</li>, $orders)}</ul>;
 }
 PHP;
