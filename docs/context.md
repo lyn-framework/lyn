@@ -1,54 +1,123 @@
-# Context: values every component can reach
+# Shared Context & Global State
 
-Some values belong to the whole page rather than to one component: the signed-in user, the locale, a cart.
-Passing them down as props through every layer is tedious, so the app sets them once and any component reads
-them:
+Some values belong to the whole request or page rather than a single component: the signed-in user, the current locale, tenant configuration, feature flags, or a shared shopping cart. Lyn provides two complementary primitives:
 
-```php
-// app/boot.php, named by "bootstrap" in lyn.json, or a Laravel service provider: before pages render
-use Lyn\Context;
+1. **Server-side `Lyn\Context`** — request-scoped values with strict component access policies.
+2. **Client-shared `context('key', $default)`** — reactive state shared across every island on the page (surviving SPA navigation).
 
-Context::set('locale', 'en');
-Context::define('user', fn () => current_user_summary());   // computed on first use, once per request
+---
 
-// any component or server function
-$user = Context::get('user');
-```
+## 1. Server-Side Context (`bootstrap.php`)
 
-`Context::get()` is plain server-side PHP: nothing goes to the browser.
-
-Put this setup in a bootstrap file and name it in `lyn.json`, so every entry point runs it: `lyn serve`,
-`public/index.php` (through `\Lyn\Http\App`) and Laravel. `lyn serve` doesn't run `public/index.php`, so
-setup written there is skipped in development.
+Configure `Context` in your bootstrap file (referenced by `"bootstrap"` in `lyn.json`) so it runs consistently across `lyn serve`, `public/index.php`, CLI commands, and Laravel:
 
 ```json
 {
     "sources": { "ui": "App\\Ui" },
-    "bootstrap": "app/boot.php"
+    "bootstrap": "bootstrap.php"
 }
 ```
 
-The file runs once per request (once per process for long-running servers), before any page or server function,
-so it is also the place for `ServerRegistry::configure()`, session settings and error handlers.
-
-**Shared state.** In a component, `$cart = context('cart', [])` is like `state()`, except that every island on the
-page naming `'cart'` shares one value. When the product page's "Add to cart" handler changes `$cart`, the cart
-count in the layout updates too:
-
 ```php
-// Pages/Layout.lyn
-$cart = context('cart', []);
-<span class="cart">Cart: {array_sum($cart)}</span>
+<?php
 
-// Pages/Products/Product.lyn
-$cart = context('cart', []);
-<button onClick={() => $cart[$sku] = ($cart[$sku] ?? 0) + $qty}>Add to cart</button>
+// bootstrap.php
+use Lyn\Auth;
+use Lyn\Context;
+
+// Static value for the request
+Context::set('locale', 'en');
+
+// Lazy value: computed once on first read per request
+Context::define('user', static function (): ?array {
+    $u = Auth::user();
+    return $u ? ['id' => $u['id'], 'name' => $u['name'], 'role' => $u['role']] : null;
+});
 ```
 
-- The first render takes the value from `Context::set()`/`define()` if the app set one, else from the default.
-- In the browser the value lives as long as the page: it survives navigating in place (`spa`), and islands on the
-  next page start from it rather than from the server's default. A full page load starts over from the server.
-  To keep it longer, save it with a server function (into the session or the database) and set it again with
-  `Context::define()`.
-- The rules of `state()` apply: declare it at the top of the component and change it only in event handlers.
-  The name is a plain string (`'cart'`, `'ui.theme'`). The value must be JSON (scalars and arrays).
+Read it from any component or server function on the server (never sent to the browser unless used in `context()` or reactive markup):
+
+```php
+$locale = Context::get('locale', 'en');
+$user = Context::get('user');
+```
+
+---
+
+## 2. Shared Reactive State Across Islands (`context()`)
+
+Inside any `.lyn` component, `$var = context('name', $default)` behaves like `state()`, except **every island on the page naming `'name'` shares the exact same reactive value**.
+
+```php
+// ui/Pages/Layout.lyn
+function Layout(mixed $children = null): mixed
+{
+    $cart = context('cart', []);
+    $count = array_sum($cart);
+
+    return (
+        <div>
+            <header>
+                <a href="/">Shop</a>
+                <span class="badge">Cart ({$count})</span>
+            </header>
+            <main>{$children}</main>
+        </div>
+    );
+}
+```
+
+```php
+// ui/Pages/Products/Show.lyn
+function Show(string $sku): mixed
+{
+    $cart = context('cart', []);
+
+    return (
+        <section>
+            <h1>Product {$sku}</h1>
+            <button onClick={() => $cart[$sku] = ($cart[$sku] ?? 0) + 1}>
+                Add to Cart
+            </button>
+        </section>
+    );
+}
+```
+
+When the user clicks **Add to Cart** inside `Show`, the badge in `Layout` updates immediately — even though they are separate islands.
+
+### Lifecycle & Rules
+- **Initial value**: reads from `Context::set()` / `Context::define()` on the server if defined; otherwise uses the component's `$default`.
+- **SPA persistence**: in the browser, `context()` values live for the lifetime of the document and survive SPA navigation between pages. A full page load resets from the server.
+- **Long-term persistence**: to persist across reloads, save changes in a server function (session or DB) and re-hydrate via `Context::define()`.
+- **Top-level only**: declare `context()` at the top level of a component, mutate only in event handlers, and keep values JSON-serializable (scalars and arrays).
+
+---
+
+## 3. Access Control Policies (`serverOnly`, `allow`, `guard`, `strict`)
+
+Prevent sensitive server values (API keys, internal tenant secrets, admin flags) from accidentally leaking into browser components using `Context::policy()` or `Context::define()` options:
+
+```php
+use Lyn\Context;
+
+// 1. Server-only: throws if any component tries to bind it via context('stripe_secret')
+Context::set('stripe_secret', env('STRIPE_SECRET'));
+Context::serverOnly('stripe_secret');
+
+// 2. Allowlist specific components (supports namespace prefixes)
+Context::allow('admin_metrics', ['App\\Ui\\Pages\\Admin\\']);
+
+// 3. Dynamic runtime guard per component
+Context::guard('billing_summary', fn (string $component): bool => Auth::can('billing'));
+
+// 4. Strict mode: deny every undeclared context key by default
+Context::strict(true);
+```
+
+| Policy | Behavior |
+| --- | --- |
+| `Context::serverOnly($key)` | Readable via `Context::get()` in PHP, blocked from browser `context()` bindings |
+| `Context::allow($key, $components)` | Only listed components or namespace prefixes may read `$key` via `context()` |
+| `Context::guard($key, $fn)` | Calls `$fn(string $componentName): bool` before exposing `$key` |
+| `Context::strict(true)` | Requires every `context()` key to be explicitly registered via `set()` or `define()` |

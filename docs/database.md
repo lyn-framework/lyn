@@ -162,3 +162,37 @@ $post->tags()->attach([$tagA->getKey(), $tagB->getKey()]); // deduplicates autom
 $post->tags()->detach($tagA->getKey());
 $post->tags()->sync([$tagB->getKey(), $tagC->getKey()]);   // transactional replace
 ```
+
+---
+
+## Performance & Concurrency Best Practices
+
+### Lazy Connections (`Db::register()`) & SQLite WAL Mode
+In PHP-FPM, `Db::connect()` opens PDO immediately on every request. Prefer `Db::register()` in `bootstrap.php` so endpoints that don't query the database (like `/api/ping` or static pages) pay **zero** PDO overhead:
+
+```php
+use Lyn\Db\Db;
+
+// Opens PDO lazily on first query (WAL mode is persistent in SQLite headers and enabled once by Migrator)
+Db::register('sqlite:' . __DIR__ . '/storage/app.sqlite');
+
+// Named secondary connection (e.g. isolate durable Queue or Live events from main app writes)
+Db::register('sqlite:' . __DIR__ . '/storage/queue.sqlite', name: 'queue');
+```
+
+### Race-Safe Transactions (`BEGIN IMMEDIATE` + `lockForUpdate()`)
+For concurrent millisecond mutations (wallet transfers, inventory decrements, seat reservations):
+
+```php
+Db::transaction(function () use ($accountId, $amount): void {
+    $acc = Db::table('accounts')->where('id', $accountId)->lockForUpdate()->first();
+    if ((int) $acc['balance'] < $amount) {
+        throw new \Lyn\Runtime\RpcError('Insufficient funds', 422);
+    }
+    Db::table('accounts')->where('id', $accountId)->decrement('balance', $amount);
+}, immediate: true);
+```
+
+- On **SQLite**, `immediate: true` issues `BEGIN IMMEDIATE` (acquiring the write lock up front so two simultaneous transactions serialize cleanly instead of throwing `SQLITE_BUSY` deadlocks).
+- On **MySQL / PostgreSQL**, `lockForUpdate()` emits `SELECT ... FOR UPDATE`.
+- Nested `Db::transaction()` calls automatically use SQL `SAVEPOINT`s.

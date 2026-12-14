@@ -1,48 +1,71 @@
 # Lyn Studio & Dev Error Page
 
-**Lyn Studio** is a zero-dependency developer management UI served at `/_lyn/studio` whenever you run `lyn serve` (or enable `$app->hot()`).
+**Lyn Studio** is a built-in, zero-dependency developer management UI served at `/_lyn/studio` whenever you run `lyn serve` (or enable `$app->hot()`). It includes a dark/light theme toggle, syntax-highlighted code inspection, and live project telemetry.
 
 ```bash
-php bin/lyn serve examples/coop
+vendor/bin/lyn serve
 # App:           http://127.0.0.1:8080
 # Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
 ```
 
-## Tabs in Lyn Studio
+---
 
-1. **Overview**
-   - PHP version, navigation mode, counts of pages, JSON endpoints, server functions, DB tables, and recent errors.
-   - Loaded `.env` variables with sensitive keys (`SECRET`, `KEY`, `PASSWORD`, `TOKEN`, `AUTH`, `DSN`) automatically masked.
-2. **Routes & RPC Playground**
-   - Lists every page, JSON endpoint, and server function with its HTTP method, parameter signature, and `#[Auth]` / `#[RateLimit]` / `#[Middleware]` attributes.
-   - Built-in **RPC Playground** to invoke any server function (`POST /_lyn/rpc`) with JSON arguments and inspect status, latency, and response body.
-3. **Auth & Middleware**
-   - **Account Impersonation**: shows the active user (`SIGNED IN` / `IMPERSONATING` / `GUEST`), lists discoverable accounts (passwords stripped), and switches sessions with one click — or restores your original session with **Stop Impersonating**.
-   - **Global HTTP Middleware Stack**: displays middlewares registered via `$app->use(...)` in execution order.
-   - **Route & RPC Middleware Matrix**: filterable (`All`, `Protected`, `Public`, `Pages`, `Endpoints`, `RPC`) audit table showing every route's attributes and whether it is protected by `#[Auth]`.
-   - **Built-in Middlewares & Guards** reference.
-4. **Database & Migrations**
-   - Lists all tables, row counts, and columns; click **Browse** on any table to inspect rows.
-   - Interactive **SQL Query Runner** (read-only `SELECT`/`PRAGMA`/`EXPLAIN` by default; write queries require explicitly checking *Allow write queries*).
-   - Live migration status table with one-click **Run Migrations** and **Rollback Last Batch**.
-5. **Profiler & SQL**
-   - Live ring-buffer timeline of recent HTTP requests, RPC calls, status codes, durations, executed SQL queries (with timings), and errors across requests.
-6. **Diagnostics (`lyn check`)**
-   - Runs `$project->check()` on demand and displays every compile, type, or route problem with `file:line:column`.
+## Sections in Lyn Studio
+
+### 1. Overview & Environment
+- Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
+- **Last Compile Speed**: shows the exact duration (`ms`) and file count of the most recent compile run.
+- **Environment Inspector**: displays loaded `.env` variables with sensitive keys (`SECRET`, `KEY`, `PASSWORD`, `TOKEN`, `AUTH`, `DSN`) automatically redacted.
+
+### 2. Routes, RPC Playground & Microservices
+- Lists every page, JSON endpoint, and `#[Server]` function with its HTTP method, typed parameter signature, and attached `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, and `#[Service]` attributes.
+- **Interactive RPC Playground**: invoke any server function (`POST /_lyn/rpc`) directly from Studio with JSON arguments and inspect the HTTP status, latency, and formatted response body.
+- **Microservices Tab**: shows the current node identity (`Mesh::selfName()`) and every registered remote service, replica count, URL, and signing status.
+
+### 3. Auth & Middleware
+- **Account Impersonation (Dev Only)**: displays the active session (`SIGNED IN` / `IMPERSONATING` / `GUEST`), lists discoverable accounts from your `users` table (with password hashes stripped), and lets you switch identities with one click — or restore your original session via **Stop Impersonating**.
+- **Global HTTP Middleware Stack**: lists middlewares registered via `$app->use(...)` in execution order.
+- **Route & RPC Middleware Matrix**: filterable (`All`, `Protected`, `Public`, `Pages`, `Endpoints`, `RPC`) security audit table showing which routes are protected by `#[Auth]`.
+
+### 4. Database, Migrations & Queue Monitor
+- **Table Browser**: lists every table, row count, and column schema; click any table in the sidebar to browse paginated rows.
+- **SQL Query Runner**: executes read-only `SELECT` / `PRAGMA` / `EXPLAIN` queries by default; write statements (`INSERT`/`UPDATE`/`DELETE`/`DROP`) are blocked unless you explicitly check **Allow write queries**.
+- **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
+- **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).
+
+### 5. UI Library, Online Explorer & CRUD Generator
+- **Built-in UI Kit**: browse and install built-in components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) directly into your project.
+- **Online Component Explorer**: browse community components from `lyn-framework/components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
+- **CRUD Generator**: generate full-stack database CRUD pages from any Model or field list right from the browser.
+- **Export / Install Bundles**: export your own `.lyn` components as portable `lyn-ui/v1` JSON bundles.
+
+### 6. Live Request & SQL Profiler
+- Ring-buffer timeline of recent HTTP requests and RPC calls showing status code, total duration, route match, redacted headers, `Lyn\Context` values, response size, and every executed SQL query with individual timings.
+
+### 7. Diagnostics (`lyn check`)
+- Runs `$project->check()` on demand and displays every compile, type, or route problem with exact `file:line:column` locations.
+
+---
 
 ## Dev Error Page
 
-When an unhandled runtime exception occurs under `$app->hot()`, Lyn renders an interactive dark-mode error page that:
-- Maps compiled cache paths back to your original `.lyn` file and line number.
-- Highlights the source code snippet around the crash.
-- Shows the full stack trace, executed SQL queries, and request headers (with `Cookie`, `Authorization`, and `X-CSRF-Token` redacted).
-- Returns structured JSON instead when the client sends `Accept: application/json` or `X-Lyn-Rpc: 1`.
+When an unhandled exception occurs under `$app->hot()`, Lyn renders an interactive error page that:
+- Maps compiled `.lyn-cache` paths back to your original `.lyn` file and line number.
+- Highlights the source code around the crash.
+- Shows the stack trace, executed SQL queries, and request headers (with `Cookie`, `Authorization`, and `X-CSRF-Token` redacted).
+- Automatically returns structured JSON instead of HTML when the client sends `Accept: application/json` or `X-Lyn-Rpc: 1`.
 
-## Security
+---
 
-- **Disabled in production by default**: `/_lyn/studio` returns `404` unless `$app->hot()` or `$app->studio($guard)` is explicitly called.
-- **Guarded opt-in**: if you enable Studio in staging, pass an access guard:
+## Security & Staging Access
+
+- **Disabled in production by default**: `/_lyn/studio` returns `404` unless `$app->hot()` or `$app->studio($guard)` is explicitly enabled.
+- **Localhost-only by default**: without a custom guard, Studio rejects non-loopback client IPs with `403`.
+- **Staging opt-in with custom guard**:
   ```php
+  use Lyn\Auth;
+  use Lyn\Http\Request;
+
   $app->studio(guard: fn (Request $req): bool => Auth::can('admin'));
   ```
-- **CSRF & cross-site hardening**: all mutating Studio API calls (`migrations/run`, `migrations/rollback`, `db/query`, `profiler/clear`, `impersonation/start`, `impersonation/stop`) require `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.
+- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.

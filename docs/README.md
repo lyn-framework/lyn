@@ -1,22 +1,25 @@
 # Lyn documentation
 
-They are also a site, at [lyn-framework.github.io/lyn](https://lyn-framework.github.io/lyn/), published from `main` by `.github/workflows/docs.yml`.
-To read it locally, run `php bin/lyn serve docs/site` and open http://127.0.0.1:8080.
+Live site & interactive demos: [lynphp.com](https://lynphp.com/docs).
 
 ## Start here
 
 - [Getting started](getting-started.md): try the examples, then build a first page.
-- [Components, state and server functions](components.md): the rules, and what runs where.
+- [Common Snippets & Cookbook](snippets.md): copy-paste recipes for forms, auth, transactions, ORM, `live()`, queues, `--split`, context, z-index, and JSON APIs.
+- [Components, state and server functions](components.md): the rules, local handlers, and what runs where.
 - [PHP in the browser](php-in-the-browser.md): which PHP runs in the browser, and how it keeps PHP's behaviour.
 
 ## Building apps
 
-- [Pages and navigation](pages.md): file-based URLs, `#[Route]`, layouts, SSR then SPA.
+- [Pages and navigation](pages.md): file-based URLs, `#[Route]`, nested layouts, SSR then SPA.
 - [JSON endpoints](endpoints.md): `#[Route]` on a function, for mobile apps, partners and scripts.
-- [Database, Migrations & ORM](database.md): `Db`, hardened `Query` builder, `Schema`, `Migrator`, and `Model` ORM with N+1-free eager loading.
+- [Database, Migrations & ORM](database.md): lazy `Db::register()`, hardened `Query` builder, `BEGIN IMMEDIATE`, `Schema`, `Migrator`, and `Model` ORM with N+1-free eager loading.
+- [Durable Job Queue & Progress](queue.md): `dispatch()`, `Queue`, `$job->progress()`, `job_progress()`, CLI workers, and Studio Queue Monitor.
+- [Realtime `live()` Subscriptions](live.md): 1-arg `live(list_orders())`, row-scoped channels, APCu fast path, ETag `304`, `BroadcastChannel`, and SSE Push Hub.
+- [Microservices & `--split` Mode](microservices.md): `#[Service]`, `lyn serve --split --replicas 2`, `lyn split:plan`, round-robin failover, and isolated workers.
 - [Config, Validation, Auth & Middleware](auth-and-middleware.md): `.env`, `validate()`, `Session`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, `Cors`.
-- [Lyn Studio & Dev Error Page](studio.md): `/_lyn/studio` management UI (RPC playground, Account Impersonation, Middleware matrix, DB/Migrations, SQL profiler, Diagnostics).
-- [Context](context.md): values every component can reach, and state every island shares.
+- [Lyn Studio & Dev Error Page](studio.md): `/_lyn/studio` management UI (RPC playground, Account Impersonation, Queue Monitor, Online Component Explorer, Middleware matrix, DB/Migrations, SQL profiler, Diagnostics).
+- [Context](context.md): server-side values with access policies, and `context()` reactive state shared across islands.
 - [Projects: many files, many people](projects.md): `lyn.json`, namespaces, cross-file checks.
 - [Lyn for large teams](teams.md): folder ownership, reviewing server functions, CI.
 - [Hot reloading](hot-reloading.md): updates that keep state, the `lyn-hmr` binary, and how fast it is.

@@ -1,7 +1,8 @@
-# Pages and navigation
+# Pages, Layouts & Navigation
 
-A `Pages` folder in the first source folder (`ui/Pages`, `resources/lyn/Pages` in Laravel) turns its
-components into pages. The file is the URL, and the component is named like its file:
+A `Pages` folder inside your first source directory (`ui/Pages`, or `resources/lyn/Pages` in Laravel) automatically maps `.lyn` files to URLs.
+
+## File-Based Routing
 
 | File | Component | URL |
 | --- | --- | --- |
@@ -9,57 +10,119 @@ components into pages. The file is the URL, and the component is named like its 
 | `Pages/AboutUs.lyn` | `AboutUs()` | `/about-us` |
 | `Pages/Products/Index.lyn` | `Index(string $sort = 'name')` | `/products`, `/products?sort=price` |
 | `Pages/Products/Show.lyn` | `Show(string $sku)` | `/products/show/{sku}` |
-| any file | `#[Route('/products/{sku}')] Product(string $sku)` | `/products/{sku}` |
+| Any `.lyn` file | `#[Route('/p/{sku}')] Product(string $sku)` | `/p/{sku}` |
 
-- **Props come from the URL.** Required parameters become path segments; optional ones are read from the query
-  string. Values are converted to the declared type (`int`, `float`, `bool`, `string`; `array` from the query
-  only): `/u/seven` doesn't match `User(int $id)`, and a malformed query value falls back to the default.
-- **`#[Route('/path/{param}')]`** (`use Lyn\Route;`) gives any component a URL of your choosing, inside the
-  pages folder or not. Every `{param}` must be a parameter, and every required parameter must be in the path.
-  On a lowercase function it makes a [JSON endpoint](endpoints.md) instead.
-- **`Layout.lyn`** (`Layout(mixed $children = null)`) wraps every page in its folder and the folders below.
-  Layouts nest: `Pages/Layout.lyn` around `Pages/Blog/Layout.lyn` around the post.
-- **`NotFound.lyn`** in the pages folder renders, with status 404, for URLs no page matches.
-- **Literal segments win over parameters**: `/blog/draft` beats `/blog/{slug}`. Two pages wanting the same URL,
-  a page file declaring a different component, and similar mistakes are reported by `lyn check`.
-
-Inside a page or layout, `Lyn\Page` sets what belongs to the whole document:
+### Typed Route & Query Parameters
+- **Required parameters** become path segments; **optional parameters** (with defaults) are read from the query string.
+- Values are coerced to their declared PHP type (`int`, `float`, `bool`, `string`, and `array` for query params). `/orders/abc` will not match `Order(int $id)`.
+- Literal segments always take priority over dynamic `{param}` segments (`/blog/new` beats `/blog/{slug}`).
+- Duplicate routes or mismatched component names are caught immediately by `lyn check`.
 
 ```php
-Page::title("Post: {$slug}");                  // the page's title wins over its layouts'
-Page::head('<meta name="description" content="...">');  // raw HTML for <head>, deduplicated
-Page::status(410);
-Page::redirect('/login');                       // stops rendering; 302 (or pass a status)
-$post = find_post($slug) ?? Page::notFound();   // stops rendering; shows NotFound with 404
-Page::url('Post', ['slug' => 'hello']);         // '/blog/hello'; names resolve like PHP names
-Page::path();                                   // '/blog/hello'
+<?php
+
+namespace App\Ui\Pages\Products;
+
+use Lyn\Db\Db;
+use Lyn\Page;
+use Lyn\Route;
+
+#[Route('/products/{slug}')]
+function Show(string $slug, string $tab = 'overview'): mixed
+{
+    $product = Db::table('products')->where('slug', $slug)->first() ?? Page::notFound();
+    Page::title($product['name'] . ' — Store');
+
+    return (
+        <article>
+            <h1>{$product['name']}</h1>
+            <p>Active tab: {$tab}</p>
+        </article>
+    );
+}
 ```
 
-## SSR, then SPA
+---
 
-`"navigation"` in `lyn.json` picks how links behave:
+## Nested Layouts & `NotFound.lyn`
 
-- **`"spa"` (default):** the first request is a normal server-rendered page, so it works without JavaScript and
-  search engines see everything. After that, a click on a same-site link fetches the next page, and the browser
-  swaps in only what changed: whatever is inside the deepest layout both pages share. That layout's islands keep
-  their state (an open menu stays open, a playing audio player keeps playing). Back and forward, scroll position,
-  focus (to the new page's `<h1>`), screen reader announcements, `aria-current="page"` on links to the current
-  page, and prefetching on hover are handled.
-- **`"ssr"`:** every link is a full page load. Pages without islands ship no JavaScript at all, and pages with
-  them skip the 3.0 KB that navigation takes (see [What a page downloads](php-in-the-browser.md#what-a-page-downloads)).
+- **`Layout.lyn`** (`function Layout(mixed $children = null): mixed`) wraps every page in its directory and subdirectories.
+- Layouts nest automatically: `Pages/Layout.lyn` wraps `Pages/Admin/Layout.lyn`, which wraps `Pages/Admin/Users.lyn`.
+- **`NotFound.lyn`** in `Pages/` renders with HTTP `404` whenever no route matches (or when a page calls `Page::notFound()`).
 
-It falls back to a full page load by itself whenever a swap isn't safe: a response that isn't a Lyn page, a
-new deploy (the runtime version changed), a link with `target`, `download`, `rel="external"` or `data-reload`,
-or a modifier-key click. In event handlers, `navigate('/products?q=' . urlencode($q))` goes to another page the
-same way; `navigate($url, replace: true)` replaces the history entry, and `navigate($url, reload: true)` loads the
-whole page, so the layouts render again. Use it after signing in or out, when the header should change too:
-`navigate(signIn($email, $password), reload: true)`. JavaScript can listen for `lyn:navigate` (cancelable) and `lyn:navigated` on `document`, and
-`html[data-lyn-loading]` is set while a page loads, for a progress style.
-
-Standalone, `public/index.php` is the whole app (see [examples/site](../examples/site)):
+> **Important:** Do **not** return `<html>`, `<head>`, or `<body>` tags from `Layout.lyn`. Lyn renders the outer HTML document shell itself — use `Page::title()` and `Page::head()` to inject `<head>` tags.
 
 ```php
-\Lyn\Http\App::fromConfig(__DIR__ . '/../lyn.json')->run();
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+
+function Layout(mixed $children = null): mixed
+{
+    Page::title('My Lyn App');
+    Page::head('<meta name="description" content="Built with Lyn PHP">');
+    Page::head('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
+
+    return (
+        <div class="shell">
+            <nav>
+                <a href="/">Home</a>
+                <a href="/products">Products</a>
+            </nav>
+            <main>{$children}</main>
+        </div>
+    );
+}
 ```
 
-In Laravel each page becomes a route behind the `web` middleware: see [Lyn in Laravel](laravel.md#pages).
+---
+
+## Document Control (`Lyn\Page`)
+
+| Call | Effect |
+| --- | --- |
+| `Page::title('Orders')` | Sets `<title>` (child page overrides parent layouts) |
+| `Page::head('<meta ...>')` | Injects raw HTML into `<head>` (automatically deduplicated) |
+| `Page::status(410)` | Sets the HTTP response status code |
+| `Page::redirect('/login', 302)` | Stops rendering and sends a redirect |
+| `Page::notFound()` | Stops rendering and renders `NotFound.lyn` with HTTP `404` |
+| `Page::url('Show', ['slug' => 'hat'])` | Generates a typed URL from a component name |
+| `Page::path()` | Returns the current request path (e.g. `'/products/hat'`) |
+
+---
+
+## SSR + Seamless SPA Navigation
+
+Configure `"navigation"` in `lyn.json`:
+
+- **`"spa"` (default)**:
+  - The initial request is full server-rendered HTML (works without JS, full SEO).
+  - Subsequent same-origin link clicks fetch the next page and swap only the deepest changed layout slot.
+  - Shared layout islands keep their client state (open menus, search inputs, audio players stay intact).
+  - Handles browser Back/Forward, scroll restoration, `aria-current="page"`, focus management, and link prefetching on hover.
+- **`"ssr"`**:
+  - Every link is a standard full-page navigation. Static pages ship **0 bytes of JavaScript**.
+
+### Programmatic Navigation (`navigate()`)
+
+Inside any event handler:
+
+```php
+// SPA navigation
+<button onClick={() => navigate('/products?q=' . urlencode($query))}>Search</button>
+
+// Replace history entry (no Back button clutter)
+<button onClick={() => navigate('/step/2', replace: true)}>Next</button>
+
+// Full page reload (use after sign-in / sign-out so layouts re-render)
+<button onClick={async () => { await sign_out(); navigate('/login', reload: true); }}>
+    Sign Out
+</button>
+```
+
+### Opting Links Out & Loading Indicator
+- Add `data-reload`, `target="_blank"`, `download`, or `rel="external"` to any `<a>` tag to force a full page load.
+- While an SPA navigation is in flight, Lyn sets `html[data-lyn-loading]` so you can style a top progress bar in CSS.
+- Browser JS can listen for `lyn:navigate` (cancelable) and `lyn:navigated` events on `document`.

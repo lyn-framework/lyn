@@ -1,47 +1,114 @@
-# The `lyn` command
+# CLI & Scaffolding (`lyn`)
 
-Commands take a project (a directory, or a `lyn.json`; the current directory's by default) or a single file.
+Every command works against a Lyn project (`lyn.json` in the current directory or passed as `[target]`) or a single `.lyn` file. Both `--flag=value` and `--flag value` styles are supported.
+
+## Command Reference
+
+| Command | Description |
+| --- | --- |
+| `lyn new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn application with chosen starter preset |
+| `lyn serve [target] [--port 8080] [--split] [--replicas N] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
+| `lyn check [target] [--format=text\|github\|json]` | Static-check every `.lyn` file for compile, type, and route problems (CI-ready) |
+| `lyn list [target] [--json]` | List pages, JSON endpoints, components, and server functions |
+| `lyn migrate [target]` | Run pending database migrations |
+| `lyn migrate:status [target]` | Show applied and pending migrations |
+| `lyn migrate:rollback [target] [--steps 1]` | Roll back the last migration batch(es) |
+| `lyn queue:work [target] [--queue default] [--stop-when-empty]` | Run a durable background job worker |
+| `lyn queue:status [target]` | Show pending, delayed, reserved, and failed job counts |
+| `lyn queue:failed [target]` | List dead-lettered failed jobs |
+| `lyn queue:retry [id\|--all]` | Re-queue a failed job or all failed jobs |
+| `lyn split:plan [target] [--port 8080] [--replicas 1]` | Generate worker commands & `LYN_SPLIT_SERVICES` env for production microservices |
+| `lyn make <Folder/Name> [target] [--island]` | Generate a new `.lyn` component |
+| `lyn make:model <Name> [target] [--migration]` | Generate an ActiveRecord ORM model (and optional migration) |
+| `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList) |
+| `lyn make:migration <name> [target]` | Create a timestamped migration file |
+| `lyn ui:list \| ui:add \| ui:export \| ui:install` | Manage built-in & shareable `.lyn` UI components |
+| `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze production cache, or wipe `.lyn-cache` |
+| `lyn compile <file.lyn> [--out-php=...] [--out-js=...]` | Inspect compiled PHP and JS for a single `.lyn` file |
+| `lyn build [target] [--out dist]` | Static HTML + JS export (no PHP server) |
+| `lyn hmr [install]` | Check or install the `lyn-hmr` push hot-reload binary |
+
+---
+
+## Starter Presets (`lyn new`)
+
+Pick the right starting point for your project:
 
 ```bash
-# Scaffold a Lyn app (presets: default full-stack, --minimal, --api, --saas)
-./bin/lyn new my-app
-./bin/lyn new my-site --minimal
-./bin/lyn new my-api --api
-./bin/lyn new my-saas --saas
+# Default full-stack app (SQLite, migrations, Auth, Validation, Dashboard, Lyn Studio)
+vendor/bin/lyn new my-app
 
-# Every problem in every file, with file:line:column; exit code 1 if any.
-# --format=github turns them into annotations on the pull request; --format=json for other tools.
-./bin/lyn check examples/team-app
+# Ultra-lean static/interactive site (0 DB, minimal footprint)
+vendor/bin/lyn new my-site --minimal
 
-# Pages and their URLs, JSON endpoints, components with their props, and every server function with the
-# handlers that call it
-./bin/lyn list examples/site
+# JSON REST API starter (health check, rate limiting, auth, CRUD endpoints)
+vendor/bin/lyn new my-api --api
 
-# Development server: hot reloading (saved files update open pages, which keep their state), Lyn Studio UI
-# at /_lyn/studio, dev error page, server function errors in the browser console, and source maps to .lyn files.
-# A project with pages or endpoints is served whole, with public/ for static files; otherwise --root=App is
-# rendered at /.
-./bin/lyn serve examples/site --port=8080
-
-# Database migrations
-./bin/lyn migrate
-./bin/lyn migrate:status
-./bin/lyn migrate:rollback --steps=1
-
-# Generators: component, ORM model (with optional migration), migration
-./bin/lyn make Cart/LineItem examples/team-app --island
-./bin/lyn make:model Post --migration
-./bin/lyn make:migration create_posts_table
-
-# Production: compile everything and freeze the cache; clear to undo
-./bin/lyn cache examples/team-app
-./bin/lyn clear examples/team-app
-
-# Show the PHP and JavaScript one file compiles to
-./bin/lyn compile examples/app.lyn
-
-# Static build into dist/
-./bin/lyn build examples/app.lyn --out=dist --root=App --title="Lyn Showcase"
+# SaaS starter (multi-page layout, billing/settings skeleton, auth guards, migrations)
+vendor/bin/lyn new my-saas --saas
 ```
 
-A static build has no PHP behind it, so server function calls in it fail. `build` warns when there are any.
+---
+
+## Development Server & `--split` Microservices
+
+```bash
+# Standard dev server with hot reload + Lyn Studio at /_lyn/studio
+vendor/bin/lyn serve --port 8080
+
+# Custom host/port (e.g. LAN testing)
+vendor/bin/lyn serve --host 0.0.0.0 --port 8989
+
+# Disable hot reload or force polling instead of push HMR
+vendor/bin/lyn serve --no-hot
+vendor/bin/lyn serve --poll
+
+# Auto-spawn isolated workers for every #[Service('...')] function
+vendor/bin/lyn serve --split --replicas 2 --port 8080
+
+# Run a single isolated microservice node
+vendor/bin/lyn serve --service billing --port 8081
+```
+
+---
+
+## Generators & CRUD Scaffolding
+
+```bash
+# Create an interactive island component
+vendor/bin/lyn make Components/SearchBar --island
+
+# Create a Model + matching migration
+vendor/bin/lyn make:model Invoice --migration
+
+# Generate a full-stack CRUD page with auth guard and virtualized scrolling
+vendor/bin/lyn make:crud Task --fields="title:string,priority:int,done:bool" --virtual --auth
+
+# Install built-in UI components or share custom bundles
+vendor/bin/lyn ui:list
+vendor/bin/lyn ui:add DataTable
+vendor/bin/lyn ui:export ui/Components/DataTable.lyn
+vendor/bin/lyn ui:install DataTable.lyn-ui.json
+```
+
+---
+
+## CI Checks & Production Deployment
+
+Add `lyn check` to your GitHub Actions workflow to catch compile, type, and route collisions on every pull request:
+
+```yaml
+- name: Check Lyn templates & routes
+  run: vendor/bin/lyn check --format=github
+```
+
+Before starting PHP-FPM or your production workers, precompile and freeze the cache so production requests never scan `.lyn` source directories:
+
+```bash
+# Production build step
+vendor/bin/lyn clear
+vendor/bin/lyn cache
+vendor/bin/lyn migrate
+```
+
+> Note: `lyn build` produces a static HTML/JS bundle with no PHP backend. If any event handler calls a server function, `build` prints a warning because RPC calls require a running PHP endpoint.

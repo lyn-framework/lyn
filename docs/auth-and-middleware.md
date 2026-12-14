@@ -129,3 +129,67 @@ function create_order(int $itemId): array { ... }
 ```
 
 Any invokable class or callable matching `function (Request $request, Closure $next): Response` can be used as middleware.
+
+### Writing a Custom Middleware Class
+
+```php
+<?php
+
+namespace App\Middleware;
+
+use Closure;
+use Lyn\Auth;
+use Lyn\Http\Request;
+use Lyn\Http\Response;
+
+final class AuditLog
+{
+    public function __invoke(Request $request, Closure $next): Response
+    {
+        $start = hrtime(true);
+        $response = $next($request);
+        $ms = round((hrtime(true) - $start) / 1e6, 2);
+
+        $userId = Auth::id() ?? 'guest';
+        error_log("[audit] {$request->method} {$request->path} -> {$response->status} ({$ms}ms) user={$userId}");
+
+        return $response;
+    }
+}
+```
+
+### Authorization Gates (`Auth::define()`)
+
+Register reusable ability gates in `bootstrap.php` and enforce them with `#[Auth('ability')]`:
+
+```php
+use Lyn\Auth;
+
+Auth::define('manage-billing', static fn (array $user): bool =>
+    in_array($user['role'] ?? '', ['owner', 'treasurer'], true)
+);
+
+// Enforced automatically on pages, JSON endpoints, and server functions:
+#[Auth('manage-billing')]
+function refund_invoice(int $invoiceId): array
+{
+    return ['refunded' => $invoiceId];
+}
+```
+
+### Structured Validation Error Payload (HTTP 422)
+
+When `validate($data, $rules)` fails inside a JSON endpoint or server function, Lyn returns HTTP `422` with per-field messages:
+
+```json
+{
+  "ok": false,
+  "error": "Validation failed",
+  "data": {
+    "errors": {
+      "email": ["The email field must be a valid email address."],
+      "password": ["The password field must be at least 8 characters."]
+    }
+  }
+}
+```
