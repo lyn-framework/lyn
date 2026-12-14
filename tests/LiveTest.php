@@ -35,6 +35,7 @@ final class LiveTest
 
             $this->testChannelAuthorization();
             $this->testWatchTableAndCursor();
+            $this->testRetentionAndHubTokens();
             $this->testQueueProgressPublishesLive();
             $this->testComponentCompilationSsrAndEndpoint();
         } finally {
@@ -132,6 +133,45 @@ final class LiveTest
         $removed = Live::prune(0, null, $now + 10);
         Assert::same(5, $removed, 'prune removes expired events');
         Assert::same([], Live::since(['orders'], 0)['events']);
+    }
+
+    private function testRetentionAndHubTokens(): void
+    {
+        // Negative retention rejected
+        try {
+            Live::setRetention(-5);
+            Assert::true(false, 'negative retention must throw');
+        } catch (InvalidArgumentException) {
+            Assert::true(true);
+        }
+
+        // Auto-pruning removes expired events during publish when throttle window elapses
+        Live::setRetention(30);
+        $base = 1_800_000_000;
+        Live::publish('metrics', ['v' => 1], 'change', null, $base);
+        Live::publish('metrics', ['v' => 2], 'change', null, $base + 100);
+        $remaining = Live::since(['metrics'], 0)['events'];
+        Assert::same(1, count($remaining), 'auto-prune removed expired event on publish');
+        Assert::same(['v' => 2], $remaining[0]['payload']);
+        Live::prune(0, null, $base + 500);
+        Live::setRetention(3600);
+
+        // Hub token signing & verification
+        Assert::same(null, Live::hubConnectionFor(['orders']), 'no hub connection when hub unset');
+        Live::useHub('https://live.example.com/', 'super-secret-key');
+        Assert::same('https://live.example.com', Live::hubUrl(), 'hubUrl trims trailing slash');
+
+        $token = Live::signToken(['orders', 'job:5'], ttlSeconds: 60, now: $base);
+        Assert::same(['orders', 'job:5'], Live::verifyToken($token, now: $base + 30), 'valid token verifies');
+        Assert::same(null, Live::verifyToken($token, now: $base + 120), 'expired token rejected');
+        Assert::same(null, Live::verifyToken($token . 'tampered', now: $base + 10), 'tampered token rejected');
+
+        $conn = Live::hubConnectionFor(['orders']);
+        Assert::same('https://live.example.com', $conn['hub'] ?? null);
+        Assert::true(is_string($conn['token'] ?? null) && str_contains($conn['token'], '.'));
+
+        Live::useHub(null);
+        Assert::same(null, Live::hubUrl());
     }
 
     private function testQueueProgressPublishesLive(): void
@@ -246,6 +286,24 @@ LYN);
             Assert::same(1, count($data['events'] ?? []), '1 new event since cursor');
             Assert::same('orders', $data['events'][0]['channel'] ?? null);
             Assert::true(($data['cursor'] ?? 0) > $c, 'returned cursor advanced');
+
+            // Idle poll with matching ETag returns 304 Not Modified (0 body)
+            $etag = $ok->headers['ETag'] ?? '';
+            Assert::true(str_starts_with($etag, 'W/"live-'), 'ETag header present');
+            $notMod = $app->handle('GET', Live::PATH . '?channels=orders&since=' . $data['cursor'], [
+                'if-none-match' => $etag,
+            ]);
+            Assert::same(304, $notMod->status, 'idle poll with matching ETag returns 304');
+            Assert::same('', $notMod->body, '304 response has empty body');
+
+            // When hub is configured, /_lyn/live returns hub + signed token for SSE upgrade
+            Live::useHub('https://hub.lynphp.com', 'hub-secret');
+            $withHub = $app->handle('GET', Live::PATH . '?channels=orders&since=' . $data['cursor']);
+            Assert::same(200, $withHub->status);
+            $hubData = json_decode($withHub->body, true);
+            Assert::same('https://hub.lynphp.com', $hubData['hub'] ?? null, 'hub URL returned for SSE upgrade');
+            Assert::same(['orders'], Live::verifyToken((string) ($hubData['token'] ?? '')), 'signed hub token valid');
+            Live::useHub(null);
 
             // Verify auto-registered RPC works for refresh
             $rpc = $app->handle('POST', '/_lyn/rpc', [

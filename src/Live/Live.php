@@ -40,6 +40,9 @@ final class Live
     private static ?string $hubUrl = null;
     private static ?string $hubSecret = null;
 
+    private static int $retentionSeconds = 3600;
+    private static int $lastAutoPruneAt = 0;
+
     private static bool $suppressNotify = false;
 
     /** Sets the DB connection name used for `_lyn_live_events` (default: 'default'). */
@@ -62,6 +65,82 @@ final class Live
     public static function hubUrl(): ?string
     {
         return self::$hubUrl;
+    }
+
+    /**
+     * Returns `{hub, token}` for browser SSE upgrade if both hub URL and secret are configured, else `null`.
+     *
+     * @param list<string> $channels
+     * @return array{hub: string, token: string}|null
+     */
+    public static function hubConnectionFor(array $channels, int $ttlSeconds = 300): ?array
+    {
+        if (self::$hubUrl === null || self::$hubSecret === null || self::$hubSecret === '') {
+            return null;
+        }
+        return [
+            'hub' => self::$hubUrl,
+            'token' => self::signToken($channels, $ttlSeconds),
+        ];
+    }
+
+    /** Sets how long (seconds) live events are retained before automatic pruning (default: 3600s; 0 disables auto-prune). */
+    public static function setRetention(int $seconds): void
+    {
+        if ($seconds < 0) {
+            throw new InvalidArgumentException('Retention seconds must be >= 0');
+        }
+        self::$retentionSeconds = $seconds;
+    }
+
+    /**
+     * Signs a short-lived HMAC-SHA256 subscription token for an external Push Hub (e.g. Go/Limer SSE server),
+     * authorizing the holder to subscribe only to the listed $channels without calling PHP on every message.
+     *
+     * @param list<string> $channels
+     */
+    public static function signToken(array $channels, int $ttlSeconds = 300, ?int $now = null): string
+    {
+        if (self::$hubSecret === null || self::$hubSecret === '') {
+            throw new InvalidArgumentException('Live::useHub($url, $secret) must be configured with a non-empty secret to sign hub tokens');
+        }
+        $ts = $now ?? time();
+        $payload = json_encode([
+            'channels' => array_values(array_unique($channels)),
+            'exp' => $ts + max(10, $ttlSeconds),
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $b64 = rtrim(strtr(base64_encode($payload), '+/', '-_'), '=');
+        $sig = rtrim(strtr(base64_encode(hash_hmac('sha256', $b64, self::$hubSecret, true)), '+/', '-_'), '=');
+        return $b64 . '.' . $sig;
+    }
+
+    /**
+     * Verifies a signed hub token and returns its authorized channel list, or `null` if invalid/expired.
+     *
+     * @return list<string>|null
+     */
+    public static function verifyToken(string $token, ?int $now = null): ?array
+    {
+        if (self::$hubSecret === null || self::$hubSecret === '' || !str_contains($token, '.')) {
+            return null;
+        }
+        [$b64, $sig] = explode('.', $token, 2);
+        $expected = rtrim(strtr(base64_encode(hash_hmac('sha256', $b64, self::$hubSecret, true)), '+/', '-_'), '=');
+        if (!hash_equals($expected, $sig)) {
+            return null;
+        }
+        $json = base64_decode(strtr($b64, '-_', '+/'), true);
+        if ($json === false) {
+            return null;
+        }
+        $data = json_decode($json, true);
+        if (!is_array($data) || !isset($data['exp'], $data['channels']) || !is_array($data['channels'])) {
+            return null;
+        }
+        if ((int) $data['exp'] < ($now ?? time())) {
+            return null;
+        }
+        return array_values(array_map('strval', $data['channels']));
     }
 
     /**
@@ -234,9 +313,19 @@ final class Live
                 'payload' => $encoded,
                 'created_at' => $ts,
             ]);
+            if (self::$retentionSeconds > 0 && ($ts - self::$lastAutoPruneAt) >= 60) {
+                self::$lastAutoPruneAt = $ts;
+                Db::statement(
+                    'DELETE FROM "' . self::EVENTS_TABLE . '" WHERE "created_at" <= ?',
+                    [$ts - self::$retentionSeconds],
+                    $conn,
+                );
+            }
         } finally {
             self::$suppressNotify = false;
         }
+
+        self::cacheCursor($conn, $clean, $id);
 
         if (self::$hubUrl !== null) {
             self::notifyHub($id, $clean, $event, $payload);
@@ -247,20 +336,32 @@ final class Live
 
     /**
      * Returns the current highest event cursor ID (0 if no events or table not yet created).
-     * Never creates tables eagerly.
+     * Uses APCu when available to avoid hitting the database; never creates tables eagerly.
      */
     public static function latestCursor(?string $connection = null): int
     {
         $conn = $connection ?? self::$connection;
+        if (self::hasApcu()) {
+            $ok = false;
+            $cached = \apcu_fetch("lyn:live:{$conn}:cursor", $ok);
+            if ($ok && is_int($cached)) {
+                return $cached;
+            }
+        }
         if (!Db::hasConnection($conn) || !Schema::hasTable(self::EVENTS_TABLE, $conn)) {
             return 0;
         }
         $row = Db::selectOne('SELECT MAX("id") AS m FROM "' . self::EVENTS_TABLE . '"', [], $conn);
-        return (int) ($row['m'] ?? 0);
+        $cursor = (int) ($row['m'] ?? 0);
+        if (self::hasApcu()) {
+            \apcu_store("lyn:live:{$conn}:cursor", $cursor, 3600);
+        }
+        return $cursor;
     }
 
     /**
      * Fetches events for $channels with `id > $afterId`.
+     * When APCu is enabled, returns immediately with 0 DB queries if no requested channel changed since $afterId.
      *
      * @param list<string> $channels
      * @return array{cursor: int, events: list<array{id: int, channel: string, event: string, payload: mixed, createdAt: int}>}
@@ -269,8 +370,22 @@ final class Live
     {
         $conn = $connection ?? self::$connection;
         $channels = array_values(array_unique(array_filter(array_map('trim', $channels), static fn (string $c): bool => $c !== '')));
-        if ($channels === [] || !Db::hasConnection($conn) || !Schema::hasTable(self::EVENTS_TABLE, $conn)) {
-            return ['cursor' => max(0, $afterId), 'events' => []];
+        $after = max(0, $afterId);
+        if ($channels === []) {
+            return ['cursor' => $after, 'events' => []];
+        }
+
+        // Fast path: if APCu knows the global cursor hasn't moved past $after, skip DB entirely
+        if (self::hasApcu()) {
+            $ok = false;
+            $globalCursor = \apcu_fetch("lyn:live:{$conn}:cursor", $ok);
+            if ($ok && is_int($globalCursor) && $globalCursor <= $after) {
+                return ['cursor' => $after, 'events' => []];
+            }
+        }
+
+        if (!Db::hasConnection($conn) || !Schema::hasTable(self::EVENTS_TABLE, $conn)) {
+            return ['cursor' => $after, 'events' => []];
         }
 
         $placeholders = implode(', ', array_fill(0, count($channels), '?'));
@@ -279,11 +394,11 @@ final class Live
             'SELECT "id", "channel", "event", "payload", "created_at" FROM "' . self::EVENTS_TABLE . '"'
             . ' WHERE "id" > ? AND "channel" IN (' . $placeholders . ')'
             . ' ORDER BY "id" ASC LIMIT ' . $limit,
-            array_merge([max(0, $afterId)], $channels),
+            array_merge([$after], $channels),
             $conn,
         );
 
-        $cursor = max(0, $afterId);
+        $cursor = $after;
         $events = [];
         foreach ($rows as $row) {
             $id = (int) $row['id'];
@@ -330,7 +445,23 @@ final class Live
         self::$ensured = [];
         self::$hubUrl = null;
         self::$hubSecret = null;
+        self::$retentionSeconds = 3600;
+        self::$lastAutoPruneAt = 0;
         self::$suppressNotify = false;
+    }
+
+    private static function hasApcu(): bool
+    {
+        return function_exists('apcu_enabled') && \apcu_enabled();
+    }
+
+    private static function cacheCursor(string $conn, string $channel, int $id): void
+    {
+        if (!self::hasApcu()) {
+            return;
+        }
+        \apcu_store("lyn:live:{$conn}:cursor", $id, 3600);
+        \apcu_store("lyn:live:{$conn}:ch:{$channel}", $id, 3600);
     }
 
     private static function compilePattern(string $pattern): string

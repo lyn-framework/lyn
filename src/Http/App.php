@@ -182,7 +182,8 @@ final class App
         }
     }
 
-    private function handleLive(string $method, string $uri): Response
+    /** @param array<string, string> $headers lowercase names */
+    private function handleLive(string $method, string $uri, array $headers = []): Response
     {
         if (strtoupper($method) !== 'GET') {
             return Response::json(['error' => 'Method Not Allowed'], 405, ['Allow' => 'GET']);
@@ -209,7 +210,23 @@ final class App
         }
 
         $since = isset($query['since']) && is_numeric($query['since']) ? max(0, (int) $query['since']) : 0;
-        return Response::json(Live::since($channels, $since));
+        $data = Live::since($channels, $since);
+        $hub = Live::hubConnectionFor($channels);
+        $etag = 'W/"live-' . $data['cursor'] . '"';
+
+        if ($hub === null && $data['events'] === [] && ($headers['if-none-match'] ?? null) === $etag) {
+            return new Response(304, [
+                'ETag' => $etag,
+                'Cache-Control' => 'no-store',
+            ], '');
+        }
+
+        if ($hub !== null) {
+            $data['hub'] = $hub['hub'];
+            $data['token'] = $hub['token'];
+        }
+
+        return Response::json($data, 200, ['ETag' => $etag]);
     }
 
     /** @return array<string, mixed>|null */
@@ -262,7 +279,7 @@ final class App
             return $this->rpc(new RpcRequest(strtoupper($method), $headers, $body));
         }
         if ($path === Live::PATH) {
-            return $this->handleLive($method, $uri);
+            return $this->handleLive($method, $uri, $headers);
         }
         if ($this->hmr !== null && $path === Hmr::PATH) {
             return $this->hmr->response();
