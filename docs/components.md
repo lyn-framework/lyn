@@ -266,3 +266,279 @@ $replies = state([]);
 
 Like other handlers it can change state and call server functions. Attributes it sets on its element are kept when
 the markup around it re-renders.
+
+---
+
+## Local Handler Functions Inside Components
+
+Instead of writing long inline callbacks inside JSX attributes, declare reusable event handlers inside your component as arrow functions, closures, or named PHP functions — and pass them directly (`onClick={inc}` or `onClick={$reset}`):
+
+```php
+<?php
+
+namespace App\Ui\Components;
+
+function Counter(int $step = 1): mixed
+{
+    $current = state(0);
+    $double = $current * 2;
+    $increase = () => $current += $step;
+
+    // Named local function (can even call other local handlers!)
+    function inc(): void
+    {
+        $increase();
+    }
+
+    $reset = fn () => $current = 0;
+
+    return (
+        <section>
+            <p>Current: <strong>{$current}</strong> · Double: {$double}</p>
+            <button onClick={inc}>+{$step}</button>
+            <button onClick={$reset}>Reset</button>
+        </section>
+    );
+}
+```
+
+Async local handlers work the same way (`async function save(): void { ... }` or `$save = async (e) => { ... };`).
+
+---
+
+## Derived & Computed State
+
+Any variable assigned once from `state()` (using pure PHP expressions or browser-supported functions) is automatically recomputed in the browser whenever its inputs change:
+
+```php
+function CartSummary(float $taxRate = 0.08): mixed
+{
+    $items = state([
+        ['name' => 'Coffee', 'price' => 14.50, 'qty' => 2],
+        ['name' => 'Mug', 'price' => 18.00, 'qty' => 1],
+    ]);
+
+    $subtotal = array_sum(array_map(fn ($i) => $i['price'] * $i['qty'], $items));
+    $tax = $subtotal * $taxRate;
+    $total = $subtotal + $tax;
+
+    return (
+        <aside>
+            <p>Subtotal: ${number_format($subtotal, 2)}</p>
+            <p>Tax: ${number_format($tax, 2)}</p>
+            <p><strong>Total: ${number_format($total, 2)}</strong></p>
+        </aside>
+    );
+}
+```
+
+---
+
+## Passing Reactive State to Child Components
+
+Pass reactive state or derived values as regular props — whenever `$current` changes in the parent, `<CounterBadge />` re-renders automatically in the browser:
+
+```php
+function CounterBadge(string $label, int $count, int $double): mixed
+{
+    return (
+        <span class="badge">
+            {$label}: <strong>{$count}</strong> (2× = {$double})
+        </span>
+    );
+}
+
+function DashboardWidget(): mixed
+{
+    $current = state(0);
+    $double = $current * 2;
+
+    return (
+        <div>
+            <button onClick={() => $current++}>Increment</button>
+            <CounterBadge label="Clicks" count={$current} double={$double} />
+        </div>
+    );
+}
+```
+
+---
+
+## Controlled Forms: Text, Select, Checkbox & Submit
+
+Handle inputs with `value` + `onInput` (or `checked` + `onChange` for checkboxes/selects), and prevent full page reloads in `onSubmit` with `e.preventDefault()`:
+
+```php
+function save_profile(string $name, string $role, bool $newsletter): array
+{
+    $clean = validate(
+        ['name' => $name, 'role' => $role],
+        ['name' => 'required|min:2|max:80', 'role' => 'required|in:member,staff,admin'],
+    );
+    return ['saved' => true, 'name' => $clean['name'], 'newsletter' => $newsletter];
+}
+
+function ProfileForm(): mixed
+{
+    $name = state('');
+    $role = state('member');
+    $newsletter = state(true);
+    $saving = state(false);
+    $error = state('');
+    $notice = state('');
+
+    $submit = async (e) => {
+        e.preventDefault();
+        $saving = true;
+        $error = '';
+        $notice = '';
+        try {
+            $res = await save_profile($name, $role, $newsletter);
+            $notice = 'Saved profile for ' . $res['name'];
+        } catch ($err) {
+            $error = $err['message'] ?? 'Could not save profile';
+        }
+        $saving = false;
+    };
+
+    return (
+        <form onSubmit={$submit}>
+            <label>
+                Name
+                <input type="text" value={$name} onInput={(e) => $name = e.target.value} />
+            </label>
+
+            <label>
+                Role
+                <select value={$role} onChange={(e) => $role = e.target.value}>
+                    <option value="member">Member</option>
+                    <option value="staff">Staff</option>
+                    <option value="admin">Admin</option>
+                </select>
+            </label>
+
+            <label>
+                <input type="checkbox" checked={$newsletter} onChange={(e) => $newsletter = e.target.checked} />
+                Subscribe to updates
+            </label>
+
+            <button type="submit" disabled={$saving}>
+                {$saving ? 'Saving...' : 'Save Changes'}
+            </button>
+
+            {$error !== '' ? <p class="error">{$error}</p> : null}
+            {$notice !== '' ? <p class="ok">{$notice}</p> : null}
+        </form>
+    );
+}
+```
+
+---
+
+## Array & List State Patterns (Add, Toggle, Filter, Remove)
+
+```php
+function TaskBoard(): mixed
+{
+    $tasks = state([
+        ['id' => 1, 'title' => 'Write tests', 'done' => true],
+        ['id' => 2, 'title' => 'Deploy v0.6', 'done' => false],
+    ]);
+    $draft = state('');
+    $filter = state('all'); // 'all' | 'open' | 'done'
+
+    $visible = array_values(array_filter($tasks, fn ($t) =>
+        $filter === 'all' || ($filter === 'done' ? $t['done'] : !$t['done'])
+    ));
+
+    $add = (e) => {
+        e.preventDefault();
+        $clean = trim($draft);
+        if ($clean === '') return;
+        $tasks = [...$tasks, ['id' => count($tasks) + 1, 'title' => $clean, 'done' => false]];
+        $draft = '';
+    };
+
+    return (
+        <section>
+            <form onSubmit={$add}>
+                <input value={$draft} onInput={(e) => $draft = e.target.value} placeholder="New task..." />
+                <button type="submit">Add</button>
+            </form>
+
+            <div>
+                <button onClick={() => $filter = 'all'}>All</button>
+                <button onClick={() => $filter = 'open'}>Open</button>
+                <button onClick={() => $filter = 'done'}>Done</button>
+            </div>
+
+            <ul>
+                {array_map(fn ($t) => (
+                    <li key={$t['id']}>
+                        <input
+                            type="checkbox"
+                            checked={$t['done']}
+                            onChange={() => $tasks = array_map(
+                                fn ($x) => $x['id'] === $t['id'] ? [...$x, 'done' => !$x['done']] : $x,
+                                $tasks,
+                            )}
+                        />
+                        <span>{$t['title']}</span>
+                        <button onClick={() => $tasks = array_values(array_filter($tasks, fn ($x) => $x['id'] !== $t['id']))}>
+                            ×
+                        </button>
+                    </li>
+                ), $visible)}
+            </ul>
+        </section>
+    );
+}
+```
+
+---
+
+## Tabs & Stacked Modals (with Z-Index Manager)
+
+Use `z_index()`, `z_index_next()`, and `z_index_release()` to stack modals, drawers, popovers, and toasts cleanly across SSR and the browser without hardcoded `z-index: 9999` conflicts:
+
+```php
+function TabsAndModal(): mixed
+{
+    $tab = state('details');
+    $open = state(false);
+    $modalZ = state(z_index('modal'));
+
+    $openModal = () => {
+        $modalZ = z_index_next('modal');
+        $open = true;
+    };
+
+    $closeModal = () => {
+        z_index_release('modal', $modalZ);
+        $open = false;
+    };
+
+    return (
+        <div>
+            <div>
+                <button class={$tab === 'details' ? 'active' : ''} onClick={() => $tab = 'details'}>Details</button>
+                <button class={$tab === 'activity' ? 'active' : ''} onClick={() => $tab = 'activity'}>Activity</button>
+                <button onClick={$openModal}>Confirm Action</button>
+            </div>
+
+            {$tab === 'details'
+                ? <p>Overview and specification details.</p>
+                : <p>Recent audit trail entries.</p>}
+
+            {$open ? (
+                <div style={"position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:" . $modalZ}>
+                    <div class="dialog">
+                        <h3>Confirm?</h3>
+                        <button onClick={$closeModal}>Close</button>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+```
