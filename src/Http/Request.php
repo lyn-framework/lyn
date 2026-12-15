@@ -26,6 +26,33 @@ final class Request
     /** @var array<string, mixed> */
     public readonly array $form;
 
+    /** @var array<string, string> */
+    public readonly array $cookies;
+
+    /** @var list<string>|null set by trustProxies(); null: LYN_TRUSTED_PROXIES from the environment */
+    private static ?array $trustedProxies = null;
+
+    /** The visitor's address a verified mesh call carried (see meshClient()), or null */
+    private static ?string $meshClient = null;
+
+    /**
+     * The path of a request target: '/blog/post?page=2' is '/blog/post'.
+     *
+     * Not parse_url(): it reads a target that starts with '//' as a host and a path, so '//a//evil.com/' would
+     * be the path '//evil.com/' (and the trailing-slash redirect sent browsers to evil.com) and '//x/admin'
+     * would be '/admin'. Here everything before the query is the path, as the browser sent it. Only an
+     * absolute-form target ('http://host/path', which HTTP/1.1 servers must accept) has its host left out.
+     */
+    public static function pathOf(string $uri): string
+    {
+        $path = substr($uri, 0, strcspn($uri, '?#'));
+        if (preg_match('#^[a-z][a-z0-9+.-]*://#i', $path) === 1) {
+            $parsed = parse_url($path, PHP_URL_PATH);
+            $path = is_string($parsed) ? $parsed : '';
+        }
+        return str_starts_with($path, '/') ? $path : '/' . $path;
+    }
+
     /**
      * @param array<string, mixed> $query
      * @param array<string, string> $headers
@@ -40,21 +67,23 @@ final class Request
         public readonly array $query = [],
         array $headers = [],
         public readonly string $body = '',
-        public readonly array $cookies = [],
+        array $cookies = [],
         public readonly string $ip = '127.0.0.1',
         array $attributes = [],
         array $files = [],
         array $form = [],
     ) {
         $this->method = strtoupper($method);
-        $path = (string) (parse_url($uri, PHP_URL_PATH) ?? '/');
-        $this->path = $path === '' ? '/' : $path;
+        $this->path = self::pathOf($uri);
         $normalized = [];
         foreach ($headers as $k => $v) {
             $normalized[strtolower($k)] = $v;
         }
         $this->headers = $normalized;
         $this->attributes = $attributes;
+        // Without cookies given, they are the Cookie header's: middleware that reads a session or an API
+        // cookie then sees the request's own, wherever the Request was built
+        $this->cookies = $cookies === [] && isset($normalized['cookie']) ? self::parseCookies($normalized['cookie']) : $cookies;
 
         $normFiles = [];
         foreach ($files as $k => $v) {
@@ -119,7 +148,7 @@ final class Request
             }
         }
 
-        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        $ip = self::clientIp();
         $files = self::normalizePhpFiles($_FILES);
         $form = $_POST;
 
@@ -225,7 +254,7 @@ final class Request
                 if ($fm[1] === '' && $content === '') {
                     continue;
                 }
-                $files[$cleanName][] = UploadedFile::fake($fm[1] !== '' ? $fm[1] : 'upload.bin', $content, $partMime);
+                $files[$cleanName][] = UploadedFile::fromBytes($fm[1] !== '' ? $fm[1] : 'upload.bin', $content, $partMime);
             } elseif ($isList) {
                 $fields[$cleanName][] = $content;
             } else {
@@ -283,6 +312,30 @@ final class Request
         return $this->headers[strtolower($name)] ?? $default;
     }
 
+    /**
+     * Whether the visitor reached the app over HTTPS: PHP says so (the HTTPS server variable), or the request
+     * came from a trusted proxy (trustProxies(), LYN_TRUSTED_PROXIES) whose X-Forwarded-Proto says https.
+     * From anyone else X-Forwarded-Proto is ignored, as X-Forwarded-For is in clientIp().
+     */
+    public function isSecure(): bool
+    {
+        $https = $_SERVER['HTTPS'] ?? null;
+        if (is_string($https) && $https !== '' && strtolower($https) !== 'off') {
+            return true;
+        }
+        $proto = $this->header('x-forwarded-proto');
+        $trusted = self::trustedProxies();
+        if ($proto === null || $trusted === []) {
+            return false;
+        }
+        $peer = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if (!in_array('*', $trusted, true) && !self::ipInRanges($peer, $trusted)) {
+            return false;
+        }
+        // The proxy nearest the visitor writes first; that hop is the one the visitor used
+        return strtolower(trim(explode(',', $proto)[0])) === 'https';
+    }
+
     public function bearerToken(): ?string
     {
         $auth = $this->header('authorization');
@@ -319,6 +372,180 @@ final class Request
         }
     }
 
+    /**
+     * Whether a browser says this request comes from another site, the way server functions check it:
+     * Sec-Fetch-Site other than same-origin or none, or an Origin (including "null") whose host and port aren't
+     * the Host header's. A request with neither header (curl, another server) isn't: only browsers carry a
+     * visitor's cookies to a site on another site's behalf.
+     */
+    public function isCrossSite(): bool
+    {
+        $site = $this->header('sec-fetch-site');
+        if ($site !== null && !in_array(strtolower(trim($site)), ['same-origin', 'none'], true)) {
+            return true;
+        }
+        $origin = $this->header('origin');
+        if ($origin === null) {
+            return false;
+        }
+        $parts = parse_url($origin);
+        if (!is_array($parts) || !isset($parts['host'])) {
+            return true; // "null" (sandboxed frames, data: URLs) and anything else that names no site
+        }
+        $scheme = strtolower($parts['scheme'] ?? 'http');
+        $defaultPort = $scheme === 'https' ? 443 : 80;
+        $originHost = strtolower($parts['host']) . ':' . ($parts['port'] ?? $defaultPort);
+        $host = strtolower(trim((string) $this->header('host')));
+        if ($host === '') {
+            return true;
+        }
+        if (preg_match('/:\d+$/', $host) !== 1 || (str_starts_with($host, '[') && preg_match('/\]:\d+$/', $host) !== 1)) {
+            $host .= ':' . $defaultPort;
+        }
+        return $originHost !== $host;
+    }
+
+    /**
+     * Believes X-Forwarded-For from these proxies (addresses or CIDR ranges, '10.0.0.0/8'), so that the
+     * address rate limits and logs use is the visitor's, not the proxy's. '*' trusts whichever address
+     * connected, for hosts whose proxies' addresses aren't known; then only the last address in the header
+     * is believed. `LYN_TRUSTED_PROXIES` in .env does the same, comma-separated.
+     *
+     * @param list<string> $proxies
+     */
+    public static function trustProxies(array $proxies): void
+    {
+        self::$trustedProxies = array_values(array_filter(array_map('trim', $proxies), static fn (string $p): bool => $p !== ''));
+    }
+
+    /** Forgets trustProxies() (for tests): LYN_TRUSTED_PROXIES is read again. */
+    public static function resetTrustedProxies(): void
+    {
+        self::$trustedProxies = null;
+    }
+
+    /**
+     * The visitor's address: $peer (REMOTE_ADDR by default), or, when $peer is a trusted proxy, the address
+     * X-Forwarded-For names for the request it forwarded. Without trusted proxies, always $peer: anyone can
+     * send X-Forwarded-For, so believing it from anyone would let a client choose its own address.
+     */
+    public static function clientIp(?string $peer = null, ?string $forwardedFor = null): string
+    {
+        // On a service node, during a call the gateway signed: the visitor it was made for, not the gateway
+        if (self::$meshClient !== null) {
+            return self::$meshClient;
+        }
+        $peer ??= (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        $forwardedFor ??= isset($_SERVER['HTTP_X_FORWARDED_FOR']) && is_string($_SERVER['HTTP_X_FORWARDED_FOR'])
+            ? $_SERVER['HTTP_X_FORWARDED_FOR'] : null;
+        $trusted = self::trustedProxies();
+        if ($trusted === [] || $forwardedFor === null || trim($forwardedFor) === '') {
+            return $peer;
+        }
+        if (!in_array('*', $trusted, true) && !self::ipInRanges($peer, $trusted)) {
+            return $peer;
+        }
+        // Each proxy adds the address it was connected from at the end, so read from the right: the first
+        // address that isn't one of ours is the visitor. Whatever is left of it, the visitor wrote.
+        $client = $peer;
+        foreach (array_reverse(explode(',', $forwardedFor)) as $hop) {
+            $ip = self::bareIp(trim($hop));
+            if ($ip === null) {
+                break;
+            }
+            $client = $ip;
+            if (!self::ipInRanges($ip, $trusted)) {
+                break;
+            }
+        }
+        return $client;
+    }
+
+    /**
+     * Sets the visitor's address for the rest of a service call (null ends it). ServerRegistry calls it on an
+     * isolated node with the address in the gateway's signed service token, so rate limits and anything else
+     * that reads clientIp() count per visitor, not per gateway. The token is checked first: only the gateway
+     * can choose this address. An invalid address is ignored.
+     *
+     * @internal
+     */
+    public static function meshClient(?string $ip): void
+    {
+        self::$meshClient = $ip !== null && filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : null;
+    }
+
+    /** @return list<string> */
+    private static function trustedProxies(): array
+    {
+        if (self::$trustedProxies !== null) {
+            return self::$trustedProxies;
+        }
+        foreach ([\Lyn\Config\Env::get('LYN_TRUSTED_PROXIES'), getenv('LYN_TRUSTED_PROXIES')] as $list) {
+            if (is_string($list) && trim($list) !== '') {
+                return array_values(array_filter(array_map('trim', explode(',', $list)), static fn (string $p): bool => $p !== ''));
+            }
+        }
+        return [];
+    }
+
+    /** '1.2.3.4', '1.2.3.4:5678', '[::1]:80' and '::1' => the address alone; null for anything else ('unknown') */
+    private static function bareIp(string $value): ?string
+    {
+        if (preg_match('/^\[([^\]]+)\](?::\d+)?$/', $value, $m) === 1) {
+            $value = $m[1];
+        } elseif (preg_match('/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/', $value, $m) === 1) {
+            $value = $m[1];
+        }
+        return filter_var($value, FILTER_VALIDATE_IP) !== false ? $value : null;
+    }
+
+    /** @param list<string> $ranges addresses and CIDR ranges ('*' matches nothing here) */
+    private static function ipInRanges(string $ip, array $ranges): bool
+    {
+        $bin = @inet_pton($ip);
+        if ($bin === false) {
+            return false;
+        }
+        foreach ($ranges as $range) {
+            [$net, $bits] = str_contains($range, '/') ? explode('/', $range, 2) : [$range, null];
+            $netBin = @inet_pton($net);
+            if ($netBin === false || strlen($netBin) !== strlen($bin)) {
+                continue;
+            }
+            $bits = $bits === null ? strlen($bin) * 8 : (int) $bits;
+            $bytes = intdiv($bits, 8);
+            if (substr($bin, 0, $bytes) !== substr($netBin, 0, $bytes)) {
+                continue;
+            }
+            $rest = $bits % 8;
+            if ($rest === 0) {
+                return true;
+            }
+            $mask = (0xFF << (8 - $rest)) & 0xFF;
+            if ((ord($bin[$bytes]) & $mask) === (ord($netBin[$bytes]) & $mask)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 'a=1; b=two%20words' => ['a' => '1', 'b' => 'two words'], as PHP fills $_COOKIE */
+    private static function parseCookies(string $header): array
+    {
+        $cookies = [];
+        foreach (explode(';', $header) as $pair) {
+            $eq = strpos($pair, '=');
+            if ($eq === false) {
+                continue;
+            }
+            $name = trim(substr($pair, 0, $eq));
+            if ($name !== '' && !isset($cookies[$name])) {
+                $cookies[$name] = urldecode(trim(substr($pair, $eq + 1)));
+            }
+        }
+        return $cookies;
+    }
+
     public function withAttribute(string $key, mixed $value): self
     {
         $clone = clone $this;
@@ -329,5 +556,11 @@ final class Request
     public function attribute(string $key, mixed $default = null): mixed
     {
         return $this->attributes[$key] ?? $default;
+    }
+
+    /** @return array<string, mixed> every attribute middleware set with withAttribute() */
+    public function attributes(): array
+    {
+        return $this->attributes;
     }
 }

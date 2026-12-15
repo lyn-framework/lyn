@@ -677,7 +677,7 @@ final class Analyzer
      */
     private function phpLint(string $php): array
     {
-        $proc = proc_open([PHP_BINARY, '-l'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $proc = proc_open([PhpCli::binary(), '-l'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (!is_resource($proc)) {
             return [null, null];
         }

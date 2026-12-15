@@ -82,8 +82,8 @@ return [
         'inject' => true,
 
         // Send components' browser code readable, each component its own script with a source map, so
-        // DevTools lists the .lyn files and stops on their lines. The maps hold the .lyn sources, server
-        // code included: never in production.
+        // DevTools lists the .lyn files and stops on their lines. The maps hold the source of the components
+        // and functions the code came from, server code in them included: never in production.
         'debug' => env('LYN_DEBUG', env('APP_DEBUG', false)),
     ],
 

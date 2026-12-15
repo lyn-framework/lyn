@@ -7,6 +7,7 @@ declare(strict_types=1);
  *
  *   php tests/run.php                   # all of them
  *   php tests/run.php Compiler Parity   # those whose names contain one of these words
+ *   php tests/run.php QueueTest         # the same as Queue
  */
 
 require_once dirname(__DIR__) . '/src/Autoloader.php';
@@ -26,6 +27,8 @@ usort($names, static function (string $a, string $b) use ($order): int {
     return [$ia === false ? PHP_INT_MAX : $ia, $a] <=> [$ib === false ? PHP_INT_MAX : $ib, $b];
 });
 $only = array_values(array_filter(array_slice($argv ?? [], 1), static fn(string $a): bool => !str_starts_with($a, '-')));
+// A full suite name works too: DatabaseDriversTest selects DatabaseDrivers (names here have no Test suffix)
+$only = array_map(static fn(string $a): string => preg_replace('/(?<=.)Test$/', '', $a) ?? $a, $only);
 if ($only !== []) {
     $names = array_values(array_filter($names, static function (string $name) use ($only): bool {
         foreach ($only as $word) {

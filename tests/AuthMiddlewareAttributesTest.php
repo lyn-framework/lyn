@@ -93,6 +93,43 @@ final class AuthMiddlewareAttributesTest
         Assert::same('nosniff', $resp->headers['X-Content-Type-Options'] ?? null, 'SecurityHeaders applied');
         Assert::same('https://app.test', $resp->headers['Access-Control-Allow-Origin'] ?? null, 'Cors header applied');
 
+        // Baseline CSP always; HSTS only over HTTPS (PHP's HTTPS, or a trusted proxy's X-Forwarded-Proto)
+        $ok = static fn (Request $r): Response => Response::text('ok');
+        $server = $_SERVER;
+        try {
+            unset($_SERVER['HTTPS']);
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.5';
+            $plain = Pipeline::run(new Request('GET', '/'), [new SecurityHeaders()], $ok);
+            Assert::same("base-uri 'self'; object-src 'none'; frame-ancestors 'self'", $plain->headers['Content-Security-Policy'] ?? null);
+            Assert::true(!isset($plain->headers['Strict-Transport-Security']), 'no HSTS over plain HTTP');
+            $spoofed = Pipeline::run(new Request('GET', '/', [], ['X-Forwarded-Proto' => 'https']), [new SecurityHeaders()], $ok);
+            Assert::true(!isset($spoofed->headers['Strict-Transport-Security']), 'X-Forwarded-Proto from anyone is ignored');
+
+            $_SERVER['HTTPS'] = 'on';
+            $tls = Pipeline::run(new Request('GET', '/'), [new SecurityHeaders()], $ok);
+            Assert::same('max-age=31536000', $tls->headers['Strict-Transport-Security'] ?? null, 'HSTS over HTTPS');
+            $_SERVER['HTTPS'] = 'off';
+            Assert::true(!isset(Pipeline::run(new Request('GET', '/'), [new SecurityHeaders()], $ok)->headers['Strict-Transport-Security']), "HTTPS=off isn't HTTPS");
+
+            unset($_SERVER['HTTPS']);
+            Request::trustProxies(['10.0.0.0/8']);
+            $_SERVER['REMOTE_ADDR'] = '10.0.0.2';
+            $proxied = Pipeline::run(new Request('GET', '/', [], ['X-Forwarded-Proto' => 'https, http']), [new SecurityHeaders()], $ok);
+            Assert::same('max-age=31536000', $proxied->headers['Strict-Transport-Security'] ?? null, "a trusted proxy's X-Forwarded-Proto");
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.5';
+            Assert::true(!isset(Pipeline::run(new Request('GET', '/', [], ['X-Forwarded-Proto' => 'https']), [new SecurityHeaders()], $ok)->headers['Strict-Transport-Security']), 'but not from an untrusted address');
+
+            // The app's own headers win, in any case; '' leaves a header out
+            $own = Pipeline::run(new Request('GET', '/'), [new SecurityHeaders(['X-Frame-Options' => ''])],
+                static fn (): Response => new Response(200, ['content-security-policy' => "default-src 'self'"], 'ok'));
+            Assert::same("default-src 'self'", $own->headers['content-security-policy'] ?? null);
+            Assert::true(!isset($own->headers['Content-Security-Policy']), 'not added twice in another case');
+            Assert::true(!isset($own->headers['X-Frame-Options']), "'' leaves a default out");
+        } finally {
+            $_SERVER = $server;
+            Request::resetTrustedProxies();
+        }
+
         $preflight = Pipeline::run(
             new Request('OPTIONS', '/api', [], ['Origin' => 'https://app.test']),
             [new Cors(allowedOrigins: ['https://app.test'])],

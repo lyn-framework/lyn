@@ -8,6 +8,10 @@
   the browser and everything that reads it updates.
 - **The component body runs on the server.** You can call any PHP function, database query, or ORM model directly at the top of a component to render HTML or seed `state()` / `live()`. Functions called only during server rendering stay private and are never exposed over HTTP.
 - **Event handlers run in the browser — and automatically call PHP on the server when needed.** State updates (`$count++`) run locally in the browser; calling a `.lyn` PHP function (like `saveNote($text)`) from `onClick` / `onSubmit` automatically sends its arguments to PHP over typed RPC and waits for the result — no `async`, no `await`, and no API route needed.
+- **Event attributes are written `onClick`, not `onclick`.** On an element, `on` with a lowercase name and a
+  `{...}` value (`onclick={$x}`, `ONCLICK={...}`) is a compile error: it isn't a handler, and it would render the
+  value as inline JavaScript in the page, where escaping doesn't help. A quoted value (`onclick="history.back()"`)
+  is your own code and stays allowed, as do a component's props (`<Status online={true} />`).
 - **`call()` wraps external client calls & file uploads with reactive state.** `[$data, $status, $error, $loading, $run, $progress] = call('https://api.example.com/items', initial: [])` handles external HTTP requests, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions with automatic loading/error/status tracking, race protection, and abort-on-unmount — zero `async`/`await`.
 - **A function markup calls runs in the browser when it can, on the server when it can't.** `{pluralize($n,
   'item')}` is compiled to JavaScript; `{priceOf($qty)}`, which reads the database, runs on the server, and the
@@ -67,6 +71,49 @@ What happens to each piece:
 | `$initial` inside a handler | Its server value is sent with the page, because the handler reads it |
 
 Functions used only in server-rendered markup are never sent to the browser and can't be called over HTTP.
+
+## What reaches the browser
+
+Whatever browser code needs is in the page, and anyone who loads the page can read it (view the source, or
+`<script type="application/json" data-pe-state>`):
+
+- the value of each `state()`, `context()` and `live()` variable;
+- the values that handlers and markup that updates in the browser read from the component body or its
+  parameters, such as `$initial` in the example above;
+- the results of the server functions such markup calls.
+
+A value is in the page as soon as browser code reads it, even in a branch that rarely runs:
+`onClick={() => $debug ? log($apiKey) : null}` puts `$apiKey` in every page. Keep secrets (API keys, tokens,
+`env()` values) out of browser code: read them in a server function the handler calls, which runs on the server.
+
+**Only what browser code reads is sent.** When it reads a value through keys written in the code, the page gets
+just those keys:
+
+```php
+function Users(): mixed
+{
+    $rows = Db::select('SELECT * FROM users'); // id, name, email, password_hash...
+    $selected = state(0);
+    return <ul>{array_map(fn($r) => <li key={$r['id']} onClick={() => $selected = $r['id']}>{$r['name']}</li>, $rows)}</ul>;
+}
+```
+
+The page gets the `id` and `name` of each row, not `email` or `password_hash`. This works for `$user['name']` and
+`$user->name`, for the item of `array_map(fn($r) => ..., $rows)`, of a keyed list and of `foreach ($rows as $r)`,
+for `$rows[$i]['name']` (the `name` of every row), and for `count($rows)` (only its keys). An object is sent as its
+JSON (`jsonSerialize()`), so `$user->name` on a model sends its `name`.
+
+**A value used any other way is sent whole**, as the browser needs all of it: passed to a function
+(`implode(',', $user)`, `json_encode($r)`, a server function's argument), passed to a child component
+(`<Card user={$user} />`), assigned to another variable (`$x = $r`), changed in place in a handler
+(`$r['seen'] = true`), or named in `use ($r)`. When a large value is used like this, give browser code a smaller
+one: select only the columns it needs, or map the rows first:
+`$items = array_map(fn($r) => ['id' => $r['id'], 'name' => $r['name']], $rows)`.
+
+While debugging (`lyn serve`), each component's script also comes with a source map to its `.lyn` file. It carries
+the source of the components and functions the code came from; the rest of the file (server functions, other
+components) is blanked. Debug mode is for development only: in Laravel it follows `APP_DEBUG` unless `LYN_DEBUG`
+is set.
 
 ## Functions the browser can't run
 
@@ -217,6 +264,25 @@ function Todos(): mixed
 
   Read such values in the component that owns the list, and pass them as props.
 
+## Attribute values
+
+An attribute's value is escaped, and the server and the browser render it the same way:
+
+| Value | Renders as |
+| --- | --- |
+| `null`, `false` | no attribute |
+| `true` | the attribute alone (`<input required>`) |
+| any truthy value of `disabled`, `checked`, `selected`, `readonly`, `required`, `multiple`, `hidden`, `open`, `autofocus`, `novalidate` | the attribute alone |
+| `true` or `false` on `aria-*`, `draggable`, `spellcheck`, `contenteditable` | `"true"` or `"false"`: `aria-expanded={$open}`, `spellcheck={false}` |
+| an array on `style` | declarations: `style={['color' => $c, 'margin' => null]}` is `style="color:red"`. A `;`, `{` or `}` in a value is escaped, so a value can't add a declaration |
+| an array on `class` or any other attribute | a space-separated list of its values, and of its keys whose value is truthy: `class={['row', 'on' => $selected]}`, `rel={['noopener', 'nofollow' => $ugc]}` |
+
+**URLs.** `href`, `src`, `action`, `formaction`, `xlink:href`, `poster` and `cite` keep a URL only when it is
+relative (`/path`, `?q=1`, `#top`, `//host/path`) or uses `http:`, `https:`, `mailto:`, `tel:`, `sms:`, `blob:` or
+`data:image/`. Anything else, `javascript:alert(1)` first of all, renders as `about:blank`, as React does: a
+profile's website field can't run script on the page. That includes a literal `href="javascript:void(0)"`; use a
+`<button>` for an action.
+
 ## Trusted HTML: `html={...}`
 
 `{$text}` is always escaped. To show HTML you made or cleaned on the server (rendered Markdown, a sanitized
@@ -240,6 +306,10 @@ $preview = state('');
 
 It replaces the element's content only when the string changes. `grep 'html={'` finds every place a page
 outputs raw HTML.
+
+The element is marked `data-pe-html`, and what is inside it is never Lyn's: sanitizers keep `data-*` attributes,
+so `data-pe-id`, `data-pe-e` and the like in that HTML are ignored rather than hydrated as islands or given
+handlers.
 
 ## When an element appears: `onMount`
 

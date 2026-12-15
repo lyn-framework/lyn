@@ -6,7 +6,9 @@ namespace Lyn;
 
 use Attribute;
 use Closure;
+use Lyn\Auth\FileTokenRevocations;
 use Lyn\Auth\Session;
+use Lyn\Auth\TokenRevocations;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Runtime\RpcError;
@@ -53,6 +55,29 @@ final class Auth
 
     /** @var array<string, mixed>|null propagated user from a verified ServiceAuth token */
     private static ?array $propagatedUser = null;
+
+    /** @var (Closure(): ?array<string, mixed>)|null reads this request's token under useStatelessToken() */
+    private static ?Closure $statelessClaims = null;
+
+    /** The cookie useStatelessToken() reads, which logout() clears */
+    private static ?string $statelessCookie = null;
+
+    private static ?TokenRevocations $revocations = null;
+
+    /** A hash of a random password made with hash(), so a login for an unknown user costs what a real one does */
+    private static ?string $dummyHash = null;
+
+    /** The `typ` of tokens issueToken() makes and verifyToken() accepts when no type is given */
+    public const TOKEN_GENERIC = 'token';
+
+    /** The `typ` useStatelessToken() accepts as a signed-in user: issue them with type: Auth::TOKEN_ACCESS */
+    public const TOKEN_ACCESS = 'access';
+
+    /** The `typ` of the tokens Mesh signs for service-to-service calls */
+    public const TOKEN_SERVICE = 'service';
+
+    /** Seconds of clock difference between servers that verifyToken() tolerates by default */
+    public const CLOCK_LEEWAY = 30;
 
     public function __construct(
         public readonly ?string $ability = null,
@@ -121,8 +146,18 @@ final class Auth
     /** Hashes a password with Argon2id (falling back to PASSWORD_DEFAULT if unavailable). */
     public static function hash(string $password): string
     {
-        $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT;
-        return password_hash($password, $algo);
+        return password_hash($password, self::algorithm());
+    }
+
+    /** True when $hash was made with older settings than hash() uses now, so it should be made again. */
+    public static function needsRehash(string $hash): bool
+    {
+        return password_needs_rehash($hash, self::algorithm());
+    }
+
+    private static function algorithm(): string
+    {
+        return defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT;
     }
 
     public static function verify(string $password, string $hash): bool
@@ -158,17 +193,43 @@ final class Auth
 
         $user = $query->first();
         if ($user === null || !isset($user[self::$passwordColumn]) || !is_string($user[self::$passwordColumn])) {
-            // Constant-time dummy verify to mitigate user-enumeration timing attacks
-            password_verify($password, '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG');
+            // Verify against a hash made the way real ones are (same algorithm and cost), so an unknown email
+            // takes as long as a wrong password and the response time doesn't tell which accounts exist
+            self::$dummyHash ??= self::hash(bin2hex(random_bytes(16)));
+            password_verify($password, self::$dummyHash);
             return false;
         }
 
-        if (!self::verify($password, $user[self::$passwordColumn])) {
+        $hash = $user[self::$passwordColumn];
+        if (!self::verify($password, $hash)) {
             return false;
+        }
+        if (self::needsRehash($hash)) {
+            self::rehash($user, $password);
         }
 
         self::login($user);
         return true;
+    }
+
+    /**
+     * Stores a new hash after a successful login when the stored one was made with older settings (bcrypt, a
+     * lower cost), the only moment the plain password is known. A failed update must not block the login.
+     *
+     * @param array<string, mixed> $user
+     */
+    private static function rehash(array $user, string $password): void
+    {
+        if (!isset($user[self::$idColumn])) {
+            return;
+        }
+        try {
+            Db::table(self::$table)
+                ->where(self::$idColumn, $user[self::$idColumn])
+                ->update([self::$passwordColumn => self::hash($password)]);
+        } catch (\Throwable $e) {
+            error_log('[lyn] Auth: could not upgrade the password hash of user ' . $user[self::$idColumn] . ': ' . $e->getMessage());
+        }
     }
 
     /**
@@ -191,9 +252,25 @@ final class Auth
         }
     }
 
-    /** Signs out the current user and invalidates the session. */
+    /**
+     * Signs out the current user and invalidates the session. Under useStatelessToken(), it also revokes the
+     * token this request was signed in with, so it stops working everywhere that checks revocations.
+     */
     public static function logout(): void
     {
+        if (self::$statelessClaims !== null) {
+            $claims = (self::$statelessClaims)();
+            if ($claims !== null && is_string($claims['jti'] ?? null) && $claims['jti'] !== '') {
+                self::revokeToken($claims['jti'], (int) $claims['exp']);
+            }
+        }
+        if (self::$statelessCookie !== null && isset($_COOKIE[self::$statelessCookie])) {
+            // The revoked token would be sent on every request until it expires: tell the browser to drop it
+            unset($_COOKIE[self::$statelessCookie]);
+            if (PHP_SAPI !== 'cli' && PHP_SAPI !== 'phpdbg' && !headers_sent()) {
+                setcookie(self::$statelessCookie, '', ['expires' => 1, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+            }
+        }
         self::$cachedUser = null;
         self::$userLoaded = false;
         Session::invalidate();
@@ -208,13 +285,19 @@ final class Auth
     /**
      * Enables stateless HMAC-SHA256 authentication from a cookie or Authorization: Bearer header
      * (ideal for sharing user identity across microservices with zero shared session storage).
+     *
+     * Only tokens issued with type: Auth::TOKEN_ACCESS count as a signed-in user, so a password-reset or
+     * email-verification token can't be used to log in. The token's payload is the user: it is not reloaded,
+     * so a changed role only takes effect when the token expires. Revoked tokens are refused: see logout(),
+     * revokeToken() and revokeUserTokens().
      */
     public static function useStatelessToken(string $cookieName = 'lyn_token', ?string $secret = null): void
     {
         if ($secret !== null) {
             self::$secret = $secret;
         }
-        self::$currentUserResolver = static function () use ($cookieName, $secret): ?array {
+        self::$statelessCookie = $cookieName;
+        self::$statelessClaims = static function () use ($cookieName, $secret): ?array {
             $raw = null;
             if (isset($_COOKIE[$cookieName]) && is_string($_COOKIE[$cookieName]) && $_COOKIE[$cookieName] !== '') {
                 $raw = $_COOKIE[$cookieName];
@@ -225,9 +308,56 @@ final class Auth
             if ($raw === null) {
                 return null;
             }
-            return self::verifyToken($raw, $secret);
+            return self::verifyToken($raw, $secret, type: self::TOKEN_ACCESS, checkRevoked: true);
         };
+        self::$currentUserResolver = self::$statelessClaims;
         self::clearCache();
+    }
+
+    /**
+     * Revokes one token by its id (the `jti` claim every token from issueToken() has). $expiresAt is the token's
+     * `exp`: the revocation is kept until then (plus the clock leeway), after which the token is refused anyway.
+     *
+     *     $claims = Auth::verifyToken($token, type: Auth::TOKEN_ACCESS);
+     *     Auth::revokeToken($claims['jti'], $claims['exp']);
+     */
+    public static function revokeToken(string $jti, int $expiresAt): void
+    {
+        $until = $expiresAt + self::CLOCK_LEEWAY;
+        if ($jti === '' || $until < time()) {
+            return;
+        }
+        self::revocations()->put('jti:' . $jti, 1, $until);
+    }
+
+    /**
+     * Revokes every token of a user issued before now: tokens whose `sub` (or, without one, the id column of
+     * configure(), `id` by default) is $userId and that were issued before this call, to the microsecond
+     * (`iatu`; a token with only a whole-second `iat` counts as issued at the start of its second). Tokens
+     * issued after the call (a new sign-in, or the token you hand back after a password change) still work.
+     *
+     * The revocation is kept for $longestTtl seconds: make it at least the longest TTL you issue tokens with.
+     */
+    public static function revokeUserTokens(int|string $userId, int $longestTtl = 7 * 86400): void
+    {
+        $micro = self::microNow();
+        self::revocations()->put('sub:' . $userId, $micro, intdiv($micro, 1_000_000) + max(1, $longestTtl) + self::CLOCK_LEEWAY);
+    }
+
+    /** Wall-clock time in microseconds since the epoch */
+    private static function microNow(): int
+    {
+        [$usec, $sec] = explode(' ', microtime());
+        return (int) $sec * 1_000_000 + (int) round((float) $usec * 1_000_000);
+    }
+
+    /**
+     * Sets where revoked tokens are kept (null: the default, files in the system temp directory, which every
+     * PHP worker on this host shares). Several hosts need a store they share: see TokenRevocations.
+     */
+    public static function useRevocationStore(?TokenRevocations $store): void
+    {
+        self::$revocations = $store;
     }
 
     /**
@@ -333,24 +463,62 @@ final class Auth
     /**
      * Issues an HMAC-SHA256 signed stateless token (for APIs, email verification, password reset).
      *
+     * $type is stored as the `typ` claim and $audience as `aud`; verifyToken() only accepts the token when it is
+     * asked for the same type (and audience), so a token made for one purpose can't be used for another:
+     *
+     *     $link = Auth::issueToken(['sub' => $id], 3600, type: 'password-reset');
+     *     $claims = Auth::verifyToken($token, type: 'password-reset');
+     *
      * @param array<string, mixed> $payload
      */
-    public static function issueToken(array $payload, int $ttlSeconds = 3600, ?string $secret = null): string
-    {
+    public static function issueToken(
+        array $payload,
+        int $ttlSeconds = 3600,
+        ?string $secret = null,
+        string $type = self::TOKEN_GENERIC,
+        ?string $audience = null,
+    ): string {
         $key = self::resolveSecret($secret);
-        $data = $payload + ['iat' => time(), 'exp' => time() + max(1, $ttlSeconds)];
+        // The arguments win over the payload's own typ/aud, so user data put in the payload can't change them.
+        // Every token gets an id (jti), so it can be revoked on its own
+        $issued = self::microNow();
+        $iat = intdiv($issued, 1_000_000);
+        // iatu: the issue time in microseconds, so revokeUserTokens() can tell a token from just before it from
+        // one issued just after it (the new token after a password change), within the same second
+        // (a payload that sets its own iat gets the matching iatu)
+        if (is_int($payload['iat'] ?? null) && !array_key_exists('iatu', $payload)) {
+            $payload['iatu'] = $payload['iat'] * 1_000_000;
+        }
+        $data = $payload + ['iat' => $iat, 'iatu' => $issued, 'exp' => $iat + max(1, $ttlSeconds), 'jti' => bin2hex(random_bytes(16))];
+        $data['typ'] = $type;
+        unset($data['aud']);
+        if ($audience !== null) {
+            $data['aud'] = $audience;
+        }
         $encoded = self::base64UrlEncode((string) json_encode($data, JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $key, true));
         return "{$encoded}.{$sig}";
     }
 
     /**
-     * Verifies a signed token and returns its payload, or null if invalid/expired.
+     * Verifies a signed token and returns its payload, or null if it is invalid, expired, of another type, or
+     * meant for another audience.
+     *
+     * $type defaults to the type issueToken() uses by default. A token that names an audience is only accepted
+     * when $audience is the same. $leeway is how many seconds the issuing server's clock may be ahead or
+     * behind this one (applied to exp, nbf and iat). With $checkRevoked, a token revoked with revokeToken() or
+     * revokeUserTokens() is refused too (useStatelessToken() always checks).
      *
      * @return array<string, mixed>|null
      */
-    public static function verifyToken(string $token, ?string $secret = null): ?array
-    {
+    public static function verifyToken(
+        string $token,
+        ?string $secret = null,
+        string $type = self::TOKEN_GENERIC,
+        ?string $audience = null,
+        int $leeway = self::CLOCK_LEEWAY,
+        bool $checkRevoked = false,
+    ): ?array {
         $parts = explode('.', $token);
         if (count($parts) !== 2) {
             return null;
@@ -366,13 +534,86 @@ final class Auth
             return null;
         }
         $data = json_decode($raw, true);
-        if (!is_array($data)) {
+        if (!is_array($data) || !self::claimsValid($data, $type, $audience, $leeway)) {
             return null;
         }
-        if (!isset($data['exp']) || !is_int($data['exp']) || $data['exp'] < time()) {
+        if ($checkRevoked && self::isRevoked($data)) {
             return null;
         }
         return $data;
+    }
+
+    /**
+     * The checks of verifyToken() that follow the signature: type, audience, exp, nbf and iat with $leeway.
+     * Shared with tokens signed another way (ServiceAuth's Ed25519 tokens).
+     *
+     * @internal
+     * @param array<mixed> $data
+     */
+    public static function claimsValid(array $data, string $type, ?string $audience, int $leeway = self::CLOCK_LEEWAY): bool
+    {
+        if (($data['typ'] ?? null) !== $type) {
+            return false;
+        }
+        if (array_key_exists('aud', $data) ? $data['aud'] !== $audience : $audience !== null) {
+            return false;
+        }
+        $now = time();
+        $leeway = max(0, $leeway);
+        if (!isset($data['exp']) || !is_int($data['exp']) || $data['exp'] + $leeway < $now) {
+            return false;
+        }
+        // Not valid yet, or issued in the future by more than the clocks can differ
+        foreach (['nbf', 'iat'] as $claim) {
+            if (array_key_exists($claim, $data) && (!is_int($data[$claim]) || $data[$claim] - $leeway > $now)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * True when $claims' token was revoked by id, or its user's tokens were revoked after it was issued.
+     *
+     * @param array<mixed> $claims
+     */
+    private static function isRevoked(array $claims): bool
+    {
+        $store = self::revocations();
+        $jti = $claims['jti'] ?? null;
+        if (is_string($jti) && $jti !== '' && $store->get('jti:' . $jti) !== null) {
+            return true;
+        }
+        $sub = $claims['sub'] ?? $claims[self::$idColumn] ?? null;
+        if (is_int($sub) || (is_string($sub) && $sub !== '')) {
+            $notBefore = $store->get('sub:' . $sub);
+            if ($notBefore !== null) {
+                // Microseconds; a token without iatu counts from the start of its second, and one without any
+                // issue time can't show it came after the revocation
+                $issued = is_int($claims['iatu'] ?? null) ? $claims['iatu']
+                    : (is_int($claims['iat'] ?? null) ? $claims['iat'] * 1_000_000 : null);
+                if ($issued === null || $issued < $notBefore) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The revocation store: the one given to useRevocationStore(), else files in the system temp directory, in
+     * a folder named after the signing secret, so apps on one host that don't trust each other's tokens don't
+     * share revocations either.
+     */
+    private static function revocations(): TokenRevocations
+    {
+        if (self::$revocations === null) {
+            $ns = substr(hash('sha256', 'lyn-revocations|' . (self::$secret ?? (string) Env::get('APP_KEY', ''))), 0, 16);
+            self::$revocations = new FileTokenRevocations(
+                sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lyn-token-revocations' . DIRECTORY_SEPARATOR . $ns,
+            );
+        }
+        return self::$revocations;
     }
 
     /**
@@ -482,6 +723,9 @@ final class Auth
         self::$cachedUser = null;
         self::$userLoaded = false;
         self::$propagatedUser = null;
+        self::$statelessClaims = null;
+        self::$statelessCookie = null;
+        self::$revocations = null;
     }
 
     /**

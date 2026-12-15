@@ -50,8 +50,9 @@ final class Schema
                 [],
                 $connection,
             ),
+            // current_schema(): the first schema on the search_path, where CREATE TABLE puts an unqualified table
             'pgsql' => Db::select(
-                "SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+                'SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename',
                 [],
                 $connection,
             ),
@@ -97,7 +98,7 @@ final class Schema
 
         if ($driver === 'pgsql') {
             $rows = Db::select(
-                "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position",
+                "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position",
                 [$table],
                 $connection,
             );

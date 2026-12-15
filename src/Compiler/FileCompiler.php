@@ -165,6 +165,11 @@ final class FileCompiler
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
         $interactiveLine = $state->hasAnyInteractiveBindings() ? "\n    \$__pe->markInteractive();" : '';
+        // The page gets only what browser code reads of the server-side values it reads ($row['id'], not the row)
+        $reads = $state->client?->readPaths() ?? [];
+        if ($reads !== []) {
+            $interactiveLine .= "\n    \$__pe->sendOnly(" . self::phpLiteral($reads) . ');';
+        }
 
         $nameExport = var_export($state->componentFqn(), true);
         $prologue = "\n    if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); }\n    \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}";
@@ -184,7 +189,9 @@ final class FileCompiler
             $url = static fn (string $path): string => 'lyn:///' . ltrim($path === '' || $path === self::NO_FILE ? 'component.lyn' : $session->display($path), '/');
             $debugJs = SourceMap::debugCode($jsCode, $url($env->unit->path) . '.' . $comp->name . '.js', static function (string $path) use ($env, $session, $url): array {
                 $unit = $path === $env->unit->path ? $env->unit : $session->unit($path);
-                return [SourceMap::fileUrl($path) ?? $url($path), $unit->source];
+                // Only the declarations the code came from go with the map (see SourceMap::debugCode())
+                $ranges = array_map(static fn (array $d): array => [$unit->toSource($d['startOffset']), $unit->toSource($d['endOffset'] - 1) + 1], $unit->declarations);
+                return [SourceMap::fileUrl($path) ?? $url($path), $unit->source, $ranges];
             });
             $registerArgs .= ', ' . self::jsLiteral($debugJs);
         }
@@ -279,6 +286,19 @@ final class FileCompiler
             $replacement = $m[1][0] . '$__pe->liveAuto(' . var_export($varName, true) . ', fn () => (' . $innerArgs . ')' . $rpcSuffix . ')';
         }
         return substr($body, 0, $m[0][1]) . $replacement . substr($body, $closePos + 1);
+    }
+
+    /** An array of strings, numbers and true as a PHP literal on one line: ['rows' => ['each' => [...]]]. */
+    private static function phpLiteral(mixed $value): string
+    {
+        if (!is_array($value)) {
+            return var_export($value, true);
+        }
+        $parts = [];
+        foreach ($value as $k => $v) {
+            $parts[] = var_export($k, true) . ' => ' . self::phpLiteral($v);
+        }
+        return '[' . implode(', ', $parts) . ']';
     }
 
     /** JavaScript as a PHP literal in the compiled file: a nowdoc when it can be one. */

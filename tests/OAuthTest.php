@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Tests;
 
 use Lyn\Auth\OAuth;
+use Lyn\Config\Env;
 use Lyn\Http\Request;
 
 final class OAuthTest
@@ -14,8 +15,11 @@ final class OAuthTest
         try {
             $this->testGitHubPkceAndPrivateEmailFallback();
             $this->testGoogleDiscordCustomAndCsrfProtection();
+            $this->testOnlyVerifiedEmailsAreEmails();
+            $this->testStateCookieSecureClearedAndSignedWithDotEnvKey();
         } finally {
             OAuth::reset();
+            Env::reset();
         }
     }
 
@@ -88,7 +92,7 @@ final class OAuthTest
             if (str_contains($url, 'oauth2/token')) {
                 return ['status' => 200, 'body' => json_encode(['access_token' => 'dc_tok', 'refresh_token' => 'dc_ref'])];
             }
-            return ['status' => 200, 'body' => json_encode(['id' => '9988', 'global_name' => 'Gamer', 'email' => 'g@dc.test', 'avatar' => 'abc123'])];
+            return ['status' => 200, 'body' => json_encode(['id' => '9988', 'global_name' => 'Gamer', 'email' => 'g@dc.test', 'verified' => true, 'avatar' => 'abc123'])];
         });
 
         $req = new Request('GET', '/auth/discord/cb', query: ['code' => 'c1', 'state' => $auth['state']]);
@@ -96,6 +100,7 @@ final class OAuthTest
         Assert::same('https://cdn.discordapp.com/avatars/9988/abc123.png', $user->avatar);
         Assert::same('dc_ref', $user->refreshToken);
         Assert::same('Gamer', $user->toArray()['name']);
+        Assert::same('g@dc.test', $user->email, 'Discord verified:true');
 
         // CSRF state mismatch rejected
         $badReq = new Request('GET', '/auth/discord/cb', query: ['code' => 'c1', 'state' => 'forged-state']);
@@ -128,5 +133,121 @@ final class OAuthTest
         OAuth::configure('okta', 'ok_id', 'ok_sec', 'https://app.test/cb');
         $oktaAuth = OAuth::authorization('okta');
         Assert::contains('https://org.okta.com/oauth2/v1/authorize?', $oktaAuth['url']);
+    }
+
+    /**
+     * A provider that lets anyone put any address on their account mustn't hand that address to the app as
+     * $email: an app that finds accounts by email would sign the attacker into the victim's account.
+     */
+    private function testOnlyVerifiedEmailsAreEmails(): void
+    {
+        OAuth::setStateSecret('oauth-test-secret');
+        $login = function (string $provider, array $profile, ?array $githubEmails = null): \Lyn\Auth\OAuthUser {
+            $fetched = 0;
+            OAuth::useHttpSender(static function (string $method, string $url) use ($profile, $githubEmails, &$fetched): array {
+                if (str_contains($url, 'token')) {
+                    return ['status' => 200, 'body' => json_encode(['access_token' => 'tok'])];
+                }
+                if ($url === 'https://api.github.com/user/emails') {
+                    $fetched++;
+                    return $githubEmails === null ? ['status' => 403, 'body' => '{}'] : ['status' => 200, 'body' => json_encode($githubEmails)];
+                }
+                return ['status' => 200, 'body' => json_encode($profile)];
+            });
+            OAuth::configure($provider, 'id', 'secret', 'https://app.test/cb');
+            $auth = OAuth::authorization($provider);
+            $req = new Request('GET', '/cb', query: ['code' => 'c', 'state' => $auth['state']]);
+            $user = OAuth::handleCallback($provider, $req, expectedState: $auth['state'], codeVerifier: $auth['codeVerifier']);
+            if ($provider === 'github') {
+                Assert::same(1, $fetched, 'GitHub: /user/emails is always asked, even when the profile has an email');
+            }
+            return $user;
+        };
+
+        // GitHub: the public profile email is just text the user typed
+        $u = $login('github', ['id' => 1, 'login' => 'mallory', 'email' => 'victim@corp.test'], [
+            ['email' => 'victim@corp.test', 'primary' => true, 'verified' => false],
+        ]);
+        Assert::same(null, $u->email, 'GitHub: unverified profile email is not $email');
+        Assert::same('victim@corp.test', $u->unverifiedEmail);
+        Assert::same('victim@corp.test', $u->toArray()['unverifiedEmail']);
+
+        $u = $login('github', ['id' => 1, 'login' => 'm', 'email' => 'victim@corp.test'], [
+            ['email' => 'victim@corp.test', 'primary' => true, 'verified' => false],
+            ['email' => 'm@own.test', 'primary' => false, 'verified' => true],
+        ]);
+        Assert::same('m@own.test', $u->email, 'GitHub: a verified address wins over the unverified primary');
+        Assert::same(null, $u->unverifiedEmail);
+
+        $u = $login('github', ['id' => 1, 'login' => 'm', 'email' => null], [['email' => 'x@y.test', 'primary' => true, 'verified' => 'true']]);
+        Assert::same(null, $u->email, 'GitHub: only verified === true counts');
+        Assert::same('x@y.test', $u->unverifiedEmail);
+
+        $u = $login('github', ['id' => 1, 'login' => 'm', 'email' => 'p@x.test'], null);
+        Assert::same(null, $u->email, 'GitHub: /user/emails failing leaves the profile email unverified');
+        Assert::same('p@x.test', $u->unverifiedEmail);
+
+        // Google: email_verified, as a boolean or the string some endpoints send
+        Assert::same(null, $login('google', ['sub' => 's', 'email' => 'a@g.test', 'email_verified' => false])->email);
+        Assert::same(null, $login('google', ['sub' => 's', 'email' => 'a@g.test'])->email, 'Google: no claim, not verified');
+        Assert::same('a@g.test', $login('google', ['sub' => 's', 'email' => 'a@g.test', 'email_verified' => true])->email);
+        Assert::same('a@g.test', $login('google', ['sub' => 's', 'email' => 'a@g.test', 'email_verified' => 'true'])->email);
+        Assert::same('a@g.test', $login('google', ['sub' => 's', 'email' => 'a@g.test', 'email_verified' => false])->unverifiedEmail);
+
+        // Discord: verified
+        Assert::same(null, $login('discord', ['id' => '1', 'email' => 'd@d.test', 'verified' => false])->email);
+        Assert::same(null, $login('discord', ['id' => '1', 'email' => 'd@d.test'])->email);
+        Assert::same('d@d.test', $login('discord', ['id' => '1', 'email' => 'd@d.test'])->unverifiedEmail);
+
+        // Microsoft: mail / userPrincipalName are whatever a tenant's admin typed
+        $u = $login('microsoft', ['id' => 'm1', 'mail' => 'ceo@victim.test', 'userPrincipalName' => 'x@evil.onmicrosoft.com']);
+        Assert::same(null, $u->email, 'Microsoft: never verified');
+        Assert::same('ceo@victim.test', $u->unverifiedEmail);
+
+        // Custom providers: the OIDC claim, or the definition's word
+        $def = ['authorizeUrl' => 'https://idp.test/a', 'tokenUrl' => 'https://idp.test/token', 'userUrl' => 'https://idp.test/me'];
+        OAuth::registerProvider('idp', $def);
+        Assert::same(null, $login('idp', ['sub' => '1', 'email' => 'c@i.test'])->email, 'custom: unverified by default');
+        Assert::same('c@i.test', $login('idp', ['sub' => '1', 'email' => 'c@i.test', 'email_verified' => true])->email);
+        OAuth::registerProvider('idp2', $def + ['emailVerified' => true]);
+        Assert::same('c@i.test', $login('idp2', ['sub' => '1', 'email' => 'c@i.test'])->email, "custom: 'emailVerified' => true");
+    }
+
+    private function testStateCookieSecureClearedAndSignedWithDotEnvKey(): void
+    {
+        OAuth::reset();
+        OAuth::configure('github', 'gh', 'gh_secret', 'https://app.test/cb');
+        OAuth::configure('google', 'go', 'go_secret', 'http://localhost:8000/cb');
+
+        Assert::contains('; Secure', OAuth::redirect('github')->headers['Set-Cookie'], 'https callback: Secure by default');
+        Assert::true(!str_contains(OAuth::redirect('google')->headers['Set-Cookie'], 'Secure'), 'http callback: not Secure');
+        Assert::contains('; Secure', OAuth::redirect('google', secureCookie: true)->headers['Set-Cookie']);
+        Assert::true(!str_contains(OAuth::redirect('github', secureCookie: false)->headers['Set-Cookie'], 'Secure'));
+
+        $clear = OAuth::clearStateCookie('github');
+        Assert::contains(OAuth::STATE_COOKIE . '=;', $clear);
+        Assert::contains('Max-Age=0', $clear);
+        Assert::contains('; Secure', $clear);
+        Assert::true(!str_contains(OAuth::clearStateCookie(), 'Secure'));
+
+        // APP_KEY from .env (not in the process environment) signs the cookie
+        $cookieOf = static function (): string {
+            preg_match('/_lyn_oauth_state=([^;]+)/', OAuth::redirect('github')->headers['Set-Cookie'], $m);
+            return rawurldecode($m[1]);
+        };
+        $verify = static function (string $cookie): bool {
+            $m = new \ReflectionMethod(OAuth::class, 'verifyStatePayload');
+            return $m->invoke(null, $cookie, 'dotenv-app-key') !== null;
+        };
+        Assert::true(!$verify($cookieOf()), 'without APP_KEY the client-secret fallback signs');
+        $file = tempnam(sys_get_temp_dir(), 'lyn-oauth-env');
+        file_put_contents($file, "APP_KEY=dotenv-app-key\n");
+        try {
+            Env::load($file, override: true);
+            Assert::true($verify($cookieOf()), 'APP_KEY from .env signs the state cookie');
+        } finally {
+            @unlink($file);
+            Env::reset();
+        }
     }
 }

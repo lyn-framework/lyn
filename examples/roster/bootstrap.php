@@ -94,7 +94,8 @@ Live::channel('time_off', $authed);
 Live::channel('employees', $authed);
 Live::channel('departments', $authed);
 Live::channel('audit_logs', $authed);
-Live::channel('job:{id}', static fn (?array $u, string $id): bool => $u !== null);
+// Job progress: only the user who started the job (jobs are dispatched with owner: their id)
+Live::channel('job:{id}', Queue::jobGuard());
 
 // Register Durable Background Queue Handlers
 Queue::register('auto_schedule_week', [Scheduler::class, 'runAutoScheduleJob']);

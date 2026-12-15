@@ -8,3 +8,5 @@
 /bench/lyn-app/cache/
 /bin/hmr/
 /node_modules/
+/bench/*/target/
+/bench/*/.env

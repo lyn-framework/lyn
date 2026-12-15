@@ -518,8 +518,8 @@ final class FullStackCoverageTest
         Env::reset();
         try {
             $secret = 'svc-secret-key-123456';
-            $tok = Auth::issueToken(['svc' => 'gateway'], 60, $secret);
-            $userTok = Auth::issueToken(['sub' => 1], 60, $secret); // missing 'svc'
+            $tok = ServiceAuth::issue(Mesh::selfName(), '', secret: $secret, caller: 'gateway');
+            $userTok = Auth::issueToken(['sub' => 1], 60, $secret); // not a service token
 
             // ServiceAuth::verify() all paths
             Assert::same(null, ServiceAuth::verify(new Request('POST', '/rpc'), $secret), 'missing bearer');

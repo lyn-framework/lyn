@@ -87,12 +87,14 @@ final class ScheduleTest
             Assert::same(2, count($res), 'weekday-morning + guarded due at 08:30');
             Assert::same(['weekday-morning', 'guarded'], $ran);
 
-            // Simulate active overlap lock on `guarded`
+            // Simulate another process still running `guarded`: it holds the flock() on the task's lock file
             $lockPath = $lockDir . '/' . sha1('guarded') . '.lock';
-            file_put_contents($lockPath, (string) (time() + 120));
+            $held = fopen($lockPath, 'c+b');
+            Assert::true($held !== false && flock($held, LOCK_EX | LOCK_NB), 'test takes the overlap lock');
             $resLocked = Schedule::runDue(new DateTimeImmutable('2026-12-16 08:31:00 UTC'), $lockDir);
             Assert::same('skipped_lock', $resLocked[0]['status'] ?? null, 'withoutOverlapping skips locked task');
-            @unlink($lockPath);
+            flock($held, LOCK_UN);
+            fclose($held);
 
             // Top of hour runs failing + cleanup-job + guarded
             $topOfHour = Schedule::runDue(new DateTimeImmutable('2026-12-16 09:00:00 UTC'), $lockDir);

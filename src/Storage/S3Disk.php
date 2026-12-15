@@ -104,15 +104,32 @@ final class S3Disk implements DiskInterface
         if ($clean !== '') {
             $query['prefix'] = $clean;
         }
-        $res = $this->signedRequest('GET', '', $query);
-        if ($res['status'] < 200 || $res['status'] >= 300) {
-            throw new RuntimeException("S3 ListObjectsV2 failed (HTTP {$res['status']})");
-        }
         $keys = [];
-        if (preg_match_all('#<Key>([^<]+)</Key>#', $res['body'], $m)) {
-            foreach ($m[1] as $k) {
-                $keys[] = html_entity_decode($k, ENT_QUOTES | ENT_XML1, 'UTF-8');
+        $seenTokens = [];
+        // ListObjectsV2 returns at most 1,000 keys a page; follow NextContinuationToken until IsTruncated is false.
+        while (true) {
+            $res = $this->signedRequest('GET', '', $query);
+            if ($res['status'] < 200 || $res['status'] >= 300) {
+                throw new RuntimeException("S3 ListObjectsV2 failed (HTTP {$res['status']})");
             }
+            if (preg_match_all('#<Key>([^<]+)</Key>#', $res['body'], $m)) {
+                foreach ($m[1] as $k) {
+                    $keys[] = html_entity_decode($k, ENT_QUOTES | ENT_XML1, 'UTF-8');
+                }
+            }
+            if (preg_match('#<IsTruncated>\s*true\s*</IsTruncated>#i', $res['body']) !== 1) {
+                break;
+            }
+            if (preg_match('#<NextContinuationToken>([^<]+)</NextContinuationToken>#', $res['body'], $t) !== 1) {
+                throw new RuntimeException('S3 ListObjectsV2 said the listing was truncated but gave no continuation token');
+            }
+            $token = html_entity_decode($t[1], ENT_QUOTES | ENT_XML1, 'UTF-8');
+            // A server that hands back a token it already gave would otherwise keep this loop going forever.
+            if (isset($seenTokens[$token])) {
+                throw new RuntimeException('S3 ListObjectsV2 repeated a continuation token');
+            }
+            $seenTokens[$token] = true;
+            $query['continuation-token'] = $token;
         }
         sort($keys);
         return $keys;
@@ -316,13 +333,26 @@ final class S3Disk implements DiskInterface
         return implode('&', $pairs);
     }
 
+    /**
+     * Cleans a key the way LocalDisk cleans a path, so the same name means the same object on either disk:
+     * backslashes become slashes, empty and `.` segments are dropped, and `..` is refused. S3 itself would store
+     * `a/../b` as a literal key, but browsers and HTTP clients collapse `..` in URLs, so url() and
+     * temporaryUrl() would point at a different object (or one outside the intended prefix).
+     */
     private static function normalizeKey(string $path): string
     {
-        $clean = ltrim(str_replace('\\', '/', trim($path)), '/');
-        if ($clean === '') {
+        $norm = str_replace('\\', '/', trim($path));
+        if (str_contains($norm, "\0")) {
+            throw new InvalidArgumentException('S3 object key contains a null byte');
+        }
+        $parts = array_values(array_filter(explode('/', $norm), static fn (string $s): bool => $s !== '' && $s !== '.'));
+        if (in_array('..', $parts, true)) {
+            throw new InvalidArgumentException("Invalid S3 object key, path traversal: '{$path}'");
+        }
+        if ($parts === []) {
             throw new InvalidArgumentException('S3 object key cannot be empty');
         }
-        return $clean;
+        return implode('/', $parts);
     }
 
     private static function encodeKey(string $key): string

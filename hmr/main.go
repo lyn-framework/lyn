@@ -194,6 +194,9 @@ func proxy(target *url.URL) http.Handler {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = r.In.Host // the app builds its URLs from the host the browser used
+			// X-Forwarded-For is exactly the client's address: Rewrite drops any the client sent. Lyn's dev
+			// router trusts it (HmrBinary::trustProxiedClient), so Lyn Studio's localhost-only check sees the
+			// real client rather than this proxy's 127.0.0.1. Keep it that way.
 			r.SetXForwarded()
 		},
 		FlushInterval: -1, // streamed responses reach the browser as PHP writes them

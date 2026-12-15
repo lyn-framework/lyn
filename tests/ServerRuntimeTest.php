@@ -339,11 +339,14 @@ PHP;
         Assert::contains('<input data-pe-id="pe-3" data-pe-comp="SrtVoid" value="x" data-pe-e="0">', $render('SrtVoid'), 'one void element');
         Assert::contains(sprintf($wrapped, 'pe-4', 'SrtVoidPlus') . '<input', $render('SrtVoidPlus'), 'a void element and more');
         Assert::contains(sprintf($wrapped, 'pe-5', 'SrtTwoRoots') . '<p>', $render('SrtTwoRoots'), 'two elements');
-        Assert::contains(sprintf($wrapped, 'pe-6', 'SrtUnclosed') . '<div data-pe-e="0"><div><div/></div>', $render('SrtUnclosed'), 'trusted HTML that leaves an element open');
+        Assert::contains(sprintf($wrapped, 'pe-6', 'SrtUnclosed') . '<div data-pe-html data-pe-e="0"><div><div/></div>', $render('SrtUnclosed'), 'trusted HTML that leaves an element open');
         Assert::contains('<div data-pe-id="pe-7" data-pe-comp="SrtNested"><div>', $render('SrtNested'), 'nested elements of the same name');
 
         // Values the browser can't get
-        Assert::throws(fn () => $render('SrtBadUtf8'), "<SrtBadUtf8>: its state or the values its browser code reads can't be encoded as JSON");
+        // Bad UTF-8 isn't an error (#24): it reaches the browser as U+FFFD, as the HTML shows it
+        $bad = $render('SrtBadUtf8');
+        Assert::same("\u{FFFD}", $state($bad)['state']['s'] ?? null, 'bad UTF-8 in state becomes U+FFFD');
+        Assert::contains("<!--pe:t:0-->\u{FFFD}<!--/pe:t:0-->", $bad, 'as the HTML shows it');
         Assert::throws(fn () => $render('SrtShow', ['content' => new RawHtml('<b>')]), '$content contains rendered markup');
         Assert::throws(fn () => $render('SrtShow', ['content' => new Handler('pe-1', 0)]), '$content is an event handler passed in as a prop');
         Assert::throws(fn () => $render('SrtShow', ['content' => static fn () => 1]), '$content is a function');

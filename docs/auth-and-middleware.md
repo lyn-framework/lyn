@@ -35,6 +35,7 @@ DB_DSN=sqlite:database/app.sqlite
 | `DB_DSN` | PDO DSN (`sqlite:...`, `mysql:...`, `pgsql:...`) |
 | `DB_USER` / `DB_PASS` | Database credentials (for MySQL / PostgreSQL) |
 | `INTERNAL_SERVICE_KEY` | Shared HMAC secret for `--split` microservice RPC authentication |
+| `LYN_SERVICE_SIGNING_KEY` / `LYN_SERVICE_PUBLIC_KEYS` | Optional per-service Ed25519 keys instead of the shared secret ([microservices](microservices.md#per-service-keys-ed25519)) |
 | `LYN_SERVICE` | Current node role (`gateway`, or an isolated service name like `billing`) |
 | `LYN_SPLIT_SERVICES` | Remote microservice URLs (JSON or `svc=url1,url2;svc2=url3`) |
 
@@ -75,6 +76,13 @@ function register(string $email, string $password, string $password_confirmation
 
 Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date`, `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
 
+How the size and list rules read their input:
+- `min`, `max` and `between` compare the **number** when the field also has `int`, `integer`, `float` or `numeric`, even though form and query values arrive as strings: `required|integer|min:1|max:10` rejects `"999"`. Otherwise they compare a string's length in characters.
+- An array is sized by its item count only when the field has the `array` rule. Without it, a list fails `min`/`max`, so `password[]=` sent eight times doesn't pass `required|min:8`.
+- A `|` inside a regex's delimiters belongs to the pattern, and rules after it still run: `regex:/^(draft|live)$/i|max:5`. Rules can also be given as an array (`['required', 'regex:/^a|b$/', 'max:5']`), which never needs splitting.
+- `items.*.qty => required` fails when `items` is missing or isn't a list. An empty list has no items to check, so it passes; add `items => 'required|array|min:1'` to require at least one.
+- `uuid` accepts versions 1 to 8.
+
 ## Sessions & CSRF
 
 `Lyn\Auth\Session` configures `HttpOnly`, `SameSite=Lax`, `Secure` (on HTTPS), and strict mode, with an automatic in-memory fallback in CLI/tests (`Session::useMemory(true)`):
@@ -89,6 +97,14 @@ $msg = Session::getFlash('notice'); // read once, then removed
 $token = Session::csrfToken();
 $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
 ```
+
+- **`Secure` behind a TLS-terminating proxy**: the cookie is `Secure` when the request came over HTTPS (`HTTPS`,
+  port 443, or `X-Forwarded-Proto: https`). If your proxy terminates TLS without sending `X-Forwarded-Proto`, set
+  `SESSION_SECURE_COOKIE=true` in `.env` or call `Session::secureCookie(true)` in the bootstrap file.
+- **Start the session before any output**: if a web request starts the session after output was sent, the
+  cookie can't be set. Reads then see an empty session and writes (`put`, `Auth::login()`, ...) throw a
+  `RuntimeException` naming where the output started, rather than a login that looks successful and isn't
+  saved. Call `Session::start()` early in the bootstrap file if you echo output yourself.
 
 ## Authentication, Gates & Signed Tokens
 
@@ -117,9 +133,80 @@ function Dashboard(): mixed { ... }
 function admin_stats(): array { ... }
 
 // Stateless HMAC-SHA256 signed tokens (for APIs, email links, password resets)
-$token   = Auth::issueToken(['sub' => $user['id']], ttlSeconds: 3600);
-$payload = Auth::verifyToken($token); // null if tampered or expired
+$token   = Auth::issueToken(['sub' => $user['id']], ttlSeconds: 3600, type: 'password-reset');
+$payload = Auth::verifyToken($token, type: 'password-reset'); // null if tampered, expired or another type
+Auth::revokeToken($payload['jti'], $payload['exp']);          // single use: refused from now on with checkRevoked: true
 ```
+
+`Auth::attempt()` takes as long for an unknown email as for a wrong password, so response times don't reveal
+which accounts exist. After a successful login it re-hashes the password when the stored hash was made with
+older settings (bcrypt, or a lower cost), so hashes move to Argon2id as users sign in.
+
+### Signed tokens: type, audience and clock leeway
+
+Every token carries a type (`typ`), and `verifyToken()` only accepts the type it is asked for, so a token made
+for one purpose can't be used for another. Without `type:` both sides use the generic type `'token'`; give
+each purpose its own (`'password-reset'`, `'verify-email'`, ...). Pass `audience:` to both to bind a token to
+one receiver: a token that names an audience is refused wherever that audience isn't checked.
+
+Tokens issued by Lyn 0.8 or earlier have no type and are refused: links sent before the upgrade stop working.
+
+`verifyToken()` allows 30 seconds of clock difference between servers on `exp`, `nbf` and `iat` (change it with
+`leeway:`).
+
+### Stateless sign-in (`Auth::useStatelessToken()`)
+
+`Auth::useStatelessToken()` reads the user from a signed token in a cookie or an `Authorization: Bearer` header.
+Only tokens of type `Auth::TOKEN_ACCESS` count, so a password-reset link can't sign anyone in:
+
+```php
+Auth::useStatelessToken('lyn_token');
+$token = Auth::issueToken(['id' => $user['id'], 'role' => $user['role']], 900, type: Auth::TOKEN_ACCESS);
+```
+
+The token's payload *is* the user: it isn't reloaded from the database, so a changed role only takes effect when
+the token expires. Keep the TTL short. Signing out, and taking tokens back, work before then:
+
+```php
+Auth::logout();                 // revokes the token this request was signed in with (cookie or Bearer)
+Auth::revokeToken($jti, $exp);  // one token, by its id: every token from issueToken() has a `jti`
+Auth::revokeUserTokens($id);    // every token of user $id issued before now, e.g. after a password change
+```
+
+`revokeUserTokens()` matches the token's `sub` claim, or without one the id column of `Auth::configure()` (`id`
+by default), and refuses tokens issued before the call, to the microsecond (tokens carry `iatu`, their issue time
+in microseconds, next to `iat`). Tokens issued after it, even within the same second, such as the new token you
+hand back after a password change, still work. It keeps the entry for a week by default; pass `longestTtl:` if you
+issue tokens that live longer. Under `useStatelessToken()`, `logout()` revokes the current token and also tells
+the browser to delete its cookie (path `/`; clear it yourself if you set it with another path).
+
+`useStatelessToken()` always checks revocations. `verifyToken()` checks them when asked:
+`Auth::verifyToken($token, type: 'password-reset', checkRevoked: true)`.
+
+**Where revocations are kept.** By default, as small files in the system temp directory, which every PHP worker
+of one host shares; entries are dated with when they can be forgotten (when the token would have expired
+anyway) and cleaned up now and then. Apps whose tokens are checked on several hosts need a store those hosts
+share: implement `Lyn\Auth\TokenRevocations` (two methods, `put(key, value, until)` and `get(key)`) over Redis or
+your database, and pass it to `Auth::useRevocationStore()`:
+
+```php
+use Lyn\Auth\TokenRevocations;
+
+Auth::useRevocationStore(new class ($redis) implements TokenRevocations {
+    public function __construct(private \Redis $redis) {}
+    public function put(string $key, int $value, int $until): void
+    {
+        $this->redis->set("lyn:revoked:$key", $value, ['exat' => $until]);
+    }
+    public function get(string $key): ?int
+    {
+        $v = $this->redis->get("lyn:revoked:$key");
+        return $v === false ? null : (int) $v;
+    }
+});
+```
+
+Each request signed in with a token then does one or two lookups in the store (the token's id, and its user).
 
 ### Dev Account Impersonation
 
@@ -132,11 +219,34 @@ Protect any page, JSON endpoint, or server function with `#[RateLimit]`:
 ```php
 use Lyn\RateLimit;
 
-#[RateLimit(max: 5, decaySeconds: 60)]
+#[RateLimit(max: 5, decaySeconds: 60)]                  // 5 a minute from each address
+#[RateLimit(max: 10, decaySeconds: 3600, by: 'email')]  // and 10 an hour for each email, from any address
 function sign_in(string $email, string $password): string { ... }
 ```
 
-When exceeded, Lyn returns HTTP `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers. For multi-worker PHP-FPM deployments, call `RateLimiter::useDirectory('/path/to/cache/ratelimit')` in your bootstrap file.
+When exceeded, Lyn returns HTTP `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers (a
+server function call throws in the browser with status 429).
+
+- **Who is counted.** By default, each visitor's address. `by: 'email'` counts per value of the `$email`
+  parameter instead (trimmed, in lowercase), so guesses at one account spread over many addresses still add
+  up. The attribute is repeatable: put one per address and one per account on a login function.
+- **Where counts are kept.** In files, so they outlive the request: PHP-FPM, mod_php and `php -S` start every
+  request with nothing in memory. With `App`, the files are under the project's cache folder
+  (`.lyn-cache/ratelimit`); otherwise in the system's temp folder. Only the command line (tests, scripts)
+  counts in memory. Choose the folder with `RateLimiter::useDirectory('/path/to/ratelimit')` in your
+  bootstrap file; several servers behind a load balancer need a folder they share.
+- **Behind a reverse proxy** (nginx, a load balancer, a CDN), every request comes from the proxy's address,
+  so all visitors would share one count. Say which proxies to believe, and Lyn takes the visitor's address
+  from their `X-Forwarded-For` header:
+
+  ```php
+  Request::trustProxies(['10.0.0.0/8', '127.0.0.1']);   // in bootstrap.php; or in .env:
+  // LYN_TRUSTED_PROXIES=10.0.0.0/8,127.0.0.1
+  ```
+
+  `'*'` believes whichever address connects (then only the last address in the header is used): only when
+  the app can't be reached except through the proxy. Without trusted proxies the header is ignored, since
+  anyone can send it. `lyn serve` already passes the real address on.
 
 ## HTTP Middleware
 
@@ -163,6 +273,35 @@ function create_order(int $itemId): array { ... }
 ```
 
 Any invokable class or callable matching `function (Request $request, Closure $next): Response` can be used as middleware.
+
+`SecurityHeaders` adds these to every response that doesn't already set them (compared in any case):
+
+| Header | Value |
+|---|---|
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `SAMEORIGIN` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` |
+| `Content-Security-Policy` | `base-uri 'self'; object-src 'none'; frame-ancestors 'self'` |
+| `Strict-Transport-Security` | `max-age=31536000`, on HTTPS requests only |
+
+The CSP is a baseline that can't break a page: it stops a `<base>` tag pointing elsewhere, plugin content and framing by other sites. It leaves scripts and styles alone, because Lyn pages use inline scripts; set your own `Content-Security-Policy` (on a response, or `new SecurityHeaders(['Content-Security-Policy' => ...])`) to go further. HSTS is sent only when `$request->isSecure()`: PHP's `HTTPS` variable is on, or a trusted proxy (`LYN_TRUSTED_PROXIES`) says `X-Forwarded-Proto: https`. It leaves out `includeSubDomains` and `preload`, which commit every subdomain to HTTPS; add them when you mean to. Pass `''` as a header's value to leave it out.
+
+Every middleware sees the request as it came: its URI, headers, cookies, body and the visitor's address. What
+`$next` does depends on where the attribute is:
+
+| `#[Auth]`, `#[RateLimit]`, `#[Middleware]` on | `$next($request)` |
+| --- | --- |
+| a page | renders the page |
+| a layout | renders the page inside it: a layout's `#[Auth]` protects every page that uses the layout |
+| a JSON endpoint | runs the function and returns its response |
+| a server function | runs the function: a transaction or a lock covers the call. The response is `200` when it returns, or the error's status (`RpcError`'s, else `500`) when it throws; the exception then reaches the browser as usual |
+
+A middleware that returns an error response without calling `$next` refuses the call: a server function call
+then throws in the browser with that status and the response's `{"error": "..."}` message.
+
+Attributes on a page or a layout don't cover the server functions its event handlers call: each server
+function is a URL of its own, so give it its own `#[Auth]`.
 
 ### Writing a Custom Middleware Class
 
@@ -192,14 +331,14 @@ final class AuditLog
 }
 ```
 
-### Authorization Gates (`Auth::define()`)
+### Authorization Gates (`Auth::defineGate()`)
 
 Register reusable ability gates in `bootstrap.php` and enforce them with `#[Auth('ability')]`:
 
 ```php
 use Lyn\Auth;
 
-Auth::define('manage-billing', static fn (array $user): bool =>
+Auth::defineGate('manage-billing', static fn (array $user): bool =>
     in_array($user['role'] ?? '', ['owner', 'treasurer'], true)
 );
 
@@ -263,9 +402,35 @@ function oauth_start(string $provider): Response
 function oauth_callback(string $provider, Request $req): Response
 {
     $profile = OAuth::handleCallback($provider, $req);
-    $user = Db::table('users')->where('email', $profile->email)->first();
-    // upsert user & sign in:
-    Auth::login((int) $user['id']);
-    return Response::redirect('/');
+
+    // Find the account by the provider's own id: a returning user
+    $link = Db::table('social_logins')->where('provider', $provider)->where('provider_id', $profile->id)->first();
+    $userId = $link['user_id'] ?? null;
+
+    // A new provider for an existing account: only by an address the provider verified
+    if ($userId === null && $profile->email !== null) {
+        $userId = Db::table('users')->where('email', $profile->email)->first()['id'] ?? null;
+    }
+    $userId ??= Db::table('users')->insertGetId(['name' => $profile->name, 'email' => $profile->email]);
+    if ($link === null) {
+        Db::table('social_logins')->insert(['provider' => $provider, 'provider_id' => $profile->id, 'user_id' => $userId]);
+    }
+
+    Auth::login((int) $userId);
+    return new Response(302, ['Location' => '/', 'Set-Cookie' => OAuth::clearStateCookie($provider)], '');
 }
 ```
+
+**Emails.** `$profile->email` is set only when the provider verified the address; otherwise it is `null` and
+the address is in `$profile->unverifiedEmail`. Never find an account by `unverifiedEmail`: anyone can put
+someone else's address on their own GitHub, Discord or Microsoft account, and an app that signs in by email
+would sign them into that person's account. Microsoft addresses are always unverified (a tenant's admins
+set `mail` and `userPrincipalName`). For GitHub, Lyn reads `/user/emails` and returns the primary verified
+address. For a custom provider, the address is verified when the profile has OIDC's `email_verified: true`,
+or when you register it with `'emailVerified' => true` (only for a provider that never returns an address it
+hasn't verified).
+
+**State cookie.** `OAuth::redirect()` sets a signed, `HttpOnly`, `SameSite=Lax` state cookie that lasts 10
+minutes. It is `Secure` when the provider's `redirectUri` is https (pass `secureCookie:` to choose). Send
+`OAuth::clearStateCookie($provider)` with the callback's response, as above, so the state can't be used
+again. The cookie is signed with `APP_KEY` (from `.env` or the environment), or `OAuth::setStateSecret()`.

@@ -107,7 +107,8 @@ $authed = static fn (?array $u): bool => $u !== null;
 foreach (['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities'] as $ch) {
     Live::channel($ch, $authed);
 }
-Live::channel('job:{id}', static fn (?array $u, string $id): bool => $u !== null);
+// Job progress: only the user who started the job (jobs are dispatched with owner: their id)
+Live::channel('job:{id}', Queue::jobGuard());
 
 // Register Durable Background Queue Handlers
 Queue::register('auto_balance_sprint', [BoardEngine::class, 'runAutoBalanceJob']);

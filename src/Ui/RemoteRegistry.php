@@ -25,12 +25,24 @@ use RuntimeException;
  *
  * Security: strictly validates owner/repo, branch, and relative file paths (no traversal, HTTPS GitHub only),
  * rewrites the PHP namespace to match the target project, and compiles with Lyn::compileSource() before writing.
+ *
+ * Pinning: a branch moves, so what was listed or reviewed may not be what gets installed. Every call resolves
+ * the branch to a commit SHA first (GitHub's commits API; a SHA passed as the branch is used as it is) and
+ * fetches files by that SHA, so all the files of one listing, preview or install come from the same commit.
+ * Installs are recorded in lyn-ui.lock.json at the project root: repo, branch, commit and the sha256 of the
+ * fetched source and of the installed file. Installing again at a recorded commit must give the same bytes.
  */
 final class RemoteRegistry
 {
     public const DEFAULT_REPO = 'lyn-framework/components';
     public const DEFAULT_BRANCH = 'main';
     private const CACHE_TTL = 300; // 5 minutes
+    public const LOCK_FILE = 'lyn-ui.lock.json';
+    /** How long a branch's resolved commit is reused: one Studio action (a demo fetches two files) sees one commit */
+    private const COMMIT_TTL = 60;
+
+    /** @var array<string, array{0: string, 1: int}> "repo@branch" => [commit SHA, resolved at] */
+    private static array $commits = [];
 
     /**
      * Optional injectable HTTP GET fetcher for tests:
@@ -41,9 +53,13 @@ final class RemoteRegistry
     /**
      * Lists components available in a GitHub repository, including linked demo, docs, and faq files.
      *
+     * `commit` is the SHA the branch pointed at: every file listed (and imageUrl) is read at that commit, and
+     * passing it as $branch to preview() or install() gets exactly those files.
+     *
      * @return array{
      *     repo: string,
      *     branch: string,
+     *     commit: ?string,
      *     source: string,
      *     empty: bool,
      *     cached: bool,
@@ -86,8 +102,16 @@ final class RemoteRegistry
             }
         }
 
+        $commit = self::resolveCommit($repo, $branch);
+        if ($commit === null) {
+            // No such branch, or a repository without commits yet
+            $result = self::finalizeResult($repo, $branch, 'github', [], null);
+            self::writeCache($cacheFile, $result);
+            return $result;
+        }
+
         // 1. Try registry.json at repo root
-        $regUrl = "https://raw.githubusercontent.com/{$repo}/{$branch}/registry.json";
+        $regUrl = "https://raw.githubusercontent.com/{$repo}/{$commit}/registry.json";
         $regResp = self::fetch($regUrl);
         if ($regResp['status'] === 200) {
             $data = json_decode($regResp['body'], true);
@@ -130,21 +154,21 @@ final class RemoteRegistry
                         'docs' => $docs,
                         'faq' => $faq,
                         'image' => $image,
-                        'imageUrl' => $image !== null ? "https://raw.githubusercontent.com/{$repo}/{$branch}/{$image}" : null,
+                        'imageUrl' => $image !== null ? "https://raw.githubusercontent.com/{$repo}/{$commit}/{$image}" : null,
                         'kind' => str_ends_with($file, '.lyn-ui.json') ? 'bundle' : 'lyn',
                     ];
                 }
-                $result = self::finalizeResult($repo, $branch, 'registry.json', $items);
+                $result = self::finalizeResult($repo, $branch, 'registry.json', $items, $commit);
                 self::writeCache($cacheFile, $result);
                 return $result;
             }
         }
 
         // 2. Fallback: GitHub Git Tree API — groups `components/<Name>/{component,demo,docs,faq}/...`
-        $treeUrl = "https://api.github.com/repos/{$repo}/git/trees/{$branch}?recursive=1";
+        $treeUrl = "https://api.github.com/repos/{$repo}/git/trees/{$commit}?recursive=1";
         $treeResp = self::fetch($treeUrl);
         if ($treeResp['status'] === 404 || $treeResp['status'] === 409) {
-            $result = self::finalizeResult($repo, $branch, 'github', []);
+            $result = self::finalizeResult($repo, $branch, 'github', [], $commit);
             self::writeCache($cacheFile, $result);
             return $result;
         }
@@ -238,7 +262,7 @@ final class RemoteRegistry
                 'docs' => $g['docs'],
                 'faq' => $g['faq'],
                 'image' => $g['image'],
-                'imageUrl' => $g['image'] !== null ? "https://raw.githubusercontent.com/{$repo}/{$branch}/{$g['image']}" : null,
+                'imageUrl' => $g['image'] !== null ? "https://raw.githubusercontent.com/{$repo}/{$commit}/{$g['image']}" : null,
                 'kind' => $isBundle ? 'bundle' : 'lyn',
             ];
         }
@@ -263,7 +287,7 @@ final class RemoteRegistry
             ];
         }
 
-        $result = self::finalizeResult($repo, $branch, 'github-tree', $items);
+        $result = self::finalizeResult($repo, $branch, 'github-tree', $items, $commit);
         self::writeCache($cacheFile, $result);
         return $result;
     }
@@ -274,7 +298,7 @@ final class RemoteRegistry
      * @param list<array<string, mixed>> $items
      * @return array<string, mixed>
      */
-    private static function finalizeResult(string $repo, string $branch, string $source, array $items): array
+    private static function finalizeResult(string $repo, string $branch, string $source, array $items, ?string $commit): array
     {
         $categories = [];
         $tags = [];
@@ -298,6 +322,7 @@ final class RemoteRegistry
         return [
             'repo' => $repo,
             'branch' => $branch,
+            'commit' => $commit,
             'source' => $source,
             'empty' => $items === [],
             'cached' => false,
@@ -308,9 +333,10 @@ final class RemoteRegistry
     }
 
     /**
-     * Fetches the raw source of a remote component, demo, docs, or faq file for previewing.
+     * Fetches the raw source of a remote component, demo, docs, or faq file for previewing. $branch may be a
+     * branch or a commit SHA; `commit` says which commit the file was read at, `sha256` is the file's hash.
      *
-     * @return array{file: string, kind: string, source: string, bundle: ?array<string, mixed>}
+     * @return array{file: string, kind: string, source: string, bundle: ?array<string, mixed>, repo: string, branch: string, commit: string, url: string, sha256: string}
      */
     public static function preview(string $file, string $repo = self::DEFAULT_REPO, string $branch = self::DEFAULT_BRANCH): array
     {
@@ -320,12 +346,16 @@ final class RemoteRegistry
         if (!self::isAllowedAssetFile($file)) {
             throw new RuntimeException("Invalid remote component file path: '{$file}'");
         }
+        $commit = self::resolveCommit($repo, $branch);
+        if ($commit === null) {
+            throw new RuntimeException("{$repo} has no branch or commit '{$branch}'");
+        }
 
-        $url = "https://raw.githubusercontent.com/{$repo}/{$branch}/{$file}";
+        $url = "https://raw.githubusercontent.com/{$repo}/{$commit}/{$file}";
         $resp = self::fetch($url);
         if ($resp['status'] >= 500) {
             // Fallback to GitHub Contents API when raw.githubusercontent.com CDN returns a transient 5xx
-            $apiUrl = "https://api.github.com/repos/{$repo}/contents/{$file}?ref=" . rawurlencode($branch);
+            $apiUrl = "https://api.github.com/repos/{$repo}/contents/{$file}?ref=" . rawurlencode($commit);
             $apiResp = self::fetch($apiUrl);
             if ($apiResp['status'] === 200) {
                 $decoded = json_decode($apiResp['body'], true);
@@ -341,18 +371,50 @@ final class RemoteRegistry
             throw new RuntimeException("Could not fetch {$file} from {$repo} (HTTP {$resp['status']})");
         }
 
+        $pinned = ['repo' => $repo, 'branch' => $branch, 'commit' => $commit, 'url' => $url, 'sha256' => hash('sha256', $resp['body'])];
         if (str_ends_with($file, '.lyn-ui.json')) {
             $bundle = json_decode($resp['body'], true);
             $src = is_array($bundle) && is_string($bundle['source'] ?? null) ? $bundle['source'] : $resp['body'];
-            return ['file' => $file, 'kind' => 'bundle', 'source' => $src, 'bundle' => is_array($bundle) ? $bundle : null];
+            return ['file' => $file, 'kind' => 'bundle', 'source' => $src, 'bundle' => is_array($bundle) ? $bundle : null] + $pinned;
         }
 
         $kind = str_ends_with($file, '.md') ? 'markdown' : 'lyn';
-        return ['file' => $file, 'kind' => $kind, 'source' => $resp['body'], 'bundle' => null];
+        return ['file' => $file, 'kind' => $kind, 'source' => $resp['body'], 'bundle' => null] + $pinned;
+    }
+
+    /**
+     * The commit SHA $branch points at in $repo (a SHA is returned as it is, without a request), or null when
+     * there is no such branch or the repository has no commits yet.
+     */
+    public static function resolveCommit(string $repo, string $branch): ?string
+    {
+        $repo = self::validateRepo($repo);
+        $branch = self::validateBranch($branch);
+        if (self::isCommitSha($branch)) {
+            return strtolower($branch);
+        }
+        $key = "{$repo}@{$branch}";
+        if (isset(self::$commits[$key]) && time() - self::$commits[$key][1] < self::COMMIT_TTL) {
+            return self::$commits[$key][0];
+        }
+        $resp = self::fetch("https://api.github.com/repos/{$repo}/commits/{$branch}");
+        // 404: no such repository or branch; 409: an empty repository; 422: no commit for that name
+        if (in_array($resp['status'], [404, 409, 422], true)) {
+            return null;
+        }
+        $sha = $resp['status'] === 200 ? (json_decode($resp['body'], true)['sha'] ?? null) : null;
+        if (!is_string($sha) || !self::isCommitSha($sha)) {
+            // Not falling back to the branch name: then nothing would say which code was installed
+            throw new RuntimeException("Could not resolve {$repo}@{$branch} to a commit (HTTP {$resp['status']})");
+        }
+        $sha = strtolower($sha);
+        self::$commits[$key] = [$sha, time()];
+        return $sha;
     }
 
     /**
      * Downloads, compiles/verifies, rewrites namespace, and installs a remote component into $destDir.
+     * Returns the installed file's path; installPinned() also says which commit it came from.
      */
     public static function install(
         string $file,
@@ -361,25 +423,110 @@ final class RemoteRegistry
         string $repo = self::DEFAULT_REPO,
         string $branch = self::DEFAULT_BRANCH,
         bool $overwrite = false,
+        ?string $lockFile = null,
     ): string {
+        return self::installPinned($file, $destDir, $namespace, $repo, $branch, $overwrite, $lockFile)['path'];
+    }
+
+    /**
+     * install(), returning what was installed: the file, the commit its source was read at, the sha256 of the
+     * fetched source and of the installed file, and the lock file that now records them.
+     *
+     * $lockFile defaults to lyn-ui.lock.json in the project $destDir is in (the folder above it with lyn.json,
+     * composer.json or artisan). If the lock file already has this file from the same repo at the same commit,
+     * the source fetched now must hash the same: a commit's content never changes, so a difference means the
+     * download was tampered with, and nothing is written.
+     *
+     * $commit installs that commit of $branch (say, the one a listing was read at) without looking up where the
+     * branch points now; the lock still records $branch.
+     *
+     * @return array{path: string, repo: string, branch: string, commit: string, file: string, sourceSha256: string, sha256: string, lockFile: string}
+     */
+    public static function installPinned(
+        string $file,
+        string $destDir,
+        string $namespace = 'App\\Ui\\Components',
+        string $repo = self::DEFAULT_REPO,
+        string $branch = self::DEFAULT_BRANCH,
+        bool $overwrite = false,
+        ?string $lockFile = null,
+        ?string $commit = null,
+    ): array {
         $file = ltrim($file, '/');
         if (!self::isAllowedComponentFile($file)) {
             throw new RuntimeException("Only .lyn or .lyn-ui.json component files can be installed: '{$file}'");
         }
-        $preview = self::preview($file, $repo, $branch);
+        if ($commit !== null && !self::isCommitSha($commit)) {
+            throw new RuntimeException("Not a commit SHA: '{$commit}'");
+        }
+        $preview = self::preview($file, $repo, $commit ?? $branch);
+        if ($commit !== null) {
+            $preview['branch'] = self::validateBranch($branch);
+        }
+        $lockFile ??= self::projectRoot($destDir) . DIRECTORY_SEPARATOR . self::LOCK_FILE;
+        $lock = self::readLock($lockFile);
+        foreach ($lock['components'] as $entry) {
+            if (($entry['repo'] ?? null) === $preview['repo'] && ($entry['file'] ?? null) === $file
+                && ($entry['commit'] ?? null) === $preview['commit'] && ($entry['sourceSha256'] ?? null) !== $preview['sha256']) {
+                throw new RuntimeException("{$file} from {$preview['repo']}@{$preview['commit']} doesn't match the sha256 in {$lockFile}: the download was changed on the way, nothing was installed");
+            }
+        }
 
         if ($preview['kind'] === 'bundle') {
             $rawJson = $preview['bundle'] !== null ? json_encode($preview['bundle'], JSON_THROW_ON_ERROR) : $preview['source'];
-            return UiKit::install($rawJson, $destDir, $namespace, $overwrite);
+            $path = UiKit::install($rawJson, $destDir, $namespace, $overwrite);
+        } else {
+            $path = self::installLyn($file, $preview['source'], $destDir, $namespace, $overwrite);
         }
 
+        $installed = [
+            'repo' => $preview['repo'],
+            'branch' => $preview['branch'],
+            'commit' => $preview['commit'],
+            'file' => $file,
+            'url' => $preview['url'],
+            'sourceSha256' => $preview['sha256'],
+            'sha256' => (string) hash_file('sha256', $path),
+            'installedAt' => gmdate('Y-m-d\TH:i:s\Z'),
+        ];
+        $lock['components'][self::lockKey($lockFile, $path)] = $installed;
+        ksort($lock['components']);
+        $json = json_encode($lock, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        if (@file_put_contents($lockFile, $json . "\n", LOCK_EX) === false) {
+            throw new RuntimeException("Installed {$path}, but could not write {$lockFile}");
+        }
+        return ['path' => $path] + $installed + ['lockFile' => $lockFile];
+    }
+
+    /**
+     * Checks the installed files a lock file records: each still there and with the sha256 recorded when it was
+     * installed. Returns the problems, by path (relative to the lock file): 'missing' or 'modified'.
+     *
+     * @return array<string, string>
+     */
+    public static function verifyLock(string $lockFile): array
+    {
+        $base = dirname($lockFile);
+        $problems = [];
+        foreach (self::readLock($lockFile)['components'] as $rel => $entry) {
+            $path = $base . DIRECTORY_SEPARATOR . $rel;
+            if (!is_file($path)) {
+                $problems[$rel] = 'missing';
+            } elseif (hash_file('sha256', $path) !== ($entry['sha256'] ?? null)) {
+                $problems[$rel] = 'modified';
+            }
+        }
+        return $problems;
+    }
+
+    private static function installLyn(string $file, string $source, string $destDir, string $namespace, bool $overwrite): string
+    {
         $name = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', basename($file, '.lyn')) ?? '');
         if ($name === '' || !ctype_alpha($name[0])) {
             throw new RuntimeException("Invalid component filename: '{$file}'");
         }
 
         $ns = trim($namespace, '\\');
-        $source = $preview['source'];
         if (preg_match('/^\s*namespace\s+[^;]+;/m', $source) === 1) {
             $rewritten = (string) preg_replace('/^\s*namespace\s+[^;]+;/m', "namespace {$ns};", $source, 1);
         } else {
@@ -400,15 +547,61 @@ final class RemoteRegistry
         return $path;
     }
 
+    /** @return array{lockfileVersion: int, components: array<string, array<string, mixed>>} */
+    private static function readLock(string $lockFile): array
+    {
+        $lock = is_file($lockFile) ? json_decode((string) file_get_contents($lockFile), true) : null;
+        if (is_file($lockFile) && (!is_array($lock) || !is_array($lock['components'] ?? null))) {
+            // Never overwrite a lock file we can't read: it is the record of what was installed
+            throw new RuntimeException("{$lockFile} is not a Lyn UI lock file");
+        }
+        return ['lockfileVersion' => 1, 'components' => is_array($lock) ? $lock['components'] : []];
+    }
+
+    /** The installed file's path relative to the lock file's folder, with / (the lock file is shared across OSes) */
+    private static function lockKey(string $lockFile, string $path): string
+    {
+        $base = rtrim(str_replace('\\', '/', (string) (realpath(dirname($lockFile)) ?: dirname($lockFile))), '/') . '/';
+        $full = str_replace('\\', '/', (string) (realpath($path) ?: $path));
+        return str_starts_with($full, $base) ? substr($full, strlen($base)) : $full;
+    }
+
+    /** The project $dir is in: the nearest folder at or above it with lyn.json, composer.json or artisan, else $dir. */
+    private static function projectRoot(string $dir): string
+    {
+        $start = $dir;
+        while (!is_dir($start) && dirname($start) !== $start) {
+            $start = dirname($start);
+        }
+        for ($cur = rtrim($start, '/\\') ?: $start; ; $cur = dirname($cur)) {
+            foreach (['lyn.json', 'composer.json', 'artisan'] as $marker) {
+                if (is_file($cur . DIRECTORY_SEPARATOR . $marker)) {
+                    return $cur;
+                }
+            }
+            if (dirname($cur) === $cur) {
+                return rtrim($dir, '/\\');
+            }
+        }
+    }
+
+    private static function isCommitSha(string $ref): bool
+    {
+        // SHA-1 repositories (40 hex digits) and SHA-256 ones (64)
+        return preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i', $ref) === 1;
+    }
+
     /** @param (callable(string $url): array{status: int, body: string})|null $fetcher */
     public static function setFetcher(?callable $fetcher): void
     {
         self::$fetcher = $fetcher !== null ? Closure::fromCallable($fetcher) : null;
+        self::$commits = [];
     }
 
     public static function reset(): void
     {
         self::$fetcher = null;
+        self::$commits = [];
     }
 
     private static function validateRepo(string $repo): string

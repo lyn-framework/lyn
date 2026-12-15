@@ -59,6 +59,7 @@ $out['sources'] = $relative($project);
 $out['routes'] = Route::$added;
 $out['middleware'] = $app->make(\Illuminate\Contracts\Http\Kernel::class)->middleware;
 $out['commands'] = $provider->commands;
+$out['rateLimitDir'] = (new ReflectionProperty(\Lyn\Auth\RateLimiter::class, 'defaultDir'))->getValue() === "{$base}/storage/framework/lyn-ratelimit";
 $out['optimizes'] = $provider->optimizes;
 $out['published'] = array_map('basename', array_values($provider->published['lyn-config']));
 $out['directives'] = [

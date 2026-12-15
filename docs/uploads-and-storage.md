@@ -58,6 +58,27 @@ function upload_avatar(UploadedFile $file, string $caption = ''): array
 
 For multi-file inputs (`photos[]`), inject `Request $req` and call `$req->files('photos')`.
 
+### What Lyn checks, and what you check
+
+- **Only your own site can post.** A browser upload whose `Sec-Fetch-Site` or `Origin` says it comes from
+  another site is a `403` (see [endpoints](endpoints.md)): a page elsewhere can't upload with your visitor's
+  cookies.
+- **`$file->mimeType` is read from the file's bytes**, for `POST` uploads (`$_FILES`) and for `PUT`/`PATCH`
+  bodies Lyn parses itself. The type the browser declared is ignored: `shell.php` sent as `image/png` is
+  `text/x-php`.
+- **`allowedMimes: ['image/*']` doesn't let SVG in.** An SVG can run scripts when opened from your site; name
+  `'image/svg+xml'` on its own to accept it, and serve it as a download.
+- **`store()` picks the extension from the type**, not from the name the client sent: a PNG is saved as
+  `.png` whatever it was called, and a GIF with PHP inside named `x.phtml` as `.gif`. A type Lyn doesn't
+  know keeps the client's extension, unless a web server could run it or a browser would open it as a page
+  of your site (`php`, `phtml`, `phar`, `html`, `svg`, `.htaccess`...): then `.bin`. `$file->safeExtension()`
+  tells you which. `storeAs()` and `moveTo()` use the name you give them, so don't build it from
+  `$file->name`.
+- **The default `local` disk is `<project>/storage`**, beside `public/` and never inside it: under PHP-FPM or
+  Apache the working directory is `public/`, and files there are served as they are, so an uploaded `.php`
+  would run. To give uploads public URLs, configure a `LocalDisk` whose folder your web server serves
+  without running PHP in it, or send files from an endpoint after checking who asks.
+
 ## Local & S3 / R2 / MinIO Storage
 
 ```php
@@ -82,3 +103,9 @@ Storage::put('invoices/2026.pdf', $pdfBytes, ['Content-Type' => 'application/pdf
 $downloadUrl = Storage::temporaryUrl('invoices/2026.pdf', ttlSeconds: 900, method: 'GET', disk: 's3');
 $directPutUrl = Storage::temporaryUrl('uploads/raw.mp4', ttlSeconds: 300, method: 'PUT', disk: 's3');
 ```
+
+Keys are cleaned the same way on both disks, so a path means the same object whichever disk you use:
+backslashes become `/`, empty and `.` segments are dropped (`/docs/./a//b.txt` is `docs/a/b.txt`), and a `..`
+segment throws `InvalidArgumentException`. On S3 a `..` key would be stored as written, but browsers collapse `..`
+in URLs, so its `url()` would point at a different object. `list()` on S3 follows continuation tokens, so it
+returns every key under the prefix, not just the first 1,000; a bucket with many keys takes one request per 1,000.

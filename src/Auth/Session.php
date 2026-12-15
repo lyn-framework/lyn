@@ -7,6 +7,10 @@ namespace Lyn\Auth;
 /**
  * Hardened session manager with CSRF token protection, flash messages, session-fixation regeneration,
  * and an automatic in-memory fallback for CLI/test environments where PHP sessions cannot start.
+ *
+ * The cookie is Secure when the request came over HTTPS (HTTPS, port 443 or X-Forwarded-Proto: https). Behind a
+ * proxy that terminates TLS without sending X-Forwarded-Proto, force it with Session::secureCookie(true) or
+ * SESSION_SECURE_COOKIE=true in .env.
  */
 final class Session
 {
@@ -19,6 +23,21 @@ final class Session
     private static array $memoryStore = [];
 
     private static bool $started = false;
+
+    /** Where output had already started when a web request tried to start the session, or null */
+    private static ?string $tooLate = null;
+
+    /** Session::secureCookie() override: null = decide from the request (or SESSION_SECURE_COOKIE) */
+    private static ?bool $secure = null;
+
+    /**
+     * Forces the Secure flag on the session cookie on (true) or off (false), or back to automatic (null): for
+     * proxies that terminate TLS and don't send X-Forwarded-Proto. SESSION_SECURE_COOKIE in .env does the same.
+     */
+    public static function secureCookie(?bool $secure): void
+    {
+        self::$secure = $secure;
+    }
 
     /** Enables in-memory storage (ideal for tests and CLI). */
     public static function useMemory(bool $enabled = true): void
@@ -39,22 +58,27 @@ final class Session
             self::$started = true;
             return;
         }
-        if (PHP_SAPI === 'cli' || headers_sent()) {
-            // Fall back to in-memory store safely when headers are sent or in CLI
+        if (PHP_SAPI === 'cli') {
+            // No cookies on the command line: keep the session in memory (tests, CLI scripts)
             self::$memoryMode = true;
             self::$started = true;
             return;
         }
-
-        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || (($_SERVER['SERVER_PORT'] ?? null) == 443)
-            || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+        if (headers_sent($file, $line)) {
+            // Too late to send the session cookie. Reads see an empty session; writes throw (see store()), so a
+            // login that can't be saved fails instead of looking successful
+            self::$tooLate = $file !== '' ? "{$file}:{$line}" : 'unknown location';
+            self::$memoryMode = true;
+            self::$started = true;
+            error_log('[lyn] Session started after output was sent (at ' . self::$tooLate . '): the session is not loaded or saved');
+            return;
+        }
 
         session_set_cookie_params([
             'lifetime' => 0,
             'path' => '/',
             'domain' => '',
-            'secure' => $isHttps,
+            'secure' => self::isSecure(),
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
@@ -62,6 +86,21 @@ final class Session
         @ini_set('session.use_only_cookies', '1');
         session_start();
         self::$started = true;
+    }
+
+    /** Whether the session cookie gets the Secure flag on this request. */
+    public static function isSecure(): bool
+    {
+        if (self::$secure !== null) {
+            return self::$secure;
+        }
+        $forced = \Lyn\Config\Env::get('SESSION_SECURE_COOKIE');
+        if (is_bool($forced)) {
+            return $forced;
+        }
+        return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (($_SERVER['SERVER_PORT'] ?? null) == 443)
+            || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
     }
 
     public static function get(string $key, mixed $default = null): mixed
@@ -81,6 +120,7 @@ final class Session
     public static function put(string $key, mixed $value): void
     {
         self::ensureStarted();
+        self::assertWritable();
         $store = &self::store();
         $store[$key] = $value;
     }
@@ -88,6 +128,7 @@ final class Session
     public static function forget(string $key): void
     {
         self::ensureStarted();
+        self::assertWritable();
         $store = &self::store();
         unset($store[$key]);
     }
@@ -96,6 +137,7 @@ final class Session
     public static function flash(string $key, mixed $value): void
     {
         self::ensureStarted();
+        self::assertWritable();
         $store = &self::store();
         if (!isset($store[self::FLASH_KEY]) || !is_array($store[self::FLASH_KEY])) {
             $store[self::FLASH_KEY] = [];
@@ -130,6 +172,7 @@ final class Session
     public static function invalidate(): void
     {
         self::ensureStarted();
+        self::assertWritable();
         if (self::$memoryMode) {
             self::$memoryStore = [];
             return;
@@ -176,12 +219,25 @@ final class Session
         self::$memoryMode = false;
         self::$memoryStore = [];
         self::$started = false;
+        self::$tooLate = null;
+        self::$secure = null;
     }
 
     private static function ensureStarted(): void
     {
         if (!self::$started) {
             self::start();
+        }
+    }
+
+    /** @throws \RuntimeException when the session started after output was sent, so nothing written would be kept */
+    private static function assertWritable(): void
+    {
+        if (self::$tooLate !== null) {
+            throw new \RuntimeException(
+                'The session can\'t be saved: output was sent (at ' . self::$tooLate . ') before the session started.'
+                . ' Start it earlier, e.g. Session::start() in the bootstrap file'
+            );
         }
     }
 

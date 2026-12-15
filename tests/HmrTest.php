@@ -75,6 +75,13 @@ final class HmrTest
             Assert::same($fp($stages[0]), $fp($this->stage(false)), 'the fingerprint is stable while nothing changes');
 
             $this->write('ui/Pages/Index.lyn', self::V2, 5);
+            // The layout now shows trusted HTML that holds what looks like an Index island, ahead of the real one:
+            // it isn't an island, so it mustn't take the real one's place when state is carried over
+            $this->write('ui/Pages/Layout.lyn', str_replace(
+                '{$children}',
+                '<div class="cms" html={\'<div data-pe-id="pe-90" data-pe-comp="Hm\\\\Ui\\\\Pages\\\\Index">cms</div>\'}></div>{$children}',
+                self::LAYOUT,
+            ), 5);
             $stages[] = $this->stage();
             Assert::true($fp($stages[1])['code'] !== $fp($stages[0])['code'], 'editing a .lyn file changes the code fingerprint');
             Assert::same($fp($stages[0])['css'], $fp($stages[1])['css']);
@@ -180,7 +187,7 @@ final class HmrTest
               b.\$('button[class="inc"]').click();
               await settle();
               assert.strictEqual(text('button[class="inc"]'), 'Clicks: 4', 'the new handlers work');
-              assert.strictEqual(b.\$\$('[data-pe-id]').length, 2, 'the old islands are gone');
+              assert.strictEqual(b.\$\$('[data-pe-id]').length, 3, 'the old islands are gone (2, and the marker inside html= content)');
               assert.strictEqual(b.\$\$('script[data-lyn-runtime]').length, 3, 'the runtime (core, nav, hmr) is not loaded twice');
 
               // Break it

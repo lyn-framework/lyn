@@ -54,6 +54,7 @@ final class HmrPushTest
         Assert::same('lyn-hmr-darwin-arm64', HmrBinary::fileName('darwin', 'arm64'));
         Assert::same('lyn-hmr-linux-arm64', HmrBinary::fileName('linux', 'arm64'));
         Assert::true(in_array(HmrBinary::os() . '-' . HmrBinary::arch(), HmrBinary::PLATFORMS, true), 'this machine has a build');
+        $this->proxiedClient();
 
         // Same size and the same second (two quick saves): the content hash still tells them apart
         $dir = sys_get_temp_dir() . '/lyn_fp_' . bin2hex(random_bytes(4));
@@ -216,6 +217,46 @@ final class HmrPushTest
             proc_close($process);
         }
         Assert::true(!self::waitFor("127.0.0.1:{$back}", 0), 'stopping lyn-hmr stops the PHP server it started');
+    }
+
+    /**
+     * Behind the binary, PHP sees every client as 127.0.0.1; lyn serve's router makes the address the binary
+     * forwards REMOTE_ADDR, so Lyn Studio's localhost-only check sees who is really asking.
+     */
+    private function proxiedClient(): void
+    {
+        $saved = $_SERVER;
+        $client = static function (?string $env, string $remote, ?string $forwarded): string {
+            putenv($env === null ? HmrBinary::PROXY_ENV : HmrBinary::PROXY_ENV . '=' . $env);
+            $_SERVER['REMOTE_ADDR'] = $remote;
+            unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+            if ($forwarded !== null) {
+                $_SERVER['HTTP_X_FORWARDED_FOR'] = $forwarded;
+            }
+            HmrBinary::trustProxiedClient();
+            return (string) ($_SERVER['REMOTE_ADDR'] ?? '(unset)');
+        };
+        try {
+            Assert::same('192.168.1.50', $client('1', '127.0.0.1', '192.168.1.50'), 'behind the binary, a phone on the network is not local');
+            Assert::same('fe80::1', $client('1', '::1', 'fe80::1'), 'IPv6 addresses are forwarded too');
+            Assert::same('127.0.0.1', $client('1', '127.0.0.1', '127.0.0.1'), 'the developer\'s own browser stays local');
+            Assert::same('127.0.0.1', $client('1', '127.0.0.1', null), 'a local program calling PHP\'s own port stays local');
+            Assert::same('192.168.1.50', $client('1', '192.168.1.50', '127.0.0.1'), 'a client on the network can\'t claim to be local');
+            Assert::same('', $client('1', '127.0.0.1', '203.0.113.7, 127.0.0.1'), 'a header that isn\'t one address counts as no client, not a local one');
+            Assert::same('', $client('1', '127.0.0.1', 'localhost'), 'nor does a name');
+            Assert::same('127.0.0.1', $client(null, '127.0.0.1', '192.168.1.50'), 'without the binary, X-Forwarded-For is not trusted');
+            Assert::same('127.0.0.1', $client('0', '127.0.0.1', '192.168.1.50'), 'nor with the setting off');
+
+            // What Studio then decides, as lyn serve's App would build the request
+            $studio = new \Lyn\Dev\Studio(new Project([], sys_get_temp_dir() . '/lyn_px_' . bin2hex(random_bytes(4))), new \Lyn\Dev\Profiler(sys_get_temp_dir()));
+            $ask = static fn (string $ip): int => $studio->handle(new \Lyn\Http\Request('GET', \Lyn\Dev\Studio::PREFIX, [], ['host' => 'localhost:8080'], '', [], $ip))->status;
+            Assert::same(403, $ask($client('1', '127.0.0.1', '192.168.1.50')), 'Studio refuses a network client that came through the binary, even as Host: localhost');
+            Assert::same(403, $ask($client('1', '127.0.0.1', 'garbage')), 'and a request whose forwarded address is unusable');
+            Assert::same(200, $ask($client('1', '127.0.0.1', '127.0.0.1')), 'and still answers the developer\'s own browser');
+        } finally {
+            putenv(HmrBinary::PROXY_ENV);
+            $_SERVER = $saved;
+        }
     }
 
     /** @param resource $stream */

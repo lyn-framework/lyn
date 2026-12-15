@@ -11,6 +11,8 @@ use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
 use RuntimeException;
 
+require_once __DIR__ . '/TestDb.php';
+
 final class QueueTestHandleJob
 {
     /** @var list<array<string, mixed>> */
@@ -54,9 +56,9 @@ final class QueueTest
         QueueTestInvokableJob::$calls = 0;
         QueueTestInvalidJob::$constructed = false;
 
-        $dbFile = sys_get_temp_dir() . '/lyn_queue_' . bin2hex(random_bytes(4)) . '.sqlite';
         try {
-            Db::connect('sqlite:' . $dbFile, wal: true);
+            // A SQLite file in WAL mode, or the server LYN_TEST_DB_DSN names (tests/TestDb.php)
+            TestDb::open(sqliteFile: true);
             Queue::useConnection('default');
             Queue::setBackoffBase(5);
 
@@ -70,9 +72,7 @@ final class QueueTest
         } finally {
             Queue::reset();
             Db::reset();
-            @unlink($dbFile);
-            @unlink($dbFile . '-wal');
-            @unlink($dbFile . '-shm');
+            TestDb::close();
         }
     }
 

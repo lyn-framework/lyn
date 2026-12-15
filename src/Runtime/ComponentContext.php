@@ -16,6 +16,12 @@ final class ComponentContext
     /** @var array<string, mixed> server-side values the browser code of this instance reads (sent as "props") */
     private array $captured = [];
 
+    /**
+     * @var array<string, array<string, mixed>> what the browser code reads of captured values it doesn't read whole,
+     *      from the compiler (see sendOnly())
+     */
+    private array $reads = [];
+
     /** @var array<string, mixed> results of server functions markup that updates in the browser calls, by callKey() */
     private array $calls = [];
 
@@ -138,9 +144,55 @@ final class ComponentContext
             return; // the browser computes them from the props
         }
         foreach ($values as $name => $value) {
+            if (isset($this->reads[$name])) {
+                $value = self::project($value, $this->reads[$name]);
+            }
             $this->assertBrowserSafe($value, "\${$name}");
             $this->captured[$name] = $value;
         }
+    }
+
+    /**
+     * What the browser code reads of the values it reads, for those it doesn't read whole ($row['id'] read from each
+     * row of $rows): the page gets only that, not every column of every row. The compiler works it out; a value read
+     * whole or in a way it doesn't follow isn't listed, and is sent whole.
+     *
+     * @param array<string, array<string, mixed>> $reads name => ['keys' => [key => what], 'each' => what], each what
+     *        being true (all of it) or another such array ([] for nothing but its being there)
+     */
+    public function sendOnly(array $reads): void
+    {
+        $this->reads = $reads;
+    }
+
+    /**
+     * The part of $value that $what names (see sendOnly()), as the browser would see it: an object as its JSON, a
+     * list with all its keys when every key is read, an array that was a map still a map.
+     *
+     * @param array<string, mixed> $what
+     */
+    private static function project(mixed $value, array $what): mixed
+    {
+        if ($value instanceof \JsonSerializable) {
+            $value = $value->jsonSerialize(); // what the browser gets of it
+        }
+        $object = $value instanceof \stdClass;
+        if (!$object && !is_array($value)) {
+            // A string read by offset ($s[0]) is sent as it is; a value nothing reads isn't sent
+            return $what === [] ? null : $value;
+        }
+        $items = (array) $value;
+        $keys = $what['keys'] ?? [];
+        $each = $what['each'] ?? null;
+        $out = [];
+        foreach ($items as $k => $item) { // in its own order, as the whole value would be
+            $sub = $keys[$k] ?? $each;
+            if ($sub !== null) {
+                $out[$k] = $sub === true ? $item : self::project($item, $sub);
+            }
+        }
+        // A map stays a map (a JSON object) even when what is left of it looks like a list
+        return $object || (array_is_list($out) && !array_is_list($items)) ? (object) $out : $out;
     }
 
     /** Captures server locals read by reactive Page::* effects and returns the rendered markup unchanged. */
@@ -278,8 +330,10 @@ final class ComponentContext
             $payload['live'] = (object) $this->live;
         }
 
+        // Bad UTF-8 (a ?q=%FF, or a substr() that cut a character in half) becomes U+FFFD, as Html::escape() does with
+        // ENT_SUBSTITUTE, instead of failing the whole page for every visitor
         try {
-            $json = json_encode($payload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+            $json = json_encode($payload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             throw new \RuntimeException("<{$this->componentName}>: its state or the values its browser code reads can't be encoded as JSON: {$e->getMessage()}", 0, $e);
         }
@@ -299,7 +353,7 @@ final class ComponentContext
             return $output;
         }
         try {
-            $json = json_encode((object) $this->state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+            $json = json_encode((object) $this->state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             throw new \RuntimeException("<{$this->componentName}>: its state can't be encoded as JSON: {$e->getMessage()}", 0, $e);
         }

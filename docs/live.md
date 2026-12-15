@@ -6,16 +6,21 @@ Lyn's `live()` API lets `.lyn` components subscribe to database table mutations,
 
 ### 1. Authorize channels (`bootstrap.php`)
 
-Channels are **deny-by-default** (`403 Forbidden`) unless explicitly registered with `Live::channel()`. Table-shaped patterns like `'orders'` or `'orders:{id}'` automatically opt the `'orders'` table into live change notifications (unwatched tables pay zero overhead).
+Channels are **deny-by-default** (`403 Forbidden`) unless explicitly registered with `Live::channel()`. A guard allows only by returning exactly `true`: `null`, `1` or a user array deny, so `fn () => Auth::user()` can't let a guest in by accident. Table-shaped patterns like `'orders'` or `'orders:{id}'` automatically opt the `'orders'` table into live change notifications (unwatched tables pay zero overhead).
 
 ```php
 use Lyn\Live\Live;
+use Lyn\Queue\Queue;
 
 // Authorize who can subscribe (auto-watches the 'orders' table)
 Live::channel('orders', fn (?array $user): bool => $user !== null);
-Live::channel('orders:{id}', fn (?array $user, string $id): bool => $user !== null);
-Live::channel('job:{id}', fn (?array $user, string $id): bool => $user !== null);
+Live::channel('orders:{id}', fn (?array $user, string $id): bool => $user !== null && user_can_see_order($user, (int) $id));
+
+// Job progress: only the user who started the job (dispatch it with `owner: Auth::id()`)
+Live::channel('job:{id}', Queue::jobGuard());
 ```
+
+Job ids are sequential and a job's progress includes its result and error text, so don't guard `job:{id}` with just `$user !== null`: any signed-in user could read every job. `Queue::jobGuard()` compares the signed-in user's `id` with the owner recorded at dispatch; jobs dispatched without an owner are readable by nobody through it.
 
 ### 2. Subscribe in a `.lyn` component (no channel string needed!)
 
@@ -71,6 +76,20 @@ Live::watch('orders', fn (string $table, string $action, array $ctx): array =>
 
 Live::publish('metrics', ['online' => 142, 'rpm' => 380]);
 ```
+
+### When publishing fails
+
+Table notifications run after the write has happened, so they never throw: if Redis or Mercure is down, the failure is logged (or passed to your handler) and the insert, update or delete still succeeds.
+
+```php
+Live::onPublishFailure(fn (string $channel, Throwable $e) => report_to_tracker($e));
+```
+
+Inside `Db::transaction()`, the built-in SQL transport records the event in the same transaction, so it commits or rolls back with the write. Redis, Mercure and push-hub notifications are sent right after the transaction commits (through `Db::afterCommit()`), so subscribers never refetch before the change is visible, and not at all if it rolls back. The same goes for a nested `Db::transaction()`: if it rolls back, the notifications for its writes are dropped, even when the transaction around it commits.
+
+A transaction begun on the PDO directly (`Db::pdo()->beginTransaction()`) is one Lyn can't follow: its notifications wait until it has ended, whichever way, and go out on Lyn's next table notification, after each queue job, or at the end of the request (or when you call `Live::flushDeferred()`). Use `Db::transaction()` to get exact behaviour.
+
+An explicit `Live::publish()` sends at once and does throw, so you decide whether a failure should fail the request.
 
 ## Common Snippets
 
@@ -179,7 +198,10 @@ function OnlineCounter(): mixed
 | `live($channel, $initial)` | 2-arg form: explicit channel name (static or dynamic string) |
 | `Live::channel($pattern, $guard, $watch = true)` | Authorize a channel (`'orders'`, `'orders:{id}'`, `'job:{id}'`) |
 | `Live::watch($tables, $mapper = null)` | Opt tables into DB mutation notifications with optional custom mapper |
-| `Live::publish($channel, $payload = null, $event = 'change')` | Emit an event and return its monotonic cursor ID |
+| `Live::publish($channel, $payload = null, $event = 'change')` | Emit an event and return its monotonic cursor ID (throws if the transport fails) |
+| `Live::onPublishFailure($handler)` | Handle failed table notifications (default: `error_log`) |
+| `Live::flushDeferred()` | Send table notifications held back while their transaction was open |
+| `Queue::jobGuard($userKey = 'id')` | Guard for `job:{id}` that lets only the job's owner subscribe |
 | `Live::useConnection($name)` | Isolate `_lyn_live_events` on its own DB connection |
 | `Live::setRetention($seconds)` | Set auto-prune retention window (default `3600`s) |
 | `Live::useHub($url, $secret)` | Enable zero-polling external SSE Push Hub with HMAC-signed tokens |
@@ -223,6 +245,8 @@ Live::useMercure(
 
 `/_lyn/live` automatically returns a signed Mercure `hubUrl` for the user's authorized channels, and `runtime/live.js` upgrades to native `EventSource` seamlessly.
 
+Browsers receive events from the hub, and the hub's own history serves `Last-Event-ID` when they reconnect (enable history in your hub's configuration). The transport keeps no shared state between PHP requests: cursor ids are time-based, so ids from different FPM workers still increase and each update gets a unique Mercure id, but the `/_lyn/live` polling fallback only sees events published by the same PHP process. Under PHP-FPM that means polling returns the hub URL and no events; if you need polling to work when the hub is unreachable, use the Redis transport.
+
 ### Native SSE Mode
 
 Clients (or FrankenPHP / long-running runtimes) can request `GET /_lyn/live?channels=orders&since=0&stream=1` (or send `Accept: text/event-stream` and `Last-Event-ID`) to receive standard Server-Sent Events (`text/event-stream`).
@@ -231,7 +255,7 @@ Clients (or FrankenPHP / long-running runtimes) can request `GET /_lyn/live?chan
 
 Holding open SSE connections inside PHP-FPM ties up one worker per browser tab. Lyn avoids PHP-FPM starvation with layered scalability built in:
 
-1. **Zero-DB-query idle checks (APCu)**: When APCu is enabled, `Live::publish()` caches the latest cursor in shared memory so idle `/_lyn/live` checks return in `< 0.1 ms` with **0 SQL queries**.
+1. **Fewer idle queries (APCu)**: When APCu is enabled, the latest cursor is cached in shared memory for one second, so idle `/_lyn/live` checks cost at most one small query per second per host instead of one per poll. The cache is that short because APCu only sees events published on its own host and FPM pool: events from queue workers, the scheduler or other hosts show up within about two seconds.
 2. **ETag / `304 Not Modified`**: Unchanged polls return an empty `304` response with no JSON serialization.
 3. **Adaptive backoff + jitter**: The browser runtime (`3.5 KB` minified) polls at `1.5s`, smoothly backs off to `3s → 5s → 10s` when idle with `±15%` jitter, pauses in background tabs, and snaps back to `1.5s` on activity or focus.
 4. **Cross-tab `BroadcastChannel`**: Sibling tabs share incoming events and avoid redundant requests.

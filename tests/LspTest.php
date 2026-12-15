@@ -185,6 +185,83 @@ PHP;
             // PHP lint error caught when enablePhpLint is true
             $phpErr = $analyzer->diagnostics('file:///tmp/bad.lyn', "<?php\nfunction Bad(): mixed { \$a = ; return <p>x</p>; }\n");
             Assert::true(count($phpErr) === 1, 'PHP syntax error reported as diagnostic');
+
+            // 4. A bad message or a failing request doesn't stop the server
+            mkdir($tmp . '/broken/ui', 0777, true);
+            file_put_contents($tmp . '/broken/lyn.json', '{"half": "written"'); // lyn.json mid-edit: Project throws
+            $brokenUri = Analyzer::pathToUri($tmp . '/broken/ui/Page.lyn');
+            $in = fopen('php://memory', 'r+');
+            $out = fopen('php://memory', 'r+');
+            fwrite($in, "Content-Length: 9\r\n\r\n{not json");
+            fwrite($in, "Content-Length: 5\r\n\r\n[1,2]");
+            fwrite($in, "Content-Length: 0\r\n\r\n");
+            Server::writeMessage($in, ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => []]);
+            Server::writeMessage($in, ['jsonrpc' => '2.0', 'method' => 'textDocument/didOpen', 'params' => [
+                'textDocument' => ['uri' => $brokenUri, 'text' => "<?php\nfunction Foo(): mixed { return <Bar />; }\n"],
+            ]]);
+            Server::writeMessage($in, [
+                'jsonrpc' => '2.0',
+                'id' => 2,
+                'method' => 'textDocument/hover',
+                'params' => ['textDocument' => ['uri' => $brokenUri], 'position' => ['line' => 1, 'character' => 33]],
+            ]);
+            Server::writeMessage($in, [
+                'jsonrpc' => '2.0',
+                'id' => 3,
+                'method' => 'textDocument/completion',
+                'params' => ['textDocument' => ['uri' => $brokenUri], 'position' => ['line' => 0, 'character' => 0]],
+            ]);
+            Server::writeMessage($in, ['jsonrpc' => '2.0', 'id' => 4, 'method' => 'textDocument/hover', 'params' => [
+                'textDocument' => ['uri' => $indexUri], 'position' => ['line' => 13, 'character' => 11],
+            ]]);
+            Server::writeMessage($in, ['jsonrpc' => '2.0', 'id' => 5, 'method' => 'shutdown']);
+            Server::writeMessage($in, ['jsonrpc' => '2.0', 'method' => 'exit']);
+            rewind($in);
+            $exitCode = (new Server(new Analyzer()))->serve($in, $out);
+            rewind($out);
+            $replies = [];
+            while (($m = Server::readMessage($out)) !== null) {
+                $replies[] = $m;
+            }
+            fclose($in);
+            fclose($out);
+            Assert::same(0, $exitCode, 'the server reads on after bad messages and exits after shutdown + exit');
+            Assert::same([-32700, -32600, -32600], array_map(static fn(array $m): int => $m['error']['code'] ?? 0, array_slice($replies, 0, 3)), 'bad JSON gets a parse error, a list or an empty frame an invalid request');
+            Assert::same([null, null, null], array_map(static fn(array $m): mixed => array_key_exists('id', $m) ? $m['id'] : 'missing', array_slice($replies, 0, 3)), 'errors for unreadable messages carry a null id');
+            $byId = array_column(array_filter(array_slice($replies, 3), static fn(array $m): bool => isset($m['id'])), null, 'id');
+            Assert::same('lyn-lsp', $byId[1]['result']['serverInfo']['name'] ?? null, 'initialize still answered after bad messages');
+            Assert::same(-32603, $byId[2]['error']['code'] ?? 0, 'an analyzer exception becomes an internal error for that request');
+            Assert::contains('lyn.json', $byId[2]['error']['message'] ?? '', 'the internal error says what failed');
+            Assert::same(-32603, $byId[3]['error']['code'] ?? 0, 'a second failing request is answered too');
+            Assert::contains('state(mixed $initial)', $byId[4]['result']['contents']['value'] ?? '', 'a good request after failures still works');
+            Assert::true(array_key_exists('result', $byId[5] ?? []), 'shutdown answered');
+
+            // The stream ending mid-message is the end of the session, not a bad message
+            $in = fopen('php://memory', 'r+');
+            $out = fopen('php://memory', 'r+');
+            fwrite($in, "Content-Length: 50\r\n\r\n{\"jsonrpc\":");
+            rewind($in);
+            Assert::same(0, (new Server(new Analyzer()))->serve($in, $out), 'EOF inside a body ends the loop');
+            rewind($out);
+            Assert::same('', (string) stream_get_contents($out), 'with nothing answered');
+            fclose($in);
+            fclose($out);
+
+            // A notification that fails has no reply to carry the error: it goes to the client's log instead.
+            // (Here a uri that isn't a string, under an error handler that turns the warning into an exception.)
+            set_error_handler(static function (int $no, string $msg): never {
+                throw new \ErrorException($msg, 0, $no);
+            });
+            try {
+                $log = (new Server(new Analyzer()))->handleMessage(['jsonrpc' => '2.0', 'method' => 'textDocument/didOpen', 'params' => [
+                    'textDocument' => ['uri' => ['not', 'a', 'string'], 'text' => ''],
+                ]]);
+            } finally {
+                restore_error_handler();
+            }
+            Assert::same('window/logMessage', $log[0]['method'] ?? null, 'a failing notification is logged, not answered');
+            Assert::same(1, $log[0]['params']['type'] ?? null, 'logged as an error');
+            Assert::contains('textDocument/didOpen failed', $log[0]['params']['message'] ?? '', 'the log names the method');
         } finally {
             self::rmdir($tmp);
         }

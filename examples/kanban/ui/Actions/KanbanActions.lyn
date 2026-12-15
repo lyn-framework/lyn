@@ -796,7 +796,7 @@ function load_insights(string $projectCode = 'SFL'): array
         'priorities' => $prioCounts,
         'types' => $typeCounts,
         'activities' => $activities,
-        'recentJobs' => Queue::recentProgress(8),
+        'recentJobs' => my_recent_jobs(8),
         'scheduledTasks' => $scheduledTasks,
     ];
 }
@@ -807,7 +807,7 @@ function dispatch_auto_balance(int $projectId): array
     $jobId = dispatch('auto_balance_sprint', [
         'project_id' => $projectId,
         'actor' => (string) $actor['name'],
-    ], queue: 'default');
+    ], queue: 'default', owner: $actor['id']);
     return ['jobId' => $jobId];
 }
 
@@ -817,7 +817,7 @@ function dispatch_project_export(int $projectId): array
     $jobId = dispatch('export_project_csv', [
         'project_id' => $projectId,
         'actor' => (string) $actor['name'],
-    ], queue: 'default');
+    ], queue: 'default', owner: $actor['id']);
     return ['jobId' => $jobId];
 }
 
@@ -827,7 +827,33 @@ function process_kanban_jobs(int $max = 5): array
     while ($processed < $max && Queue::workNext('default') !== null) {
         $processed++;
     }
-    return ['processed' => $processed, 'recent' => Queue::recentProgress(5)];
+    return ['processed' => $processed, 'recent' => my_recent_jobs(5)];
+}
+
+/**
+ * The signed-in user's recent background jobs: progress rows hold messages and results (download links), so
+ * nobody sees another user's.
+ *
+ * @return list<array<string, mixed>>
+ */
+function my_recent_jobs(int $limit): array
+{
+    $recent = Queue::recentProgress($limit * 5);
+    $me = current_user()['id'] ?? null;
+    if ($me === null) {
+        return [];
+    }
+    $mine = array_filter($recent, static fn (array $j): bool => Queue::isOwner((int) $j['jobId'], $me));
+    return array_slice(array_values($mine), 0, $limit);
+}
+
+/** Whether job $jobId was started by the signed-in user. */
+function owns_job(int $jobId): bool
+{
+    // The signed-in user's id, as the job's owner was recorded (Auth::id() only reads the session, and this
+    // demo also signs in a default persona without one)
+    $me = current_user()['id'] ?? null;
+    return $me !== null && Queue::isOwner($jobId, $me);
 }
 
 function trigger_scheduled_tasks(): array

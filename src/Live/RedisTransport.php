@@ -209,13 +209,35 @@ final class RedisTransport implements TransportInterface
             return ($this->commandHandler)($args);
         }
         $sock = $this->connect();
+        return $this->roundTrip($sock, $args);
+    }
+
+    /**
+     * Sends one command and reads its reply. Any failure closes the socket: after a timeout or a reply read
+     * halfway, the rest of that reply is still on its way, and the next command on the same socket would
+     * read it as its own answer.
+     *
+     * @param resource $sock
+     * @param list<string> $args
+     */
+    private function roundTrip($sock, array $args): mixed
+    {
         $payload = self::encodeResp($args);
-        $written = fwrite($sock, $payload);
+        $written = @fwrite($sock, $payload);
         if ($written === false || $written < strlen($payload)) {
             $this->close();
             throw new RuntimeException('Failed to write command to Redis');
         }
-        return self::readResp($sock);
+        try {
+            return self::readResp($sock);
+        } catch (\Throwable $e) {
+            $timedOut = !empty(stream_get_meta_data($sock)['timed_out']);
+            $this->close();
+            if ($timedOut) {
+                throw new RuntimeException('Redis read timed out', 0, $e);
+            }
+            throw $e;
+        }
     }
 
     public function close(): void
@@ -247,16 +269,16 @@ final class RedisTransport implements TransportInterface
         stream_set_timeout($sock, (int) $this->timeout, (int) (($this->timeout - floor($this->timeout)) * 1_000_000));
         $this->socket = $sock;
 
+        // roundTrip() closes the socket if AUTH or SELECT fails, so the next command reconnects instead of
+        // running unauthenticated or against database 0
         if ($parsed['pass'] !== null && $parsed['pass'] !== '') {
             $authCmd = $parsed['user'] !== null && $parsed['user'] !== ''
                 ? ['AUTH', $parsed['user'], $parsed['pass']]
                 : ['AUTH', $parsed['pass']];
-            fwrite($sock, self::encodeResp($authCmd));
-            self::readResp($sock);
+            $this->roundTrip($sock, $authCmd);
         }
         if ($parsed['db'] > 0) {
-            fwrite($sock, self::encodeResp(['SELECT', (string) $parsed['db']]));
-            self::readResp($sock);
+            $this->roundTrip($sock, ['SELECT', (string) $parsed['db']]);
         }
         return $sock;
     }

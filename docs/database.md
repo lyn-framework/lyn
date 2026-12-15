@@ -123,6 +123,26 @@ Db::transaction(function () use ($orderId): void {
 });
 ```
 
+### After the commit
+
+`Db::afterCommit()` runs a callback once the `Db::transaction()` it is called in has committed, so that an email, a notification or a cache purge only happens when the data is really there:
+
+```php
+Db::transaction(function () use ($order): void {
+    Db::table('orders')->where('id', $order['id'])->update(['status' => 'paid']);
+    Db::afterCommit(fn () => Mailer::send(receiptFor($order)));
+});
+```
+
+- Outside a transaction, the callback runs at once.
+- A rollback drops it. In a nested `Db::transaction()`, only that savepoint's rollback matters: a callback registered in a nested transaction that commits waits for the outermost commit, and goes if any transaction around it rolls back.
+- A transaction retried after a lock error runs the callbacks of the attempt that committed, once.
+- Callbacks run in order after the COMMIT. If one throws, the others still run and the first error is rethrown; the data stays committed.
+- `Db::transactionLevel()` says how many `Db::transaction()` calls are open (0 outside one).
+- A transaction begun on the PDO directly (`Db::pdo()->beginTransaction()`) isn't tracked, so callbacks run at once there.
+
+Live table notifications use this: subscribers hear about a write only once it has committed (see live.md).
+
 ## Fluent Query Builder
 
 Use `Db::table('users')` or the `db('users')` helper. Every table and column identifier is strictly validated against SQL injection, and all values use PDO prepared statements.
@@ -142,6 +162,24 @@ Supported methods:
 - **Clauses**: `select()`, `distinct()`, `where()`, `orWhere()`, `whereIn()` (safely emits `1 = 0` on empty arrays), `whereNotIn()`, `whereNull()`, `whereNotNull()`, `join()`, `leftJoin()`, `groupBy()`, `orderBy()`, `limit()`, `offset()`, `lockForUpdate()`, `sharedLock()`.
 - **Reads**: `get()`, `first()`, `find($id)`, `value($col)`, `pluck($col, $key)`, `count()`, `exists()`, `paginate($perPage, $page)`.
 - **Writes**: `insert($rowOrRows)`, `insertGetId($row)`, `update($data)`, `increment($col, $n)`, `decrement($col, $n)`, `upsert($data, $uniqueBy, $updateCols)`, `delete()`.
+
+A few rules worth knowing:
+- `where('id', [1, 2])` throws an `InvalidArgumentException`: use `whereIn()` for a list. Binding an array anywhere (an `insert()` value, a raw `Db::select()` binding) throws too, instead of storing the string `"Array"`, so a field sent as `name[]=` fails loudly. Validate such fields as single values.
+- `count()` and `paginate()` totals honour `distinct()` and `groupBy()`: they count the rows the query returns.
+- `paginate()` clamps the page to at least 1 and to a size whose offset fits in an integer, so `?page=9223372036854775807` gives an empty page rather than an error.
+
+### Sorting by a request parameter
+
+`orderBy()` only accepts valid identifiers, so `?sort=` can't inject SQL. It can still sort by any column, and the order of results leaks information about columns you never show: `?sort=password_hash` or `?sort=reset_token` lets someone learn those values a little at a time. Map the parameter through an allowlist:
+
+```php
+$sortable = ['name' => 'name', 'created' => 'created_at', 'price' => 'price_cents'];
+$sort = $req->query['sort'] ?? '';
+$column = is_string($sort) && isset($sortable[$sort]) ? $sortable[$sort] : 'created_at';
+$direction = ($req->query['dir'] ?? '') === 'asc' ? 'ASC' : 'DESC';
+
+$page = db('products')->orderBy($column, $direction)->paginate(20, (int) ($req->query['page'] ?? 1));
+```
 
 ### Joins, Pluck & Bulk Upsert
 
@@ -253,9 +291,10 @@ final class Post extends Model
 
 ### Key ORM features
 
-- **Mass-assignment protection**: `$fillable` allow-list (or `$guarded = ['id']` when `$fillable` is empty) silently strips disallowed columns in `fill()`, `create()`, and `update()`.
+- **Mass-assignment protection**: `fill()`, `create()` and `update()` only set the columns listed in `$fillable` and silently drop the rest, so `User::create($req->all())` can't set `is_admin`. A model that lists no `$fillable` columns is closed: the default `$guarded = ['*']` blocks every column, and those calls throw a `LogicException` naming the model, rather than saving an empty row. To accept every column except a few, set a block-list instead, e.g. `$guarded = ['id', 'is_admin']`; it is compared case-insensitively. Keys that aren't plain column names (`' is_admin'`, `"is_admin\n"`) are always dropped. Columns users must not choose, like an owner id, are set one by one: `$post->user_id = $userId;`.
+- **Relationship methods** must declare a `Relation` return type (`public function posts(): Relation`). `$model->posts` and `with('posts')` only call methods declared that way, so a property or `with()` name taken from a request (`?include=delete`) can't call `delete()` or `save()`; anything else reads as `null`, and `with()` throws.
 - **Safe JSON serialization**: `Model` implements `JsonSerializable`. `$hidden` columns are automatically omitted in `toArray()` and `json_encode($model)`, keeping passwords out of `.lyn` component props and JSON APIs.
-- **Typed casts**: `int`, `float`, `bool`, `string`, `array`, `json` cast on read and serialize automatically on write.
+- **Typed casts**: `int`, `float`, `bool`, `string`, `array`, `json` cast on read and serialize automatically on write. A `bool` cast reads the strings `'false'`, `'off'`, `'no'`, `'0'` and `''` as false, so a form's `'false'` is stored as 0.
 - **Dirty tracking**: `$user->isDirty()`, `$user->getDirty()`, `$user->getOriginal()`. `save()` emits no SQL if clean and updates only changed columns.
 - **Automatic 404s**: `User::findOrFail($id)` and `->firstOrFail()` throw `RpcError('User not found', 404)`, which pages, JSON endpoints, and server functions translate to HTTP 404 automatically.
 - **Soft deletes**: set `protected static bool $softDeletes = true;` to scope queries to `deleted_at IS NULL`, with `withTrashed()`, `onlyTrashed()`, `$model->restore()`, and `$model->forceDelete()`.

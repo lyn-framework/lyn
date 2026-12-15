@@ -17,6 +17,8 @@ use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
 use Lyn\Runtime\BrowserRuntime;
 
+require_once __DIR__ . '/TestDb.php';
+
 final class LiveTest
 {
     public function run(): void
@@ -28,9 +30,9 @@ final class LiveTest
         Session::reset();
         Session::useMemory(true);
 
-        $dbFile = sys_get_temp_dir() . '/lyn_live_' . bin2hex(random_bytes(4)) . '.sqlite';
         try {
-            Db::connect('sqlite:' . $dbFile, wal: true);
+            // A SQLite file in WAL mode, or the server LYN_TEST_DB_DSN names (tests/TestDb.php)
+            TestDb::open(sqliteFile: true);
             Live::useConnection('default');
 
             $this->testChannelAuthorization();
@@ -44,9 +46,7 @@ final class LiveTest
             Auth::reset();
             Session::reset();
             Db::reset();
-            @unlink($dbFile);
-            @unlink($dbFile . '-wal');
-            @unlink($dbFile . '-shm');
+            TestDb::close();
         }
     }
 

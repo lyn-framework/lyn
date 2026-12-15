@@ -663,7 +663,11 @@ use Lyn\Db\Model;
 
 final class {$class} extends Model
 {
+    // The columns create(), fill() and update() may set from request data, e.g. ['title', 'body'].
+    // Until you list them those calls throw, so a form can't set is_admin, user_id or timestamps.
+    // Set such columns one by one instead: \$model->user_id = \$userId;
     protected static array \$fillable = [];
+    // Columns left out of toArray() and JSON, e.g. ['password']
     protected static array \$hidden = [];
     protected static array \$casts = [];
 }

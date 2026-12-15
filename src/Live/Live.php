@@ -9,6 +9,8 @@ use InvalidArgumentException;
 use Lyn\Db\Db;
 use Lyn\Db\Schema;
 use Lyn\Db\Table;
+use RuntimeException;
+use Throwable;
 
 /**
  * Zero-dependency realtime subscription & database change-tracking manager for Lyn's `live()` API.
@@ -50,6 +52,25 @@ final class Live
 
     /** @var list<list<array{table: string, where: array<string, mixed>}>> */
     private static array $trackedReads = [];
+
+    /**
+     * Change notifications held back until the write's transaction has ended (see `notifyTable()`).
+     *
+     * @var list<array{conn: string, channel: string, payload: mixed, event: string, id: ?int}>
+     */
+    private static array $deferred = [];
+
+    private static bool $flushOnShutdown = false;
+
+    /** @var ?Closure(string, Throwable): void */
+    private static ?Closure $onPublishFailure = null;
+
+    /**
+     * How long APCu may vouch for the newest event id. APCu is per host (and per FPM pool), so it never hears
+     * about events published by queue workers, the scheduler or other hosts: past this many seconds a poll
+     * asks the database again, which bounds how late such an event can show up.
+     */
+    private const CURSOR_CACHE_SECONDS = 1;
 
     /** Sets the DB connection name used for `_lyn_live_events` (default: 'default'). */
     public static function useConnection(string $connection): void
@@ -265,7 +286,7 @@ final class Live
     }
 
     /**
-     * Checks whether $user is authorized to subscribe to $channel.
+     * Checks whether $user is authorized to subscribe to $channel (the guard must return exactly `true`).
      *
      * @param array<string, mixed>|null $user
      */
@@ -278,7 +299,9 @@ final class Live
         foreach (self::$channels as $entry) {
             if (preg_match($entry['regex'], $clean, $matches) === 1) {
                 array_shift($matches);
-                return (bool) ($entry['guard'])($user, ...$matches);
+                // Only a real `true` allows, like Context and Studio guards: a guard written as
+                // `fn () => Auth::user()` returns an array or null, and must not let a guest in by accident
+                return ($entry['guard'])($user, ...$matches) === true;
             }
         }
         return false;
@@ -377,6 +400,14 @@ final class Live
     /**
      * Called by `Lyn\Db\Query` after a mutating statement succeeds on $table.
      *
+     * The write has already happened, so this never throws: a failed publish (Redis or Mercure down, a bad
+     * mapper) is logged, or passed to `Live::onPublishFailure()`, and the write stands. Inside a transaction,
+     * the built-in SQL transport records the event in that same transaction, so it commits or rolls back with
+     * the write. Inside `Db::transaction()`, Redis, Mercure and push-hub notifications are sent once it has
+     * committed (Db::afterCommit), and not at all if it rolls back, or if the nested transaction() the write
+     * was in does. In a transaction begun on the PDO directly, which Lyn can't follow, they are held until it
+     * has ended, and also sent after a rollback (subscribers then refetch unchanged data).
+     *
      * @param array<string, mixed> $context
      */
     public static function notifyTable(string $table, string $action, array $context = [], ?string $connection = null): void
@@ -384,6 +415,83 @@ final class Live
         if (self::$suppressNotify || $table === self::EVENTS_TABLE || !array_key_exists($table, self::$watchedTables)) {
             return;
         }
+        self::flushDeferred();
+        try {
+            $channelList = self::channelsFor($table, $action, $context);
+        } catch (Throwable $e) {
+            self::reportPublishFailure($table, $e);
+            return;
+        }
+        // Never leak arbitrary WHERE clause values (e.g. reset tokens, emails) into public event payloads
+        $publicContext = $context;
+        unset($publicContext['where']);
+        $payload = ['table' => $table, 'action' => $action] + $publicContext;
+
+        foreach ($channelList as $ch) {
+            $ch = trim((string) $ch);
+            if ($ch === '') {
+                continue;
+            }
+            try {
+                self::publishForWrite($ch, $payload, $action, $connection);
+            } catch (Throwable $e) {
+                self::reportPublishFailure($ch, $e);
+            }
+        }
+    }
+
+    /**
+     * Sends change notifications that were held back while their transaction was open, once it has ended.
+     * Lyn calls this on its next table notification, after each queue job, and at shutdown; call it yourself
+     * in a long-running process that writes in transactions and then sits idle.
+     */
+    public static function flushDeferred(): void
+    {
+        if (self::$deferred === []) {
+            return;
+        }
+        $pending = self::$deferred;
+        self::$deferred = [];
+        foreach ($pending as $item) {
+            if (self::inTransaction($item['conn'])) {
+                self::$deferred[] = $item;
+                continue;
+            }
+            self::deliver($item);
+        }
+    }
+
+    /** Sends a held notification: never throws, failures go to onPublishFailure() / the error log. */
+    private static function deliver(array $item): void
+    {
+        try {
+            if ($item['id'] === null) {
+                self::publish($item['channel'], $item['payload'], $item['event'], $item['conn']);
+            } elseif (self::$hubUrl !== null) {
+                self::notifyHub($item['id'], $item['channel'], $item['event'], $item['payload']);
+            }
+        } catch (Throwable $e) {
+            self::reportPublishFailure($item['channel'], $e);
+        }
+    }
+
+    /**
+     * Handles publish failures from table notifications (default: `error_log`), e.g. to send them to an
+     * error tracker. Pass `null` to restore the default.
+     *
+     * @param ?callable(string $channel, Throwable $error): void $handler
+     */
+    public static function onPublishFailure(?callable $handler): void
+    {
+        self::$onPublishFailure = $handler !== null ? Closure::fromCallable($handler) : null;
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     * @return list<mixed>
+     */
+    private static function channelsFor(string $table, string $action, array $context): array
+    {
         $mapper = self::$watchedTables[$table];
         if ($mapper !== null) {
             $channels = $mapper($table, $action, $context);
@@ -398,20 +506,82 @@ final class Live
             }
         }
         if ($channels === null) {
+            return [];
+        }
+        return is_array($channels) ? array_values($channels) : [$channels];
+    }
+
+    /** Publishes a table notification, holding back what mustn't leave before the write's transaction ends. */
+    private static function publishForWrite(string $channel, mixed $payload, string $event, ?string $connection): void
+    {
+        $clean = self::checkChannel($channel);
+        $writeConn = $connection ?? self::$connection;
+        $inTransaction = self::inTransaction($writeConn);
+        if (self::$transport !== null) {
+            if ($inTransaction) {
+                self::defer(['conn' => $writeConn, 'channel' => $clean, 'payload' => $payload, 'event' => $event, 'id' => null]);
+                return;
+            }
+            self::publish($clean, $payload, $event, $connection);
             return;
         }
-        $channelList = is_array($channels) ? $channels : [$channels];
-        // Never leak arbitrary WHERE clause values (e.g. reset tokens, emails) into public event payloads
-        $publicContext = $context;
-        unset($publicContext['where']);
-        $payload = ['table' => $table, 'action' => $action] + $publicContext;
-
-        foreach ($channelList as $ch) {
-            $ch = trim((string) $ch);
-            if ($ch !== '') {
-                self::publish($ch, $payload, $action, $connection);
+        $id = self::insertEvent($clean, $payload, $event, $connection, null);
+        if (self::$hubUrl !== null) {
+            if ($inTransaction) {
+                self::defer(['conn' => $writeConn, 'channel' => $clean, 'payload' => $payload, 'event' => $event, 'id' => $id]);
+            } else {
+                self::notifyHub($id, $clean, $event, $payload);
             }
         }
+    }
+
+    /**
+     * Holds a notification until the write's transaction ends. Inside Db::transaction() it goes out after the
+     * COMMIT and a rollback drops it; in a transaction begun on the PDO directly, which Lyn can't follow, it
+     * waits in $deferred for flushDeferred() once the transaction is over, however it ended.
+     *
+     * @param array{conn: string, channel: string, payload: mixed, event: string, id: ?int} $item
+     */
+    private static function defer(array $item): void
+    {
+        if (Db::transactionLevel($item['conn']) > 0) {
+            Db::afterCommit(static fn () => self::deliver($item), $item['conn']);
+            return;
+        }
+        self::$deferred[] = $item;
+        if (!self::$flushOnShutdown) {
+            self::$flushOnShutdown = true;
+            // A transaction still open at shutdown is rolled back by PDO, and flushDeferred() keeps (drops) its items
+            register_shutdown_function(static fn () => self::flushDeferred());
+        }
+    }
+
+    private static function inTransaction(string $connection): bool
+    {
+        return Db::isConnected($connection) && Db::pdo($connection)->inTransaction();
+    }
+
+    private static function reportPublishFailure(string $channel, Throwable $e): void
+    {
+        if (self::$onPublishFailure !== null) {
+            try {
+                (self::$onPublishFailure)($channel, $e);
+                return;
+            } catch (Throwable) {
+                // fall through to the log: a broken handler mustn't turn into a failed write
+            }
+        }
+        error_log("[lyn] Live: publishing to '{$channel}' failed; the database write itself went through. "
+            . get_class($e) . ': ' . $e->getMessage());
+    }
+
+    private static function checkChannel(string $channel): string
+    {
+        $clean = trim($channel);
+        if ($clean === '' || strlen($clean) > 191 || preg_match('/[\x00-\x1F\x7F]/', $clean) === 1) {
+            throw new InvalidArgumentException('Live channel must be a non-empty string without control characters (max 191 chars)');
+        }
+        return $clean;
     }
 
     /** Ensures `_lyn_live_events` exists on $connection (idempotent). */
@@ -419,6 +589,17 @@ final class Live
     {
         $conn = $connection ?? self::$connection;
         if (isset(self::$ensured[$conn])) {
+            return;
+        }
+        if (Db::driver($conn) === 'mysql' && self::inTransaction($conn)) {
+            // MySQL commits the open transaction on any CREATE TABLE, even IF NOT EXISTS of a table that is there,
+            // which would take the caller's rollback away: only look
+            if (!Schema::hasTable(self::EVENTS_TABLE, $conn)) {
+                throw new RuntimeException('Live: the ' . self::EVENTS_TABLE . ' table does not exist yet, and creating it inside '
+                    . 'a transaction would commit the transaction on MySQL. Call Live::ensureTable() once outside a transaction '
+                    . '(at deploy time, in a migration or at boot).');
+            }
+            self::$ensured[$conn] = true;
             return;
         }
         Schema::create(self::EVENTS_TABLE, static function (Table $t): void {
@@ -430,11 +611,19 @@ final class Live
             $t->index(['channel', 'id']);
             $t->index(['created_at']);
         }, ifNotExists: true, connection: $conn);
-        self::$ensured[$conn] = true;
+        // Inside a transaction the CREATE can still be rolled back (SQLite and PostgreSQL DDL is transactional),
+        // so only remember it once it can't be
+        if (!self::inTransaction($conn)) {
+            self::$ensured[$conn] = true;
+        }
     }
 
     /**
      * Publishes an event onto $channel and returns its monotonic cursor ID.
+     *
+     * Unlike the automatic table notifications, an explicit publish sends at once and throws if the
+     * transport fails, so the caller decides: catch it, or let it fail the request (or roll back the
+     * transaction it runs in).
      */
     public static function publish(
         string $channel,
@@ -443,10 +632,7 @@ final class Live
         ?string $connection = null,
         ?int $now = null,
     ): int {
-        $clean = trim($channel);
-        if ($clean === '' || strlen($clean) > 191 || preg_match('/[\x00-\x1F\x7F]/', $clean) === 1) {
-            throw new InvalidArgumentException('Live channel must be a non-empty string without control characters (max 191 chars)');
-        }
+        $clean = self::checkChannel($channel);
         if (self::$transport !== null) {
             $id = self::$transport->publish($clean, $event, $payload, $now);
             if (self::$hubUrl !== null) {
@@ -454,6 +640,16 @@ final class Live
             }
             return $id;
         }
+        $id = self::insertEvent($clean, $payload, $event, $connection, $now);
+        if (self::$hubUrl !== null) {
+            self::notifyHub($id, $clean, $event, $payload);
+        }
+        return $id;
+    }
+
+    /** Stores an event in `_lyn_live_events` (the built-in SQL transport) and returns its id. */
+    private static function insertEvent(string $clean, mixed $payload, string $event, ?string $connection, ?int $now): int
+    {
         $conn = $connection ?? self::$connection;
         self::ensureTable($conn);
 
@@ -464,36 +660,33 @@ final class Live
 
         self::$suppressNotify = true;
         try {
-            $id = (int) Db::table(self::EVENTS_TABLE, $conn)->insertGetId([
-                'channel' => $clean,
-                'event' => $event,
-                'payload' => $encoded,
-                'created_at' => $ts,
-            ]);
-            if (self::$retentionSeconds > 0 && ($ts - self::$lastAutoPruneAt) >= 60) {
-                self::$lastAutoPruneAt = $ts;
-                Db::statement(
-                    'DELETE FROM "' . self::EVENTS_TABLE . '" WHERE "created_at" <= ?',
-                    [$ts - self::$retentionSeconds],
-                    $conn,
-                );
-            }
+            // A savepoint when the caller is inside a transaction: on PostgreSQL one failed statement aborts the
+            // whole transaction, so a failed event insert would otherwise take the caller's write down with it
+            $id = Db::transaction(static function () use ($conn, $clean, $event, $encoded, $ts): int {
+                $id = (int) Db::table(self::EVENTS_TABLE, $conn)->insertGetId([
+                    'channel' => $clean,
+                    'event' => $event,
+                    'payload' => $encoded,
+                    'created_at' => $ts,
+                ]);
+                if (self::$retentionSeconds > 0 && ($ts - self::$lastAutoPruneAt) >= 60) {
+                    self::$lastAutoPruneAt = $ts;
+                    Db::table(self::EVENTS_TABLE, $conn)->where('created_at', '<=', $ts - self::$retentionSeconds)->delete();
+                }
+                return $id;
+            }, $conn);
         } finally {
             self::$suppressNotify = false;
         }
 
-        self::cacheCursor($conn, $clean, $id);
-
-        if (self::$hubUrl !== null) {
-            self::notifyHub($id, $clean, $event, $payload);
-        }
-
+        self::cacheCursor($conn, $id);
         return $id;
     }
 
     /**
      * Returns the current highest event cursor ID (0 if no events or table not yet created).
-     * Uses APCu when available to avoid hitting the database; never creates tables eagerly.
+     * Uses APCu when available to spare the database (at most one query per second per host); never creates
+     * tables eagerly.
      */
     public static function latestCursor(?string $connection = null): int
     {
@@ -511,17 +704,22 @@ final class Live
         if (!Db::hasConnection($conn) || !Schema::hasTable(self::EVENTS_TABLE, $conn)) {
             return 0;
         }
-        $row = Db::selectOne('SELECT MAX("id") AS m FROM "' . self::EVENTS_TABLE . '"', [], $conn);
+        $row = Db::selectOne(
+            'SELECT MAX(' . Db::quoteIdentifier('id', $conn) . ') AS m FROM ' . Db::quoteIdentifier(self::EVENTS_TABLE, $conn),
+            [],
+            $conn,
+        );
         $cursor = (int) ($row['m'] ?? 0);
         if (self::hasApcu()) {
-            \apcu_store("lyn:live:{$conn}:cursor", $cursor, 3600);
+            \apcu_store("lyn:live:{$conn}:cursor", $cursor, self::CURSOR_CACHE_SECONDS);
         }
         return $cursor;
     }
 
     /**
      * Fetches events for $channels with `id > $afterId`.
-     * When APCu is enabled, returns immediately with 0 DB queries if no requested channel changed since $afterId.
+     * When APCu is enabled and knows no event newer than $afterId (it re-checks the database at least every
+     * second, see CURSOR_CACHE_SECONDS), returns at once with 0 DB queries.
      *
      * @param list<string> $channels
      * @return array{cursor: int, events: list<array{id: int, channel: string, event: string, payload: mixed, createdAt: int}>}
@@ -538,28 +736,23 @@ final class Live
             return self::$transport->since($channels, $after, max(1, min(200, $limit)));
         }
 
-        // Fast path: if APCu knows the global cursor hasn't moved past $after, skip DB entirely
-        if (self::hasApcu()) {
-            $ok = false;
-            $globalCursor = \apcu_fetch("lyn:live:{$conn}:cursor", $ok);
-            if ($ok && is_int($globalCursor) && $globalCursor <= $after) {
-                return ['cursor' => $after, 'events' => []];
-            }
+        // Fast path: nothing newer than $after as of the last second (see CURSOR_CACHE_SECONDS)
+        if (self::hasApcu() && self::latestCursor($conn) <= $after) {
+            return ['cursor' => $after, 'events' => []];
         }
 
         if (!Db::hasConnection($conn) || !Schema::hasTable(self::EVENTS_TABLE, $conn)) {
             return ['cursor' => $after, 'events' => []];
         }
 
-        $placeholders = implode(', ', array_fill(0, count($channels), '?'));
-        $limit = max(1, min(200, $limit));
-        $rows = Db::select(
-            'SELECT "id", "channel", "event", "payload", "created_at" FROM "' . self::EVENTS_TABLE . '"'
-            . ' WHERE "id" > ? AND "channel" IN (' . $placeholders . ')'
-            . ' ORDER BY "id" ASC LIMIT ' . $limit,
-            array_merge([$after], $channels),
-            $conn,
-        );
+        // The builder quotes identifiers and writes the row limit in the connection's own dialect
+        $rows = Db::table(self::EVENTS_TABLE, $conn)
+            ->select('id', 'channel', 'event', 'payload', 'created_at')
+            ->where('id', '>', $after)
+            ->whereIn('channel', $channels)
+            ->orderBy('id', 'asc')
+            ->limit(max(1, min(200, $limit)))
+            ->get();
 
         $cursor = $after;
         $events = [];
@@ -595,11 +788,7 @@ final class Live
             return 0;
         }
         $cutoff = ($now ?? time()) - max(0, $olderThanSeconds);
-        return Db::statement(
-            'DELETE FROM "' . self::EVENTS_TABLE . '" WHERE "created_at" <= ?',
-            [$cutoff],
-            $conn,
-        );
+        return Db::table(self::EVENTS_TABLE, $conn)->where('created_at', '<=', $cutoff)->delete();
     }
 
     /** Resets all in-memory watchers, channel guards, and hub configuration (for tests). */
@@ -617,6 +806,8 @@ final class Live
         self::$suppressNotify = false;
         self::$trackDepth = 0;
         self::$trackedReads = [];
+        self::$deferred = [];
+        self::$onPublishFailure = null;
     }
 
     private static function hasApcu(): bool
@@ -624,13 +815,12 @@ final class Live
         return function_exists('apcu_enabled') && \apcu_enabled();
     }
 
-    private static function cacheCursor(string $conn, string $channel, int $id): void
+    private static function cacheCursor(string $conn, int $id): void
     {
         if (!self::hasApcu()) {
             return;
         }
-        \apcu_store("lyn:live:{$conn}:cursor", $id, 3600);
-        \apcu_store("lyn:live:{$conn}:ch:{$channel}", $id, 3600);
+        \apcu_store("lyn:live:{$conn}:cursor", $id, self::CURSOR_CACHE_SECONDS);
     }
 
     private static function compilePattern(string $pattern): string

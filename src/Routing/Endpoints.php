@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Routing;
 
 use JsonException;
+use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Integration\Islands;
 use Lyn\Runtime\RpcError;
@@ -24,8 +25,10 @@ use Throwable;
  *
  * {param}s in the path fill the parameters of the same name. The other parameters come from the query string
  * for GET and DELETE, and from the keys of a JSON object body for POST, PUT and PATCH, which must be sent with
- * Content-Type: application/json (so a form on another site can't post to them). Values are converted to and
- * checked against the parameter types: a bad one is a 400.
+ * Content-Type: application/json (so a form on another site can't post to them). An endpoint that takes a
+ * Request or an UploadedFile also takes forms and multipart bodies, but only from the same site: a browser
+ * request that says it comes from another one (Sec-Fetch-Site, Origin against Host) is a 403, as for server
+ * functions. Values are converted to and checked against the parameter types: a bad one is a 400.
  *
  * The return value is sent as JSON with status 200; null sends 204 No Content; a Lyn\Http\Response is sent as
  * it is (Response::json($data, 201) chooses the status). Throw RpcError('Not found', 404) to answer with an
@@ -45,8 +48,10 @@ final class Endpoints
      *
      * @param array<string, mixed> $query the parsed query string
      * @param array<string, string> $headers lowercase names
+     * @param Request|null $request the request as global middleware passed it on (its URI, cookies, address and
+     *     attributes reach a `Request $req` parameter and the endpoint's #[Middleware])
      */
-    public function handle(string $method, string $path, array $query = [], array $headers = [], string $body = ''): ?Response
+    public function handle(string $method, string $path, array $query = [], array $headers = [], string $body = '', ?Request $request = null): ?Response
     {
         $method = strtoupper($method);
         $this->islands->boot();
@@ -77,7 +82,15 @@ final class Endpoints
         }
 
         [$endpoint, $args] = $matches[$wanted];
-        $response = $this->call($endpoint, $args, $query, $headers, $body);
+        $response = $this->call($endpoint, $args, $query, $headers, $body, $request ?? new Request(
+            $method,
+            $path . ($query === [] ? '' : '?' . http_build_query($query)),
+            $query,
+            $headers,
+            '',
+            array_filter($_COOKIE, static fn ($v, $k): bool => is_string($k) && is_string($v), ARRAY_FILTER_USE_BOTH),
+            Request::clientIp(),
+        ));
         return $method === 'HEAD' ? new Response($response->status, $response->headers, '') : $response;
     }
 
@@ -86,25 +99,24 @@ final class Endpoints
      * @param array<string, mixed> $query
      * @param array<string, string> $headers
      */
-    private function call(EndpointRoute $endpoint, array $args, array $query, array $headers, string $body): Response
+    private function call(EndpointRoute $endpoint, array $args, array $query, array $headers, string $body, Request $request): Response
     {
         $label = "{$endpoint->method} {$endpoint->path}";
         $fromPath = array_flip($endpoint->placeholders);
         $isRequestType = static fn (string $t): bool => in_array(strtolower(ltrim(trim($t), '?\\')), ['request', 'lyn\\http\\request'], true);
         $isUploadType = static fn (string $t): bool => in_array(strtolower(ltrim(trim($t), '?\\')), ['uploadedfile', 'lyn\\http\\uploadedfile'], true);
-        $phpFiles = \Lyn\Http\Request::normalizePhpFiles($_FILES);
-        $phpForm = $_POST;
-        $req = new \Lyn\Http\Request(
-            $endpoint->method,
-            $endpoint->path,
+        // The request as it came (its URI, not the route's pattern), with the body and the uploads PHP parsed
+        $req = new Request(
+            $request->method,
+            $request->uri,
             $query,
             $headers,
             $body,
-            $_COOKIE,
-            (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
-            [],
-            $phpFiles,
-            $phpForm,
+            $request->cookies,
+            $request->ip,
+            $request->attributes(),
+            $_FILES !== [] ? Request::normalizePhpFiles($_FILES) : $request->files,
+            $_POST !== [] ? $_POST : $request->form,
         );
 
         if ($endpoint->takesBody()) {
@@ -127,7 +139,12 @@ final class Endpoints
             if (!$isJson && !($isMultipart && ($acceptsUpload || $acceptsRawRequest)) && !($isFormUrl && $acceptsRawRequest) && !$acceptsRawRequest) {
                 return self::error(415, 'Send the body as JSON, with Content-Type: application/json');
             }
-            $maxBytes = $isMultipart ? max(52_428_800, ServerRegistry::maxBodyBytes()) : ServerRegistry::maxBodyBytes();
+            // A form on another site can send a form, multipart or text body (not JSON) with the visitor's
+            // cookies, so those are refused when the browser says the page that sent them is elsewhere
+            if (!$isJson && $req->isCrossSite()) {
+                return self::error(403, 'Cross-site requests to this endpoint are not allowed');
+            }
+            $maxBytes = self::maxBodyBytes($contentType);
             $length = $headers['content-length'] ?? null;
             if (strlen($body) > $maxBytes || ($length !== null && (int) $length > $maxBytes)) {
                 return self::error(413, 'Request body is too large');
@@ -245,7 +262,7 @@ final class Endpoints
                         ? "The return value of {$endpoint->function}() can't be encoded as JSON: {$e->getMessage()}"
                         : 'Internal Server Error');
                 }
-            }, isPage: false);
+            }, isPage: false, args: $args);
         } catch (RpcError $e) {
             return self::rpcError($e);
         } catch (Throwable $e) {
@@ -258,6 +275,15 @@ final class Endpoints
                 ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
                 : 'Internal Server Error');
         }
+    }
+
+    /** The largest body an endpoint takes with this content type: 50 MB for uploads, else maxBodyBytes. */
+    public static function maxBodyBytes(string $contentType): int
+    {
+        $type = strtolower(trim(explode(';', $contentType)[0]));
+        return $type === 'multipart/form-data'
+            ? max(52_428_800, ServerRegistry::maxBodyBytes())
+            : ServerRegistry::maxBodyBytes();
     }
 
     private static function rpcError(RpcError $e): Response

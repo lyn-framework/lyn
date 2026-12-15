@@ -128,8 +128,12 @@ final class LiveTransportTest
         );
 
         Live::useTransport($mercure);
+        $before = (int) floor(microtime(true) * 1000) * 1000;
         $id = Live::publish('shifts', ['shiftId' => 9], 'updated', now: 1700001000);
-        Assert::same(1, $id);
+        // Time-based ids (ms * 1000), so ids from different FPM workers still increase over time
+        Assert::true($id >= $before && $id < $before + 60_000_000, 'Mercure cursor id is time-based');
+        Assert::true(Live::publish('shifts', null, 'updated', now: 1700001000) > $id, 'ids increase within a process');
+        array_pop($sent);
         Assert::same(1, count($sent));
         Assert::same('https://hub.example.com/.well-known/mercure', $sent[0]['url']);
         Assert::contains('Bearer ', $sent[0]['headers']['Authorization']);
@@ -147,7 +151,7 @@ final class LiveTransportTest
         $subClaims = MercureTransport::verifyJwt((string) $hub['token'], 'sub-secret');
         Assert::same(['https://app.test/live/shifts', 'https://app.test/live/job%3A5'], $subClaims['mercure']['subscribe'] ?? null);
 
-        Assert::same(1, Live::prune(10, now: 1700001020));
+        Assert::same(2, Live::prune(10, now: 1700001020));
     }
 
     private function testSseEndpointAndMercureHub(): void
@@ -169,7 +173,7 @@ final class LiveTransportTest
                 httpSender: static fn (): array => ['status' => 200, 'body' => 'ok'],
             );
             Live::useTransport($mercure);
-            Live::publish('alerts', ['msg' => 'Server warm'], 'alert');
+            $alertId = Live::publish('alerts', ['msg' => 'Server warm'], 'alert');
 
             // JSON poll includes Mercure hubUrl
             $jsonRes = $app->handle('GET', '/_lyn/live?channels=alerts&since=0');
@@ -181,16 +185,16 @@ final class LiveTransportTest
             $sseRes = $app->handle('GET', '/_lyn/live?channels=alerts&since=0&stream=1');
             Assert::same(200, $sseRes->status);
             Assert::contains('text/event-stream', $sseRes->headers['Content-Type'] ?? '');
-            Assert::contains("id: 1\ndata: ", $sseRes->body);
+            Assert::contains("id: {$alertId}\ndata: ", $sseRes->body);
             Assert::contains('Server warm', $sseRes->body);
 
-            // Last-Event-ID header resumes past event 1 with heartbeat comment
+            // Last-Event-ID header resumes past that event with heartbeat comment
             $sseEmpty = $app->handle('GET', '/_lyn/live?channels=alerts', headers: [
                 'accept' => 'text/event-stream',
-                'last-event-id' => '1',
+                'last-event-id' => (string) $alertId,
             ]);
             Assert::same(200, $sseEmpty->status);
-            Assert::contains(': cursor 1', $sseEmpty->body);
+            Assert::contains(": cursor {$alertId}", $sseEmpty->body);
         } finally {
             self::rmdir($tmp);
         }

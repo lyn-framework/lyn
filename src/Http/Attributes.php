@@ -10,7 +10,10 @@ use Lyn\Auth\RateLimiter;
 use Lyn\Middleware;
 use Lyn\RateLimit;
 use Lyn\Runtime\RpcError;
+use Lyn\Runtime\ServerRegistry;
+use LogicException;
 use ReflectionFunction;
+use Throwable;
 
 /**
  * Inspects and enforces #[Auth], #[RateLimit], and #[Middleware] PHP 8 attributes on
@@ -18,47 +21,91 @@ use ReflectionFunction;
  */
 final class Attributes
 {
+    /** The request server-function middleware sees, set by App around each call (else read from PHP's globals) */
+    private static ?Request $request = null;
+
     /**
-     * Checks #[Auth] and #[RateLimit] on a function for RPC / non-Response contexts.
-     * Throws RpcError (401, 403, or 429) on failure.
+     * Runs $fn with $request as the request that server functions' #[Middleware] see.
      *
+     * @template T
+     * @param Closure(): T $fn
+     * @return T
+     */
+    public static function withRequest(Request $request, Closure $fn): mixed
+    {
+        $previous = self::$request;
+        self::$request = $request;
+        try {
+            return $fn();
+        } finally {
+            self::$request = $previous;
+        }
+    }
+
+    /**
+     * Calls a server function the way its attributes say: #[RateLimit] and #[Auth] first, then $call inside its
+     * #[Middleware]. The middleware sees the real request (cookies, Authorization, body) and wraps the call, so
+     * a transaction or a lock covers it and a log sees how it went: an exception reaches the middleware as an
+     * error response (the RpcError's status, else 500), as it does for JSON endpoints, and is then thrown
+     * again. A middleware's error response refuses the call with that status and message.
+     *
+     * @param array<int|string, mixed> $args the arguments as the browser sent them, for #[RateLimit(by: ...)]
+     * @param Closure(): mixed $call
+     * @param string|null $peer the address connected to PHP (default REMOTE_ADDR); see Request::clientIp()
      * @throws RpcError
      */
-    public static function enforceForRpc(ReflectionFunction $ref, string $clientKey = '127.0.0.1'): void
+    public static function callForRpc(ReflectionFunction $ref, array $args, Closure $call, ?string $peer = null): mixed
     {
-        foreach ($ref->getAttributes(RateLimit::class) as $attr) {
-            /** @var RateLimit $rl */
-            $rl = $attr->newInstance();
-            $bucketKey = ($rl->key ?? 'rpc:' . strtolower($ref->getName())) . ':' . $clientKey;
-            if (!RateLimiter::attempt($bucketKey, $rl->max, $rl->decaySeconds)) {
-                $retry = RateLimiter::availableIn($bucketKey);
-                throw new RpcError("Too many requests. Try again in {$retry}s.", 429, null, ['retryAfter' => $retry]);
-            }
+        self::limitAndAuthorizeRpc($ref, Request::clientIp($peer), $args);
+        $middlewares = self::middlewaresOf($ref);
+        if ($middlewares === []) {
+            return $call();
         }
 
-        foreach ($ref->getAttributes(Auth::class) as $attr) {
-            /** @var Auth $auth */
-            $auth = $attr->newInstance();
-            Auth::authorize($auth->ability);
-        }
-
-        $middlewares = [];
-        foreach ($ref->getAttributes(Middleware::class) as $attr) {
-            /** @var Middleware $mw */
-            $mw = $attr->newInstance();
-            foreach ($mw->handlers as $h) {
-                $middlewares[] = $h;
+        $result = null;
+        $thrown = null;
+        $called = false;
+        $response = Pipeline::run(self::currentRequest(), $middlewares, static function () use ($call, &$result, &$thrown, &$called): Response {
+            $called = true;
+            try {
+                $result = $call();
+                return new Response(200, ['Content-Type' => 'application/json; charset=utf-8'], '');
+            } catch (Throwable $e) {
+                $thrown = $e;
+                $known = $e instanceof RpcError ? $e : ServerRegistry::mapException($e);
+                return Response::json(['error' => $known?->getMessage() ?? 'Internal Server Error'], $known?->status ?? 500);
             }
+        });
+        if ($thrown !== null) {
+            throw $thrown;
         }
+        if ($response->status >= 400) {
+            throw self::refusal($response);
+        }
+        if (!$called) {
+            // The middleware answered for the function (a cache): its JSON body is the result
+            return $response->body === '' ? null : json_decode($response->body, true);
+        }
+        return $result;
+    }
+
+    /**
+     * Checks #[RateLimit] and #[Auth] on a server function, and runs its #[Middleware] on the request, before
+     * the call: callForRpc() also wraps the call itself, and should be used instead.
+     * Throws RpcError (401, 403, or 429) on failure.
+     *
+     * @param array<int|string, mixed>|null $args the arguments as the browser sent them, for
+     *     #[RateLimit(by: ...)]; without them such a limit counts per address, never in one bucket for everyone
+     * @throws RpcError
+     */
+    public static function enforceForRpc(ReflectionFunction $ref, string $clientKey = '127.0.0.1', ?array $args = null): void
+    {
+        self::limitAndAuthorizeRpc($ref, Request::clientIp($clientKey), $args);
+        $middlewares = self::middlewaresOf($ref);
         if ($middlewares !== []) {
-            $req = new Request('POST', '/_lyn/rpc', [], ['x-lyn-rpc' => '1'], '', [], $clientKey);
-            $resp = Pipeline::run($req, $middlewares, static fn (): Response => new Response(200, [], ''));
+            $resp = Pipeline::run(self::currentRequest(), $middlewares, static fn (): Response => new Response(200, [], ''));
             if ($resp->status >= 400) {
-                $decoded = json_decode($resp->body, true);
-                $msg = is_array($decoded) && isset($decoded['error']) && is_string($decoded['error'])
-                    ? $decoded['error']
-                    : ($resp->body !== '' ? $resp->body : 'Forbidden');
-                throw new RpcError($msg, $resp->status);
+                throw self::refusal($resp);
             }
         }
     }
@@ -68,20 +115,25 @@ final class Attributes
      * #[RateLimit], #[Auth], and #[Middleware] attributes.
      *
      * @param Closure(Request): Response $handler
+     * @param array<string, mixed> $args the handler's arguments by name, for #[RateLimit(by: ...)] (else the
+     *     request's input of that name)
      */
     public static function wrapHttp(
         ReflectionFunction $ref,
         Request $request,
         Closure $handler,
         bool $isPage = false,
+        array $args = [],
     ): Response {
         $middlewares = [];
 
-        foreach ($ref->getAttributes(RateLimit::class) as $attr) {
+        $limits = $ref->getAttributes(RateLimit::class);
+        foreach ($limits as $attr) {
             /** @var RateLimit $rl */
             $rl = $attr->newInstance();
-            $middlewares[] = static function (Request $req, Closure $next) use ($rl, $ref, $isPage): Response {
-                $bucketKey = ($rl->key ?? 'http:' . strtolower($ref->getName())) . ':' . $req->ip;
+            $several = count($limits) > 1;
+            $middlewares[] = static function (Request $req, Closure $next) use ($rl, $ref, $isPage, $args, $several): Response {
+                $bucketKey = self::bucketKey($rl, 'http', $ref, $req->ip, $args, $req, $several);
                 if (!RateLimiter::attempt($bucketKey, $rl->max, $rl->decaySeconds)) {
                     $retry = RateLimiter::availableIn($bucketKey);
                     $headers = [
@@ -124,12 +176,8 @@ final class Attributes
             };
         }
 
-        foreach ($ref->getAttributes(Middleware::class) as $attr) {
-            /** @var Middleware $mw */
-            $mw = $attr->newInstance();
-            foreach ($mw->handlers as $h) {
-                $middlewares[] = $h;
-            }
+        foreach (self::middlewaresOf($ref) as $h) {
+            $middlewares[] = $h;
         }
 
         if ($middlewares === []) {
@@ -137,6 +185,103 @@ final class Attributes
         }
 
         return Pipeline::run($request, $middlewares, $handler);
+    }
+
+    /**
+     * @param array<int|string, mixed>|null $args null: not known
+     * @throws RpcError
+     */
+    private static function limitAndAuthorizeRpc(ReflectionFunction $ref, string $ip, ?array $args): void
+    {
+        $limits = $ref->getAttributes(RateLimit::class);
+        foreach ($limits as $attr) {
+            /** @var RateLimit $rl */
+            $rl = $attr->newInstance();
+            $bucketKey = self::bucketKey($rl, 'rpc', $ref, $ip, $args, null, count($limits) > 1);
+            if (!RateLimiter::attempt($bucketKey, $rl->max, $rl->decaySeconds)) {
+                $retry = RateLimiter::availableIn($bucketKey);
+                throw new RpcError("Too many requests. Try again in {$retry}s.", 429, null, ['retryAfter' => $retry]);
+            }
+        }
+
+        foreach ($ref->getAttributes(Auth::class) as $attr) {
+            /** @var Auth $auth */
+            $auth = $attr->newInstance();
+            Auth::authorize($auth->ability);
+        }
+    }
+
+    /** @return list<string> */
+    private static function middlewaresOf(ReflectionFunction $ref): array
+    {
+        $middlewares = [];
+        foreach ($ref->getAttributes(Middleware::class) as $attr) {
+            /** @var Middleware $mw */
+            $mw = $attr->newInstance();
+            foreach ($mw->handlers as $h) {
+                $middlewares[] = $h;
+            }
+        }
+        return $middlewares;
+    }
+
+    private static function currentRequest(): Request
+    {
+        return self::$request ?? Request::fromGlobals(ServerRegistry::maxBodyBytes());
+    }
+
+    private static function refusal(Response $resp): RpcError
+    {
+        $decoded = json_decode($resp->body, true);
+        $msg = is_array($decoded) && isset($decoded['error']) && is_string($decoded['error'])
+            ? $decoded['error']
+            : ($resp->body !== '' ? $resp->body : 'Forbidden');
+        return new RpcError($msg, $resp->status >= 400 && $resp->status <= 599 ? $resp->status : 403);
+    }
+
+    /**
+     * The bucket of one #[RateLimit]: '<key or rpc:function>:<address>', or ':email=<value>' with by: 'email'.
+     * With several limits on one function, each window has its own bucket.
+     *
+     * @param array<int|string, mixed>|null $args null: not known
+     */
+    private static function bucketKey(RateLimit $rl, string $scope, ReflectionFunction $ref, string $ip, ?array $args, ?Request $req, bool $several): string
+    {
+        $base = ($rl->key ?? $scope . ':' . strtolower($ref->getName())) . ($several ? ":{$rl->decaySeconds}s" : '');
+        if ($rl->by === 'ip' || $rl->by === '') {
+            return $base . ':' . $ip;
+        }
+        if ($args === null && $req === null) {
+            return $base . ':' . $rl->by . '@' . $ip;
+        }
+        return $base . ':' . $rl->by . '=' . self::argument($ref, $rl->by, $args, $req);
+    }
+
+    /**
+     * The value of parameter $name, as one bucket name: trimmed and in lowercase, so 'Ann@x.test ' and
+     * 'ann@x.test' share a bucket.
+     *
+     * @param array<int|string, mixed> $args named, or a list in the parameters' order
+     */
+    private static function argument(ReflectionFunction $ref, string $name, ?array $args, ?Request $req): string
+    {
+        $position = null;
+        foreach ($ref->getParameters() as $param) {
+            if ($param->getName() === $name) {
+                $position = $param->getPosition();
+                break;
+            }
+        }
+        if ($position === null) {
+            throw new LogicException("#[RateLimit(by: '{$name}')] on {$ref->getName()}(): it has no parameter \${$name}");
+        }
+        $args ??= [];
+        $value = array_key_exists($name, $args) ? $args[$name] : ($args[$position] ?? $req?->input($name));
+        if (is_array($value) || is_object($value)) {
+            return hash('sha256', (string) json_encode($value));
+        }
+        $text = trim((string) (is_bool($value) ? (int) $value : $value));
+        return function_exists('mb_strtolower') ? mb_strtolower($text) : strtolower($text);
     }
 
     /**

@@ -69,6 +69,23 @@ final readonly class UploadedFile
         );
     }
 
+    /**
+     * An upload read from a raw multipart body (PUT, App::handle), whose type is read from its bytes, as for
+     * $_FILES: the Content-Type a client sends with a part is whatever it chose to write.
+     */
+    public static function fromBytes(string $name, string $contents, string $declaredMime = 'application/octet-stream'): self
+    {
+        $mime = $declaredMime;
+        if (function_exists('finfo_open')) {
+            $finfo = @finfo_open(FILEINFO_MIME_TYPE);
+            $detected = $finfo !== false ? @finfo_buffer($finfo, $contents) : false;
+            if (is_string($detected) && $detected !== '') {
+                $mime = $detected;
+            }
+        }
+        return self::fake($name, $contents, $mime);
+    }
+
     public function isValid(): bool
     {
         if ($this->error !== UPLOAD_ERR_OK) {
@@ -132,7 +149,9 @@ final readonly class UploadedFile
                     $matched = true;
                     break;
                 }
-                if (str_ends_with($pattern, '/*')) {
+                // An SVG is a document that can run scripts, not a picture: 'image/*' doesn't let it in,
+                // only 'image/svg+xml' named on its own
+                if (str_ends_with($pattern, '/*') && $this->mimeType !== 'image/svg+xml') {
                     $prefix = substr($pattern, 0, -1);
                     if (str_starts_with($this->mimeType, $prefix)) {
                         $matched = true;
@@ -186,15 +205,73 @@ final readonly class UploadedFile
 
     /**
      * Stores the file under `$directory` on the given Storage disk with a random collision-free name.
+     * The extension comes from the file's type (see safeExtension()), not from the name the client sent.
      */
     public function store(string $directory = 'uploads', ?string $disk = null): string
     {
-        $ext = $this->extension();
+        $ext = $this->safeExtension();
         $random = bin2hex(random_bytes(12));
         $dir = trim($directory, '/');
         $path = ($dir !== '' ? $dir . '/' : '') . $random . ($ext !== '' ? '.' . $ext : '');
         return $this->storeAs($path, $disk);
     }
+
+    /**
+     * The extension to save this file with. A type Lyn knows (images, PDF, audio, video, text, office files)
+     * gives its own extension, keeping the client's when it is another name for it ('jpeg' for image/jpeg).
+     * Otherwise the client's extension, unless a web server could run it or a browser would open it as a page
+     * on your site ('php', 'phtml', 'phar', 'html', 'svg', '.htaccess'...): then 'bin'. A name such as
+     * 'shell.php' sent as image/png, or a GIF with PHP inside named 'x.phtml', is saved as .png or .gif.
+     */
+    public function safeExtension(): string
+    {
+        $client = $this->extension();
+        $known = self::EXTENSIONS[strtolower(trim(explode(';', $this->mimeType)[0]))] ?? null;
+        if ($known !== null) {
+            return in_array($client, $known, true) ? $client : $known[0];
+        }
+        if ($client === '' || self::isDangerousExtension($client) || preg_match('/^[a-z0-9]{1,10}$/', $client) !== 1) {
+            return 'bin';
+        }
+        return $client;
+    }
+
+    /** Extensions a web server may run, or a browser open as a page of the site that serves them. */
+    public static function isDangerousExtension(string $extension): bool
+    {
+        $ext = strtolower(ltrim($extension, '.'));
+        return in_array($ext, self::DANGEROUS_EXTENSIONS, true) || preg_match('/^(php\d*|pht.*|phar)$/', $ext) === 1;
+    }
+
+    private const DANGEROUS_EXTENSIONS = [
+        'php', 'phtml', 'phar', 'pht', 'phps', 'php3', 'php4', 'php5', 'php6', 'php7', 'php8', 'inc',
+        'htaccess', 'htpasswd', 'user.ini', 'ini', 'shtml', 'shtm', 'stm', 'cgi', 'pl', 'py', 'rb', 'sh', 'asp',
+        'aspx', 'ashx', 'asmx', 'cer', 'jsp', 'jspx', 'cfm', 'html', 'htm', 'xhtml', 'xht', 'mht', 'mhtml',
+        'svg', 'svgz', 'xml', 'xsl', 'xslt', 'js', 'mjs', 'swf', 'hta', 'exe', 'dll', 'bat', 'cmd', 'com',
+    ];
+
+    /** Detected type => the extensions it is saved with, the usual one first. */
+    private const EXTENSIONS = [
+        'image/png' => ['png'], 'image/jpeg' => ['jpg', 'jpeg', 'jpe'], 'image/gif' => ['gif'],
+        'image/webp' => ['webp'], 'image/avif' => ['avif'], 'image/heic' => ['heic'], 'image/heif' => ['heif'],
+        'image/bmp' => ['bmp'], 'image/x-ms-bmp' => ['bmp'], 'image/tiff' => ['tif', 'tiff'],
+        'image/vnd.microsoft.icon' => ['ico'], 'image/x-icon' => ['ico'],
+        'application/pdf' => ['pdf'], 'application/zip' => ['zip'], 'application/gzip' => ['gz'],
+        'application/x-gzip' => ['gz'], 'application/json' => ['json'],
+        'text/plain' => ['txt', 'log', 'md', 'csv'], 'text/csv' => ['csv'], 'text/markdown' => ['md'],
+        'audio/mpeg' => ['mp3'], 'audio/wav' => ['wav'], 'audio/x-wav' => ['wav'], 'audio/ogg' => ['ogg'],
+        'audio/flac' => ['flac'], 'audio/mp4' => ['m4a'], 'audio/webm' => ['weba'],
+        'video/mp4' => ['mp4', 'm4v'], 'video/webm' => ['webm'], 'video/quicktime' => ['mov'],
+        'video/ogg' => ['ogv'], 'video/x-msvideo' => ['avi'],
+        'application/msword' => ['doc'], 'application/vnd.ms-excel' => ['xls'],
+        'application/vnd.ms-powerpoint' => ['ppt'],
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => ['docx'],
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => ['xlsx'],
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation' => ['pptx'],
+        'application/vnd.oasis.opendocument.text' => ['odt'],
+        'application/vnd.oasis.opendocument.spreadsheet' => ['ods'],
+        'font/woff' => ['woff'], 'font/woff2' => ['woff2'], 'font/ttf' => ['ttf'], 'font/otf' => ['otf'],
+    ];
 
     /**
      * Stores the file at an explicit relative `$path` on the given Storage disk.

@@ -80,6 +80,8 @@ final class LynServiceProvider extends ServiceProvider
             exceptionMapper: ExceptionMapper::toRpcError(...),
         );
         ComponentRegistry::debug((bool) ($config['assets']['debug'] ?? false));
+        // #[RateLimit] buckets under Laravel's storage, shared by every worker of this app
+        \Lyn\Auth\RateLimiter::useDefaultDirectory($this->app->storagePath('framework/lyn-ratelimit'));
 
         Blade::directive('lyn', static fn (string $expression): string => "<?php echo app(\\Lyn\\Integration\\Islands::class)->render({$expression}); ?>");
         Blade::directive('lynScripts', static fn (string $expression): string => "<?php echo app(\\Lyn\\Integration\\Islands::class)->scripts({$expression}); ?>");

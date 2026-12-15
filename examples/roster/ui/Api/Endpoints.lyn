@@ -6,8 +6,10 @@ namespace Roster\Ui\Api;
 
 use DateInterval;
 use DateTimeImmutable;
+use Lyn\Auth;
 use Lyn\Db\Db;
 use Lyn\Http\Response;
+use Lyn\Queue\Queue;
 use Lyn\Route;
 use Roster\App\Scheduler;
 
@@ -130,7 +132,9 @@ function roster_forecast(string $week = ''): Response
 function download_payroll(int $jobId): Response
 {
     $file = Scheduler::exportDir() . '/payroll-' . $jobId . '.csv';
-    if (!is_file($file)) {
+    // Only the manager who ran the export gets it: anyone else, the same 404 as a missing file
+    $me = Auth::user()['id'] ?? null;
+    if ($me === null || !Queue::isOwner($jobId, $me) || !is_file($file)) {
         return Response::text("Payroll export #{$jobId} not found.\n", 404);
     }
     return Response::make(

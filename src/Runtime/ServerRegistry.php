@@ -154,9 +154,13 @@ final class ServerRegistry
         $fn = self::$functions[$lower];
         $declared = self::$names[$lower];
         $ref = new ReflectionFunction($fn);
-        \Lyn\Http\Attributes::enforceForRpc($ref, (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
-        $bound = self::bindArguments("{$declared}()", $ref, $args);
-        return $fn(...$bound);
+        // #[RateLimit], #[Auth] and #[Middleware] wrap the call itself: middleware runs around it and sees its error
+        return \Lyn\Http\Attributes::callForRpc(
+            $ref,
+            $args,
+            static fn (): mixed => $fn(...self::bindArguments("{$declared}()", $ref, $args)),
+            (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
+        );
     }
 
     /**
@@ -186,8 +190,10 @@ final class ServerRegistry
         if ($site !== null && !in_array(strtolower($site), ['same-origin', 'none'], true)) {
             return $refuse(403, 'Cross-site calls to server functions are not allowed');
         }
+        // `Origin: null` comes from sandboxed frames, file:// pages and data: URLs, never from the app's own
+        // pages, so it counts as cross-origin like any other origin that isn't this host
         $origin = $request->header('origin');
-        if ($origin !== null && $origin !== 'null') {
+        if ($origin !== null) {
             $originHost = self::hostOf($origin);
             $host = strtolower((string) $request->header('host'));
             if ($originHost === null || $host === '' || $originHost !== self::normalizeHost($host, $origin)) {
@@ -205,21 +211,31 @@ final class ServerRegistry
         $incomingHop = $hopHeader !== null && is_numeric($hopHeader) ? max(0, (int) $hopHeader) : 0;
         \Lyn\Service\Mesh::setCurrentHop($incomingHop);
 
+        // An isolated node takes calls only from the gateway, signed with INTERNAL_SERVICE_KEY (or, with
+        // LYN_SERVICE_PUBLIC_KEYS, by a listed caller's Ed25519 key) for this service and this exact body. Without
+        // either it refuses every call rather than run them unauthenticated.
         $propagatedUserSet = false;
+        $meshClientSet = false;
         if (\Lyn\Service\Mesh::isIsolatedService()) {
-            $svcSecret = \Lyn\Service\Mesh::serviceSecret();
-            if ($svcSecret !== null) {
-                $authHeader = $request->header('authorization') ?? '';
-                $bearer = preg_match('/^Bearer\s+(\S+)$/i', $authHeader, $bm) === 1 ? $bm[1] : '';
-                $claims = $bearer !== '' ? \Lyn\Auth::verifyToken($bearer, $svcSecret) : null;
-                if ($claims === null || !isset($claims['svc']) || !is_string($claims['svc']) || $claims['svc'] === '') {
-                    \Lyn\Service\Mesh::setCurrentHop($prevHop);
-                    return $refuse(401, 'Missing or invalid service Bearer token');
+            $authHeader = $request->header('authorization') ?? '';
+            $bearer = preg_match('/^Bearer\s+(\S+)$/i', $authHeader, $bm) === 1 ? $bm[1] : null;
+            try {
+                $claims = \Lyn\Service\ServiceAuth::check($bearer, $request->body, \Lyn\Service\Mesh::serviceSecret());
+            } catch (RpcError $e) {
+                \Lyn\Service\Mesh::setCurrentHop($prevHop);
+                if ($e->status === 500) {
+                    error_log('[lyn] Service node \'' . \Lyn\Service\Mesh::selfName() . '\' refuses every call: ' . $e->getMessage());
                 }
-                if (isset($claims['user']) && is_array($claims['user'])) {
-                    \Lyn\Auth::setPropagatedUser($claims['user']);
-                    $propagatedUserSet = true;
-                }
+                return $refuse($e->status, $e->getMessage());
+            }
+            if (isset($claims['user']) && is_array($claims['user'])) {
+                \Lyn\Auth::setPropagatedUser($claims['user']);
+                $propagatedUserSet = true;
+            }
+            // The visitor the gateway called for: rate limits here count per visitor, not per gateway
+            if (isset($claims['ip']) && is_string($claims['ip'])) {
+                \Lyn\Http\Request::meshClient($claims['ip']);
+                $meshClientSet = true;
             }
         }
 
@@ -231,6 +247,9 @@ final class ServerRegistry
             \Lyn\Service\Mesh::setCurrentHop($prevHop);
             if ($propagatedUserSet) {
                 \Lyn\Auth::clearPropagatedUser();
+            }
+            if ($meshClientSet) {
+                \Lyn\Http\Request::meshClient(null);
             }
         }
     }
@@ -298,11 +317,14 @@ final class ServerRegistry
         // (works even when the gateway and split service workers share the exact same repo!)
         $remoteService = \Lyn\Service\Mesh::resolveServiceFor($name);
         if ($remoteService !== null && $remoteService !== \Lyn\Service\Mesh::selfName()) {
+            // The guard and the remote node get the declared name, not the caller's spelling (names match in
+            // any case, so a guard checking for Admin\ must not be passed admin\...)
+            $declared = self::$names[strtolower($name)] ?? \Lyn\Service\Mesh::canonicalName($name);
             try {
-                if (self::$guard !== null && (self::$guard)($name, $args) === false) {
+                if (self::$guard !== null && (self::$guard)($declared, $args) === false) {
                     return self::error(403, 'Forbidden');
                 }
-                $result = \Lyn\Service\Mesh::call($remoteService, $name, $args);
+                $result = \Lyn\Service\Mesh::call($remoteService, $declared, $args);
                 return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
             } catch (RpcError $e) {
                 return self::rpcErrorResponse($e);
@@ -340,7 +362,8 @@ final class ServerRegistry
         }
 
         try {
-            json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            // Bad UTF-8 becomes U+FFFD, as the response encodes it (#24); what still fails is NAN, INF, recursion
+            json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (JsonException $e) {
             self::log($e, $name);
             return self::error(500, self::$debug
@@ -539,7 +562,9 @@ final class ServerRegistry
             $accepted = match ($t) {
                 'mixed' => true,
                 'null' => $value === null,
-                'int' => is_int($value) || (is_float($value) && floor($value) === $value && abs($value) <= PHP_INT_MAX),
+                // 2**63 as a float equals (float) PHP_INT_MAX, so the upper bound must be strict
+                'int' => is_int($value) || (is_float($value) && floor($value) === $value
+                    && $value >= (float) PHP_INT_MIN && $value < -(float) PHP_INT_MIN),
                 'float' => is_int($value) || is_float($value),
                 'string' => is_string($value),
                 'bool' => is_bool($value),

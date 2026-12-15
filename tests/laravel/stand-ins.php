@@ -62,6 +62,7 @@ namespace Illuminate\Foundation {
         public function make($id) { return $this->instances[$id] ??= ($this->bindings[$id] ?? fn () => new $id())($this); }
         public function basePath($p = '') { return $this->base . ($p === '' ? '' : '/' . $p); }
         public function configPath($p = '') { return $this->basePath('config/' . $p); }
+        public function storagePath($p = '') { return $this->basePath('storage' . ($p === '' ? '' : '/' . $p)); }
         public function publicPath() { return $this->basePath('public'); }
         public function resourcePath($p = '') { return $this->basePath('resources/' . $p); }
         public function runningInConsole() { return $this->console; }

@@ -118,6 +118,11 @@ final class Task
         return $this;
     }
 
+    /**
+     * Skips a run while the previous one is still going. The lock is held for as long as the task runs and
+     * is freed by the OS if the process dies, so `$ttlSeconds` no longer matters; it is kept so existing
+     * calls still work.
+     */
     public function withoutOverlapping(int $ttlSeconds = 600): self
     {
         $this->preventOverlap = true;

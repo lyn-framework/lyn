@@ -27,15 +27,18 @@ final readonly class Job
         public ?string $lastError,
         public int $createdAt,
         public string $connection = 'default',
+        public ?string $owner = null,
     ) {
     }
 
     /**
      * Reports progress (0–100) for this job so UIs can poll `job_progress($jobId)` or `Queue::progress($jobId)`.
      * Only writes to `_lyn_job_progress` when called — zero overhead for jobs that don't report progress.
+     * A job reporting progress is alive, so this also renews its lease (see `extendLease()`).
      */
     public function progress(int $percent, ?string $message = null, mixed $result = null): void
     {
+        Queue::extendLease($this);
         Queue::reportProgress(
             jobId: $this->id,
             percent: $percent,
@@ -45,6 +48,16 @@ final readonly class Job
             name: $this->name,
             connection: $this->connection,
         );
+    }
+
+    /**
+     * Renews this job's lease so no other worker claims it while it runs; call it more often than the lease
+     * length in long jobs. Returns false if another worker has already taken the job over: stop then, since
+     * this run's result won't be recorded.
+     */
+    public function extendLease(): bool
+    {
+        return Queue::extendLease($this);
     }
 
     /** @param array<string, mixed> $row */
@@ -66,6 +79,7 @@ final readonly class Job
             lastError: isset($row['last_error']) && $row['last_error'] !== null ? (string) $row['last_error'] : null,
             createdAt: (int) $row['created_at'],
             connection: $connection,
+            owner: isset($row['owner']) && $row['owner'] !== null ? (string) $row['owner'] : null,
         );
     }
 }

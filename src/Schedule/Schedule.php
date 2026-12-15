@@ -6,6 +6,7 @@ namespace Lyn\Schedule;
 
 use DateTimeInterface;
 use Lyn\Queue\Queue;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -65,7 +66,12 @@ final class Schedule
     }
 
     /**
-     * Executes every task due at `$at`, honoring `withoutOverlapping()` atomic locks.
+     * Executes every task due at `$at`, honoring `withoutOverlapping()` locks.
+     *
+     * The locks are `flock()` locks on files in `$lockDir` (default: the system temp dir), held while the task
+     * runs and released by the OS if the process dies, so a crash never leaves a stale lock behind. They only
+     * stop overlaps between schedulers on the same host sharing that directory: with several hosts, run the
+     * scheduler on one of them, or point `$lockDir` at a shared filesystem whose `flock()` works across hosts.
      *
      * @return list<array{name: string, expression: string, status: 'ran'|'skipped_lock'|'failed', durationMs: float, error: ?string}>
      */
@@ -75,10 +81,21 @@ final class Schedule
         $dir = $lockDir ?? self::$lockDir ?? (sys_get_temp_dir() . '/lyn-schedule-locks');
 
         foreach (self::due($at) as $task) {
-            $lockFile = null;
+            $lock = null;
             if ($task->preventOverlap) {
-                $lockFile = self::acquireLock($dir, $task->name, $task->overlapTtl);
-                if ($lockFile === null) {
+                try {
+                    $lock = self::acquireLock($dir, $task->name);
+                } catch (RuntimeException $e) {
+                    $results[] = [
+                        'name' => $task->name,
+                        'expression' => $task->expression,
+                        'status' => 'failed',
+                        'durationMs' => 0.0,
+                        'error' => $e->getMessage(),
+                    ];
+                    continue;
+                }
+                if ($lock === null) {
                     $results[] = [
                         'name' => $task->name,
                         'expression' => $task->expression,
@@ -109,8 +126,11 @@ final class Schedule
                     'error' => $e->getMessage(),
                 ];
             } finally {
-                if ($lockFile !== null) {
-                    @unlink($lockFile);
+                if ($lock !== null) {
+                    // Keep the file: if it were deleted, a process that already opened it could lock the deleted
+                    // file while another creates and locks a new one, and both would run
+                    flock($lock, LOCK_UN);
+                    fclose($lock);
                 }
             }
         }
@@ -124,25 +144,30 @@ final class Schedule
         self::$lockDir = null;
     }
 
-    private static function acquireLock(string $dir, string $name, int $ttl): ?string
+    /**
+     * Takes the task's lock without waiting, or returns null if another process holds it.
+     *
+     * @return resource|null
+     */
+    private static function acquireLock(string $dir, string $name)
     {
         if (!is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
         $file = rtrim($dir, '/\\') . '/' . sha1($name) . '.lock';
-        // Clear stale lock whose TTL has expired
-        if (is_file($file)) {
-            $expires = (int) trim((string) @file_get_contents($file));
-            if ($expires > 0 && $expires < time()) {
-                @unlink($file);
-            }
-        }
-        $fp = @fopen($file, 'xb');
+        $fp = @fopen($file, 'c+b');
         if ($fp === false) {
+            // Reported as a failure: skipping it as "already running" would hide it on every run
+            throw new RuntimeException("Cannot open schedule lock file {$file}");
+        }
+        if (!flock($fp, LOCK_EX | LOCK_NB)) {
+            fclose($fp);
             return null;
         }
-        fwrite($fp, (string) (time() + $ttl));
-        fclose($fp);
-        return $file;
+        // For people looking at the lock directory: who holds it and since when
+        ftruncate($fp, 0);
+        fwrite($fp, getmypid() . ' ' . gmdate('c') . ' ' . $name);
+        fflush($fp);
+        return $fp;
     }
 }

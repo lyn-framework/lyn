@@ -1,0 +1,134 @@
+name: tests
+
+# Every push and pull request: the test suite on each PHP version composer.json allows (>=8.2), and the coverage
+# report, which fails when coverage drops below the floor set here. hmr.yml still tests the lyn-hmr binary on
+# macOS and Windows; this workflow runs on every change, not only changes to some paths.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3
+          coverage: none
+      # The browser runtime's tests run in Node (they are skipped without it)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # HmrPushTest builds the lyn-hmr binary when there is none
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hmr/go.mod
+      - name: Tests
+        run: php tests/run.php
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3
+          # tests/coverage.php records lines with phpdbg, which ships with PHP: no Xdebug or PCOV
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hmr/go.mod
+      - name: phpdbg next to php
+        # tests/coverage.php runs PHP_BINDIR/phpdbg; Ubuntu's packages name it phpdbg8.3, with phpdbg a link
+        # that may be missing
+        run: |
+          bindir=$(php -r 'echo PHP_BINDIR;')
+          ver=$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')
+          if [ ! -x "$bindir/phpdbg" ]; then
+            [ -x "$bindir/phpdbg$ver" ] || { sudo apt-get update && sudo apt-get install -y "php$ver-phpdbg"; }
+            sudo ln -sf "$bindir/phpdbg$ver" "$bindir/phpdbg"
+          fi
+          "$bindir/phpdbg" -V
+      # The report measures a plain (not minified) build of the runtime, made with runtime/build.mjs
+      - name: Node packages
+        run: npm ci
+      - name: Coverage, with a floor
+        # The floor: 91.31% measured when this job was added, rounded down. Raise it as coverage grows
+        run: php tests/coverage.php --summary --min=91
+
+  # Db, Model, Queue, Live and Schedule on real database servers: DDL, dialects, savepoints, row locks and error
+  # codes that SQLite can't check (tests/DatabaseDriversTest.php; tests/TestDb.php gives each run its own schema or
+  # database). Real MySQL 8, not MariaDB: it has no CREATE INDEX IF NOT EXISTS, and ONLY_FULL_GROUP_BY is on
+  databases:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: PostgreSQL 17
+            image: postgres:17
+            port: 5432
+            dsn: 'pgsql:host=127.0.0.1;port=5432;dbname=lyn_test'
+            user: postgres
+            health: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 3s --health-timeout 3s --health-retries 30
+          - name: MySQL 8.4
+            image: mysql:8.4
+            port: 3306
+            dsn: 'mysql:host=127.0.0.1;port=3306;dbname=lyn_test'
+            user: root
+            # Over TCP: the image's first, setup-only server answers a ping on its socket before it is ready
+            health: --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -plyn" --health-interval 3s --health-timeout 3s --health-retries 40
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: ${{ matrix.image }}
+        # Each image reads only its own variables
+        env:
+          POSTGRES_PASSWORD: lyn
+          POSTGRES_DB: lyn_test
+          MYSQL_ROOT_PASSWORD: lyn
+          MYSQL_DATABASE: lyn_test
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        options: ${{ matrix.health }}
+    env:
+      LYN_TEST_DB_DSN: ${{ matrix.dsn }}
+      LYN_TEST_DB_USER: ${{ matrix.user }}
+      LYN_TEST_DB_PASSWORD: lyn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, pdo_pgsql, pdo_mysql
+          coverage: none
+      - name: DatabaseDriversTest
+        # Without LYN_TEST_DB_DSN the suite skips and passes: make sure it really ran here
+        run: |
+          php tests/run.php DatabaseDriversTest | tee drivers.log
+          grep -q 'DatabaseDriversTest on ' drivers.log
+          grep -q '^\[PASS\] Lyn\\Tests\\DatabaseDriversTest' drivers.log
+      - name: Db, ORM, Queue and Live suites on the server
+        run: php tests/run.php DbAndMigrationsTest OrmTest QueueTest LiveTest

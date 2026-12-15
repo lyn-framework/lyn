@@ -161,7 +161,10 @@ final class SourceMapTest
             $counterUrl = SourceMap::fileUrl("{$dir}/ui/Counter.lyn");
             $utilUrl = SourceMap::fileUrl("{$dir}/ui/util.lyn");
             Assert::same([$counterUrl, $utilUrl], $sources, 'the files on disk its code came from, where an editor sets breakpoints');
-            Assert::same((string) file_get_contents("{$dir}/ui/util.lyn"), $map['sourcesContent'][array_search($utilUrl, $map['sources'], true)]);
+            // The map carries the functions the code came from; the rest of the file is blanked, lines kept
+            $utilSource = (string) file_get_contents("{$dir}/ui/util.lyn");
+            $function = substr($utilSource, (int) strpos($utilSource, 'function twice'));
+            Assert::same(str_repeat(' ', 5) . "\n" . str_repeat(' ', 16) . "\n\n" . $function, $map['sourcesContent'][array_search($utilUrl, $map['sources'], true)]);
             $lines = explode("\n", $counter);
             $where = [];
             $source = 0;

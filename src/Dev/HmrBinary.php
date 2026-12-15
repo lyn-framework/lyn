@@ -23,6 +23,38 @@ final class HmrBinary
     /** @var list<string> */
     public const PLATFORMS = ['darwin-arm64', 'darwin-amd64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64'];
 
+    /** Set to 1 in the environment of a PHP server that `lyn serve` runs behind the binary */
+    public const PROXY_ENV = 'LYN_HMR_PROXY';
+
+    /**
+     * Behind the binary, PHP sees every request come from 127.0.0.1, so a check for "is this a local client"
+     * (Lyn Studio's) would let in anyone who can reach the binary: with `lyn serve --host=0.0.0.0`, the whole
+     * network. The binary puts the real client's address in X-Forwarded-For, and drops any X-Forwarded-For
+     * the client sent (Go's ReverseProxy with Rewrite and SetXForwarded), so it holds exactly one address.
+     * `lyn serve`'s router calls this first, to make that address REMOTE_ADDR.
+     *
+     * Only a request from loopback is rewritten (a client on the network can't claim to be local by sending
+     * the header itself), and only when the server was started behind the binary. A request from loopback
+     * without the header is a local program calling PHP's own port, and stays local. A header that isn't one
+     * address gets an empty REMOTE_ADDR, which no check counts as local.
+     */
+    public static function trustProxiedClient(): void
+    {
+        if (getenv(self::PROXY_ENV) !== '1') {
+            return;
+        }
+        $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if ($remote !== '127.0.0.1' && $remote !== '::1') {
+            return;
+        }
+        $forwarded = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null;
+        if (!is_string($forwarded)) {
+            return;
+        }
+        $client = trim($forwarded);
+        $_SERVER['REMOTE_ADDR'] = filter_var($client, FILTER_VALIDATE_IP) !== false ? $client : '';
+    }
+
     /** This machine's build, such as lyn-hmr-darwin-arm64 or lyn-hmr-windows-amd64.exe. */
     public static function fileName(?string $os = null, ?string $arch = null): string
     {

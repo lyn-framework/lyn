@@ -29,7 +29,7 @@ final class MicroserviceMeshTest
 
         // 1. Stateless HMAC token auth (cookie + Bearer header)
         Auth::useStatelessToken('lyn_token', $userSecret);
-        $userToken = Auth::issueToken(['id' => 7, 'email' => 'alice@acme.test', 'role' => 'admin'], 300, $userSecret);
+        $userToken = Auth::issueToken(['id' => 7, 'email' => 'alice@acme.test', 'role' => 'admin'], 300, $userSecret, type: Auth::TOKEN_ACCESS);
 
         $_COOKIE['lyn_token'] = $userToken;
         Auth::clearCache();
@@ -45,12 +45,12 @@ final class MicroserviceMeshTest
 
         // 2. ServiceAuth middleware: rejects missing/wrong secret (401), untrusted caller (403), propagates user
         Auth::defineGate('admin', static fn (array $u): bool => ($u['role'] ?? '') === 'admin');
-        $mw = new ServiceAuth(secret: $svcSecret, allowedServices: ['gateway']);
+        $mw = new ServiceAuth(secret: $svcSecret, allowedServices: ['gateway'], audience: 'billing');
 
         $noTok = Pipeline::run(new Request('POST', '/_lyn/rpc'), [$mw], static fn (): Response => Response::text('ok'));
         Assert::same(401, $noTok->status, 'ServiceAuth rejects missing token with 401');
 
-        $badCallerTok = Auth::issueToken(['svc' => 'rogue-svc'], 60, $svcSecret);
+        $badCallerTok = ServiceAuth::issue('billing', '', secret: $svcSecret, caller: 'rogue-svc');
         $badCaller = Pipeline::run(
             new Request('POST', '/_lyn/rpc', [], ['Authorization' => 'Bearer ' . $badCallerTok]),
             [$mw],
@@ -58,10 +58,13 @@ final class MicroserviceMeshTest
         );
         Assert::same(403, $badCaller->status, 'ServiceAuth rejects untrusted service with 403');
 
-        $goodTok = Auth::issueToken([
-            'svc' => 'gateway',
-            'user' => ['id' => 7, 'email' => 'alice@acme.test', 'role' => 'admin', 'password' => 'should-strip'],
-        ], 60, $svcSecret);
+        $goodTok = ServiceAuth::issue(
+            'billing',
+            '',
+            ['id' => 7, 'email' => 'alice@acme.test', 'role' => 'admin', 'password' => 'should-strip'],
+            $svcSecret,
+            'gateway',
+        );
         $sawAdmin = false;
         $sawService = null;
         $hasPassword = true;
@@ -247,14 +250,17 @@ LYN);
                 $wUnauth = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $rpcHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]])));
                 Assert::same(401, $wUnauth['status'], 'isolated worker rejects unsigned direct RPC with 401');
 
-                $svcToken = Auth::issueToken(['svc' => 'gateway', 'user' => ['id' => 9, 'role' => 'admin']], ttlSeconds: 60, secret: 'split-test-key');
+                $okBody = json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]]);
+                $svcToken = ServiceAuth::issue('billing', $okBody, ['id' => 9, 'role' => 'admin'], 'split-test-key', 'gateway');
                 $signedHdrs = $rpcHdrs + ['authorization' => 'Bearer ' . $svcToken];
 
-                $wOk = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $signedHdrs, json_encode(['fn' => 'SplitApp\\Pages\\heavy_bill', 'args' => [75]])));
+                $wOk = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $signedHdrs, $okBody));
                 Assert::same(200, $wOk['status'], 'billing worker runs heavy_bill with valid service token');
                 Assert::same('billing', $wOk['body']['result']['node'] ?? null);
 
-                $wDenied = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $signedHdrs, json_encode(['fn' => 'SplitApp\\Pages\\local_ping', 'args' => []])));
+                $pingBody = json_encode(['fn' => 'SplitApp\\Pages\\local_ping', 'args' => []]);
+                $pingHdrs = $rpcHdrs + ['authorization' => 'Bearer ' . ServiceAuth::issue('billing', $pingBody, secret: 'split-test-key', caller: 'gateway')];
+                $wDenied = ServerRegistry::handle(new \Lyn\Runtime\RpcRequest('POST', $pingHdrs, $pingBody));
                 Assert::same(403, $wDenied['status'], 'isolated billing worker rejects non-billing function');
 
                 // Hardening: URL scheme validation (blocks file://, phar://) & hop-limit loop protection (508)

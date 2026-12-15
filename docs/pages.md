@@ -62,7 +62,7 @@ use Lyn\Page;
 function Layout(mixed $children = null): mixed
 {
     Page::title('My Lyn App');
-    Page::head('<meta name="description" content="Built with Lyn PHP">');
+    Page::meta('description', 'Built with Lyn PHP');
     Page::head('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
 
     return (
@@ -84,8 +84,9 @@ function Layout(mixed $children = null): mixed
 | Call | Server (SSR) | Browser (Reactive / Handlers) |
 | --- | --- | --- |
 | `Page::title('Orders')` | Sets `<title>` (child page overrides parent layouts) | **Reactive** — updates `document.title` when state, `context()`, `live()`, or `Page::path()` changes (and restores prior title when a conditional branch turns false). Also works in event handlers. |
-| `Page::head('<meta ...>')` | Injects raw HTML into `<head>` (automatically deduplicated) | **Reactive** — updates `<meta name/property>`, `<link rel="canonical/icon">` in place, replaces unkeyed tags (like `<style>`), and removes conditional tags when false. Also works in event handlers. |
-| `Page::redirect('/login', 302)` | Stops rendering and sends an HTTP redirect | **Reactive** — triggers SPA `navigate($url, replace: true)` when a guarded condition becomes true (or directly from event handlers). |
+| `Page::head('<link ...>')` | Injects HTML into `<head>` as it is (automatically deduplicated): escape any value you put in it with `htmlspecialchars()` | **Reactive** — updates `<meta name/property>`, `<link rel="canonical/icon">` in place, replaces unkeyed tags (like `<style>`), and removes conditional tags when false. Also works in event handlers. |
+| `Page::meta('description', $post['summary'])` | Adds `<meta name="..." content="...">` with both values escaped; Open Graph names (`og:title`, `article:author`, `fb:app_id`) are written as `property="..."` | Server-only (for a tag that follows state, `Page::head()` with `htmlspecialchars()`) |
+| `Page::redirect('/login', 302)` | Stops rendering and sends an HTTP redirect | **Reactive** — triggers SPA `navigate($url, replace: true)` when a guarded condition becomes true (or directly from event handlers). Like `navigate()`, it goes only to URLs a link could go to (see below), so `Page::redirect($_GET['next'])` can't run a `javascript:` URL. |
 | `Page::path()` | Returns the current request path (`'/products/hat'`) | **Reactive** in interactive components — returns `location.pathname` and re-renders automatically on SPA navigations and shallow URL updates. |
 | `Page::status(410)` | Sets the HTTP response status code | Server-only |
 | `Page::notFound()` | Stops rendering and renders `NotFound.lyn` (`404`) | Server-only |
@@ -111,9 +112,12 @@ function Inbox(): mixed
     // Updates <title> automatically whenever $unread changes (even via live() pushes)
     Page::title($unread > 0 ? "({$unread}) Inbox" : 'Inbox');
 
-    // Updates <meta name="theme-color"> and favicon in place without duplicating tags
-    Page::head('<meta name="theme-color" content="' . ($dark ? '#111827' : '#ffffff') . '">');
-    Page::head('<link rel="icon" href="' . ($unread > 0 ? '/favicon-dot.svg' : '/favicon.svg') . '">');
+    // Updates <meta name="theme-color"> and favicon in place without duplicating tags. Page::head() takes HTML:
+    // a value goes in through htmlspecialchars(), never as it is
+    $theme = $dark ? '#111827' : '#ffffff';
+    $icon = $unread > 0 ? '/favicon-dot.svg' : '/favicon.svg';
+    Page::head('<meta name="theme-color" content="' . htmlspecialchars($theme) . '">');
+    Page::head('<link rel="icon" href="' . htmlspecialchars($icon) . '">');
 
     // Redirects immediately in the browser if another island clears context('user')
     if ($user === null) {
@@ -141,6 +145,11 @@ Configure `"navigation"` in `lyn.json`:
   - Subsequent same-origin link clicks fetch the next page and swap only the deepest changed layout slot.
   - Shared layout islands keep their client state (open menus, search inputs, audio players stay intact).
   - Handles browser Back/Forward, scroll restoration, `aria-current="page"`, focus management, and link prefetching on hover.
+  - A page whose request was redirected to another site is loaded in full there, never swapped into this one.
+  - Prefetching fetches a link's page when the pointer rests on it (or a finger touches it), so following a
+    link must not change anything: that is what GET means. Links whose path has a `logout`, `logoff`, `signout`
+    or `signoff` segment (`log-out` too) are never prefetched; mark any other such link `data-no-prefetch`, or
+    better, make the action a button that posts.
 - **`"ssr"`**:
   - Every link is a standard full-page navigation. Static pages ship **0 bytes of JavaScript**.
 
@@ -168,6 +177,9 @@ Inside any event handler:
         navigate($q !== '' ? '?q=' . urlencode($q) : '?', shallow: true, replace: true);
     }}
 />
+
+// navigate() goes where a link could (http, https, mailto, tel, sms, a path on this site), so a
+// navigate($_GET['next']) can't be made to run javascript:alert(1): such a URL is reported as an error instead
 
 // Full page reload (use after sign-in / sign-out so layouts re-render)
 <button onClick={() => { sign_out(); navigate('/login', reload: true); }}>

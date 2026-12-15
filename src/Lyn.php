@@ -78,7 +78,9 @@ final class Lyn
         static $sig = null;
         if ($sig === null) {
             $parts = [];
-            $files = array_merge(glob(__DIR__ . '/Compiler/*.php') ?: [], glob(__DIR__ . '/Compiler/*/*.php') ?: []);
+            // Runtime/Html.php too: the compiler renders static attributes and elements with it, so its output
+            // is in compiled files
+            $files = array_merge(glob(__DIR__ . '/Compiler/*.php') ?: [], glob(__DIR__ . '/Compiler/*/*.php') ?: [], [__DIR__ . '/Runtime/Html.php']);
             sort($files);
             foreach ($files as $file) {
                 $parts[] = basename($file) . '@' . filemtime($file) . ':' . filesize($file);

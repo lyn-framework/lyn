@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Lyn\Routing;
 
 use Closure;
+use Lyn\Http\Attributes;
+use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Integration\Islands;
 use Lyn\Page;
@@ -22,6 +24,9 @@ use Lyn\Runtime\RawHtml;
  */
 final class Pages
 {
+    /** The request being answered, for the #[Middleware] of pages and layouts (null: PHP's globals) */
+    private ?Request $request = null;
+
     /**
      * @param (Closure(): string)|null $head extra HTML for every page's <head> (Laravel's CSRF meta tag)
      */
@@ -35,22 +40,36 @@ final class Pages
     /**
      * @param string $uri the request's path and query: '/blog/post/hello?page=2'
      * @param array<string, mixed>|null $query the parsed query (default: parsed from $uri)
+     * @param Request|null $request the request as global middleware passed it on, for the #[Middleware] of the
+     *     page and its layouts (default: built from PHP's globals)
      */
-    public function handle(string $method, string $uri, ?array $query = null): Response
+    public function handle(string $method, string $uri, ?array $query = null, ?Request $request = null): Response
+    {
+        $previous = $this->request;
+        $this->request = $request;
+        try {
+            return $this->answer($method, $uri, $query);
+        } finally {
+            $this->request = $previous;
+        }
+    }
+
+    /** @param array<string, mixed>|null $query */
+    private function answer(string $method, string $uri, ?array $query): Response
     {
         $method = strtoupper($method);
-        $path = (string) (parse_url($uri, PHP_URL_PATH) ?? '/');
-        $path = $path === '' ? '/' : $path;
+        $path = \Lyn\Http\Request::pathOf($uri);
         if ($query === null) {
             parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
         }
         if ($method !== 'GET' && $method !== 'HEAD') {
             return new Response(405, ['Allow' => 'GET, HEAD', 'Content-Type' => 'text/plain; charset=utf-8'], 'Method Not Allowed');
         }
-        if ($path !== '/' && str_ends_with($path, '/')) {
-            // One URL per page: /about/ redirects to /about
-            $qs = parse_url($uri, PHP_URL_QUERY);
-            return self::redirect(rtrim($path, '/') . ($qs !== null && $qs !== false && $qs !== '' ? '?' . $qs : ''), 308);
+        $canonical = self::canonicalPath($path);
+        if ($canonical !== $path) {
+            // One URL per page: /about/ redirects to /about, and //about to /about
+            $qs = (string) strstr(substr($uri, 0, strcspn($uri, '#')), '?');
+            return self::redirect($canonical . ($qs === '?' ? '' : $qs), 308);
         }
 
         $project = $this->islands->project();
@@ -81,16 +100,24 @@ final class Pages
      */
     public function render(RouteTable $routes, string $path, string $component, array $props, array $layouts, int $status = 200): Response
     {
-        // Enforce #[Auth], #[RateLimit], and #[Middleware] on the page component before rendering
-        if (!function_exists($component)) {
-            $this->islands->project()->requireSymbol($component);
+        // Enforce #[Auth], #[RateLimit], and #[Middleware] on the page component and on each of its layouts
+        // before rendering, the outermost layout first: a layout's #[Auth] protects every page inside it
+        $req = null;
+        $render = fn (): Response => $this->renderDocument($routes, $path, $component, $props, $layouts, $status);
+        foreach ([$component, ...array_reverse($layouts)] as $function) {
+            if (!function_exists($function)) {
+                $this->islands->project()->requireSymbol($function);
+            }
+            if (function_exists($function)) {
+                $ref = new \ReflectionFunction($function);
+                if ($ref->getAttributes() !== []) {
+                    $req ??= $this->request ?? Request::fromGlobals();
+                    $inner = $render;
+                    $render = static fn (): Response => Attributes::wrapHttp($ref, $req, $inner, isPage: true, args: $props);
+                }
+            }
         }
-        if (function_exists($component)) {
-            $ref = new \ReflectionFunction($component);
-            $req = new \Lyn\Http\Request('GET', $path, [], [], '', [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
-            return \Lyn\Http\Attributes::wrapHttp($ref, $req, fn (): Response => $this->renderDocument($routes, $path, $component, $props, $layouts, $status), isPage: true);
-        }
-        return $this->renderDocument($routes, $path, $component, $props, $layouts, $status);
+        return $render();
     }
 
     /**
@@ -180,6 +207,17 @@ final class Pages
     private static function slot(string $layout, string $html): RawHtml
     {
         return new RawHtml('<lyn-slot data-pe-slot="' . Html::escape($layout) . '">' . $html . '</lyn-slot>');
+    }
+
+    /**
+     * A page's one URL: no trailing slash and no empty segments ('//'). The result always starts with one '/'
+     * followed by something other than '/' or a backslash (encoded as %5C), so a redirect to it stays on this
+     * site: browsers read a Location of '//evil.com', or '/' and a backslash, as another site.
+     */
+    private static function canonicalPath(string $path): string
+    {
+        $canonical = rtrim((string) preg_replace('#/{2,}#', '/', $path), '/');
+        return $canonical === '' ? '/' : str_replace('\\', '%5C', $canonical);
     }
 
     private static function redirect(string $url, int $status): Response

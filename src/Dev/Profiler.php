@@ -17,7 +17,9 @@ use Throwable;
  * response metadata, SQL queries with bindings, and exceptions.
  *
  * Sensitive headers (Cookie, Authorization, X-CSRF-Token) and sensitive payload keys (password,
- * token, secret, api_key, etc.) are automatically redacted before persistence.
+ * token, secret, api_key, etc.) are automatically redacted before persistence. Server function arguments are
+ * sent by position, so they are matched to the function's parameter names first. SQL bindings are redacted
+ * when they go to a sensitive column, look like a password hash, or repeat a value redacted from the request.
  */
 final class Profiler
 {
@@ -28,7 +30,12 @@ final class Profiler
     private const REDACT_HEADERS = ['cookie', 'set-cookie', 'authorization', 'x-csrf-token', 'x-api-key', 'proxy-authorization'];
 
     /** @var list<string> */
-    private const REDACT_KEYS = ['password', 'password_confirmation', 'passwd', 'secret', 'token', 'access_token', 'refresh_token', 'api_key', 'apikey', 'credit_card', 'cvv', 'ssn'];
+    private const REDACT_KEYS = ['password', 'password_confirmation', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'access_token', 'refresh_token', 'api_key', 'apikey', 'private_key', 'credit_card', 'cvv', 'ssn'];
+
+    private const MASK = '••••••••';
+
+    /** @var array<string, true> values redacted from the current request, to redact again in SQL bindings */
+    private array $secrets = [];
 
     public function __construct(
         private readonly string $cacheDir,
@@ -55,9 +62,11 @@ final class Profiler
             $totalSqlMs += (float) ($q['durationMs'] ?? 0);
         }
 
+        $this->secrets = [];
         $parsedBody = $this->extractBody($request->body, (string) $request->header('content-type', ''));
         $rpc = null;
         if (is_array($parsedBody) && (isset($parsedBody['fn']) || isset($parsedBody['batch']))) {
+            $parsedBody = $this->redactRpc($parsedBody);
             $rpc = $parsedBody;
         }
 
@@ -101,7 +110,7 @@ final class Profiler
             ],
             'queryCount' => count($queries),
             'totalSqlMs' => round($totalSqlMs, 2),
-            'queries' => array_slice($queries, 0, 50),
+            'queries' => array_map(fn (array $q): array => $this->redactQuery($q), array_slice($queries, 0, 50)),
             'error' => $error,
         ];
 
@@ -213,11 +222,13 @@ final class Profiler
         if (str_contains(strtolower($contentType), 'json') || str_starts_with(ltrim($body), '{') || str_starts_with(ltrim($body), '[')) {
             $decoded = json_decode($body, true);
             if (is_array($decoded)) {
+                $this->collectSecrets($decoded);
                 return self::sanitizeValue($decoded);
             }
         }
         if (str_contains(strtolower($contentType), 'application/x-www-form-urlencoded')) {
             parse_str($body, $form);
+            $this->collectSecrets($form);
             return self::sanitizeValue($form);
         }
         return strlen($body) > self::MAX_BODY_CHARS
@@ -240,6 +251,138 @@ final class Profiler
     }
 
     /**
+     * Redacts the arguments of {"fn": ..., "args": [...]} (and each call of a batch) by the server function's
+     * parameter names: the browser sends them by position, so their keys say nothing.
+     *
+     * @param array<int|string, mixed> $payload already sanitized
+     * @return array<int|string, mixed>
+     */
+    private function redactRpc(array $payload): array
+    {
+        if (isset($payload['batch']) && is_array($payload['batch'])) {
+            foreach ($payload['batch'] as $i => $call) {
+                if (is_array($call)) {
+                    $payload['batch'][$i] = $this->redactRpc($call);
+                }
+            }
+            return $payload;
+        }
+        $fn = $payload['fn'] ?? null;
+        $args = $payload['args'] ?? null;
+        if (!is_string($fn) || !is_array($args) || !array_is_list($args)) {
+            return $payload;
+        }
+        $names = self::parameterNames($fn);
+        foreach ($args as $i => $value) {
+            // A function that isn't loaded can't be matched by name: keep nothing that could be a secret
+            $name = $names === null ? null : ($names[$i] ?? $names[count($names) - 1] ?? null);
+            if ($names === null ? is_string($value) : ($name !== null && self::isSensitiveKey($name))) {
+                $this->rememberSecret($value);
+                $args[$i] = self::MASK;
+            }
+        }
+        $payload['args'] = $args;
+        return $payload;
+    }
+
+    /** @return list<string>|null the parameter names of server function $fn, or null if it isn't loaded */
+    private static function parameterNames(string $fn): ?array
+    {
+        $norm = ltrim($fn, '\\');
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\\\\[A-Za-z_][A-Za-z0-9_]*)*$/', $norm) !== 1 || !function_exists($norm)) {
+            return null;
+        }
+        return array_map(
+            static fn (\ReflectionParameter $p): string => $p->getName(),
+            (new \ReflectionFunction($norm))->getParameters(),
+        );
+    }
+
+    /**
+     * Redacts a query's bindings that go to a sensitive column (`password = ?`, `:token`, an INSERT column
+     * list), look like a password hash, or repeat a value redacted from the request.
+     *
+     * @param array<string, mixed> $query
+     * @return array<string, mixed>
+     */
+    private function redactQuery(array $query): array
+    {
+        $bindings = $query['bindings'] ?? null;
+        if (!is_array($bindings) || $bindings === []) {
+            return $query;
+        }
+        $columns = self::placeholderColumns((string) ($query['sql'] ?? ''));
+        $position = 0;
+        foreach ($bindings as $k => $value) {
+            $column = is_string($k) ? ltrim($k, ':') : ($columns[$position++] ?? null);
+            $sensitive = ($column !== null && self::isSensitiveKey($column))
+                || (is_string($value) && (isset($this->secrets[$value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', $value) === 1));
+            if ($sensitive) {
+                $bindings[$k] = self::MASK;
+            }
+        }
+        $query['bindings'] = $bindings;
+        return $query;
+    }
+
+    /**
+     * The column each positional `?` of $sql is compared with or inserted into, in order (null when unknown).
+     *
+     * @return list<?string>
+     */
+    private static function placeholderColumns(string $sql): array
+    {
+        // Leave out quoted strings so a '?' inside one isn't counted
+        $plain = (string) preg_replace("/'(?:[^']|'')*'/", "''", $sql);
+        $insertColumns = [];
+        if (preg_match('/^\s*INSERT\s+INTO\s+\S+\s*\(([^)]*)\)\s*VALUES/i', $plain, $m) === 1) {
+            $insertColumns = array_map(static fn (string $c): string => trim($c, " \t\n\"`[]"), explode(',', $m[1]));
+        }
+        $valuesAt = $insertColumns !== [] ? (int) stripos($plain, 'VALUES') : -1;
+        $columns = [];
+        $offset = 0;
+        while (($at = strpos($plain, '?', $offset)) !== false) {
+            $offset = $at + 1;
+            $before = substr($plain, 0, $at);
+            $column = null;
+            if ($valuesAt >= 0 && $at > $valuesAt
+                && preg_match('/\b(ON\s+(DUPLICATE|CONFLICT)|RETURNING)\b/i', substr($before, $valuesAt)) !== 1) {
+                // In VALUES (?, ?), (?, ?): the n-th placeholder of each row goes to the n-th column
+                $row = substr($before, (int) strrpos($before, '('));
+                $column = $insertColumns[substr_count($row, '?')] ?? null;
+            } elseif (preg_match('/([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(=|<>|!=|<=|>=|<|>|\bLIKE|\bIN\s*\((?:\s*\?\s*,)*)\s*$/i', substr($before, -80), $c) === 1) {
+                $column = $c[1];
+            }
+            $columns[] = $column;
+        }
+        return $columns;
+    }
+
+    /** Remembers the values under sensitive keys of a request body, to redact them again where SQL binds them. */
+    private function collectSecrets(mixed $value, ?string $key = null, int $depth = 0): void
+    {
+        if ($depth > 6) {
+            return;
+        }
+        if (is_array($value)) {
+            foreach ($value as $k => $v) {
+                $this->collectSecrets($v, is_string($k) ? $k : $key, $depth + 1);
+            }
+            return;
+        }
+        if ($key !== null && self::isSensitiveKey($key)) {
+            $this->rememberSecret($value);
+        }
+    }
+
+    private function rememberSecret(mixed $value): void
+    {
+        if (is_string($value) && $value !== '') {
+            $this->secrets[$value] = true;
+        }
+    }
+
+    /**
      * @param array<string, string> $headers
      * @return array<string, string>
      */
@@ -247,7 +390,7 @@ final class Profiler
     {
         $out = [];
         foreach ($headers as $k => $v) {
-            $out[$k] = in_array(strtolower($k), self::REDACT_HEADERS, true) ? '••••••••' : $v;
+            $out[$k] = in_array(strtolower($k), self::REDACT_HEADERS, true) ? self::MASK : $v;
         }
         return $out;
     }
@@ -266,7 +409,7 @@ final class Profiler
                     break;
                 }
                 if (is_string($k) && self::isSensitiveKey($k)) {
-                    $out[$k] = '••••••••';
+                    $out[$k] = self::MASK;
                 } else {
                     $out[$k] = self::sanitizeValue($v, $depth + 1);
                 }

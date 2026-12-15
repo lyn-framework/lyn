@@ -36,6 +36,34 @@ vendor/bin/lyn serve
 ### 5. UI Library, Online Explorer & CRUD Generator
 - **Built-in UI Kit**: browse and install built-in components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) directly into your project.
 - **Online Component Explorer**: browse community components from `lyn-framework/components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
+  - **Pinned to a commit**: a branch can move between the moment you look at a component and the moment you
+    install it, so Lyn first resolves the branch to a commit SHA (GitHub's commits API) and reads every file at
+    that commit. Listings and previews return it as `commit`; a SHA given in place of the branch is used as it
+    is, without a lookup.
+  - **`lyn-ui.lock.json`**: each install is recorded in this file at the project root (the folder with
+    `lyn.json`, `composer.json` or `artisan`), keyed by the installed file's path:
+    ```json
+    {
+        "lockfileVersion": 1,
+        "components": {
+            "ui/Components/StatusBadge.lyn": {
+                "repo": "lyn-framework/components",
+                "branch": "main",
+                "commit": "3f9c…",
+                "file": "components/Feedback/StatusBadge/component/StatusBadge.lyn",
+                "url": "https://raw.githubusercontent.com/lyn-framework/components/3f9c…/components/…/StatusBadge.lyn",
+                "sourceSha256": "…",
+                "sha256": "…",
+                "installedAt": "2026-12-16T10:00:00Z"
+            }
+        }
+    }
+    ```
+    `sourceSha256` is the hash of the file as downloaded, `sha256` the hash of the file written (after the
+    namespace is rewritten). Commit it with your code. Installing again at a commit the lock file already has
+    must give the same `sourceSha256`, or nothing is written: a commit's content never changes, so a
+    difference means the download was altered. `RemoteRegistry::verifyLock('lyn-ui.lock.json')` lists the
+    installed files that have since been edited or deleted.
 - **CRUD Generator**: generate full-stack database CRUD pages from any Model or field list right from the browser.
 - **Export / Install Bundles**: export your own `.lyn` components as portable `lyn-ui/v1` JSON bundles.
 
@@ -61,6 +89,20 @@ When an unhandled exception occurs under `$app->hot()`, Lyn renders an interacti
 
 - **Disabled in production by default**: `/_lyn/studio` returns `404` unless `$app->hot()` or `$app->studio($guard)` is explicitly enabled.
 - **Localhost-only by default**: without a custom guard, Studio rejects non-loopback client IPs with `403`.
+  Under `lyn serve` with pushed hot reloading, PHP runs behind the lyn-hmr binary and every request reaches
+  it from `127.0.0.1`; the dev router takes the client's real address from the binary instead, so
+  `lyn serve --host=0.0.0.0` (to test from a phone) doesn't open Studio to the network.
+- **DNS rebinding protection**: a page on another site can re-point its own domain name at `127.0.0.1`, which
+  makes its requests look local and same-origin. Studio therefore only answers to the host names `localhost`,
+  `*.localhost` and IP addresses (`127.0.0.1`, `[::1]`, a LAN address). To open it at another name, such as
+  `myapp.test` from `/etc/hosts`, allow that name:
+  ```ini
+  # .env (comma-separated)
+  LYN_STUDIO_HOSTS=myapp.test
+  ```
+  or `$app->studio(allowedHosts: ['myapp.test'])`. `lyn serve --host=myapp.test` allows its `--host` name by
+  itself. With a custom guard (below), Studio answers to any host name unless you list them, and then only
+  to those.
 - **Staging opt-in with custom guard**:
   ```php
   use Lyn\Auth;
@@ -68,4 +110,5 @@ When an unhandled exception occurs under `$app->hot()`, Lyn renders an interacti
 
   $app->studio(guard: fn (Request $req): bool => Auth::can('admin'));
   ```
+  Only `true` lets a request in: a guard that returns `null`, a user array or `1` denies.
 - **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.

@@ -109,7 +109,11 @@ final class Message
 
     public function header(string $name, string $value): self
     {
-        $this->headers[self::cleanHeader($name)] = self::cleanHeader($value);
+        // A name with a colon or space would let `header('To: x@evil.com, X', ...)` write a second To line.
+        if (preg_match('/^[\x21-\x39\x3B-\x7E]+$/', $name) !== 1) {
+            throw new InvalidArgumentException("Invalid email header name: '{$name}'");
+        }
+        $this->headers[$name] = self::cleanHeader($value);
         return $this;
     }
 
@@ -184,7 +188,7 @@ final class Message
         if ($this->replyTo !== null) {
             $lines[] = 'Reply-To: ' . self::formatAddr($this->replyTo);
         }
-        $lines[] = 'Subject: ' . self::encodeHeader($this->subject);
+        $lines[] = 'Subject: ' . self::encodeHeader($this->subject, "\r\n ");
         $lines[] = 'MIME-Version: 1.0';
         foreach ($this->headers as $k => $v) {
             $lines[] = "{$k}: {$v}";
@@ -302,16 +306,44 @@ final class Message
         if (filter_var($clean, FILTER_VALIDATE_EMAIL) === false) {
             throw new InvalidArgumentException("Invalid email address: '{$email}'");
         }
+        // PHP's validator accepts quoted local parts such as `"a,b"@x.com`, which can carry commas and
+        // angle brackets into the address list. Real mailboxes almost never need them, so refuse them.
+        if (str_contains($clean, '"')) {
+            throw new InvalidArgumentException("Invalid email address: '{$email}' (quoted local parts are not supported)");
+        }
         return ['email' => $clean, 'name' => $name !== null && trim($name) !== '' ? self::cleanHeader(trim($name)) : null];
     }
 
-    /** @param array{email: string, name: ?string} $addr */
+    /**
+     * Formats one address as `name <email>`, with the name written so that a mail parser always reads it
+     * as a single display name. Used for MIME headers and for the address strings sent to HTTP mail APIs.
+     *
+     * @param array{email: string, name: ?string} $addr
+     */
     public static function formatAddr(array $addr): string
     {
-        if ($addr['name'] === null || $addr['name'] === '') {
+        $name = $addr['name'] ?? null;
+        if ($name === null || $name === '') {
             return $addr['email'];
         }
-        return self::encodeHeader($addr['name']) . ' <' . $addr['email'] . '>';
+        return self::displayName($name) . ' <' . $addr['email'] . '>';
+    }
+
+    private static function displayName(string $name): string
+    {
+        // Non-ASCII names become RFC 2047 encoded words: base64 text has no comma, quote or angle bracket.
+        if (preg_match('/[^\x20-\x7E]/', $name) === 1) {
+            return self::encodeWords($name, ' ');
+        }
+        // Words made only of RFC 5322 atom characters are safe to write as they are ("Elena Vance").
+        // A name that looks like an encoded word is quoted too, so clients don't decode it into something else.
+        $atom = '[A-Za-z0-9!#$%&\'*+\/=?^_`{|}~-]+';
+        if (preg_match('/^' . $atom . '(?: ' . $atom . ')*$/', $name) === 1 && !str_contains($name, '=?')) {
+            return $name;
+        }
+        // Anything else (commas, angle brackets, quotes, dots, @) goes in a quoted string. Unquoted,
+        // `Bob <attacker@evil.com>, Bob` would read as two recipients.
+        return '"' . addcslashes($name, '"\\') . '"';
     }
 
     private static function cleanHeader(string $value): string
@@ -322,11 +354,35 @@ final class Message
         return $value;
     }
 
-    private static function encodeHeader(string $value): string
+    private static function encodeHeader(string $value, string $separator = ' '): string
     {
         if (preg_match('/[^\x20-\x7E]/', $value) === 1) {
-            return '=?UTF-8?B?' . base64_encode($value) . '?=';
+            return self::encodeWords($value, $separator);
         }
         return $value;
+    }
+
+    /**
+     * RFC 2047 caps an encoded word at 75 characters, so longer text is split into several words, each
+     * ending on a whole UTF-8 character. Readers join adjacent encoded words back together.
+     */
+    private static function encodeWords(string $value, string $separator): string
+    {
+        $chars = preg_match_all('/./su', $value, $m) !== false ? $m[0] : str_split($value);
+        if ($chars === [] || implode('', $chars) !== $value) {
+            $chars = str_split($value); // invalid UTF-8: split by byte rather than lose text
+        }
+        $words = [];
+        $chunk = '';
+        foreach ($chars as $c) {
+            // 45 bytes of base64 is 60 characters, plus the 12 of `=?UTF-8?B?` and `?=`.
+            if ($chunk !== '' && strlen($chunk) + strlen($c) > 45) {
+                $words[] = $chunk;
+                $chunk = '';
+            }
+            $chunk .= $c;
+        }
+        $words[] = $chunk;
+        return implode($separator, array_map(static fn (string $w): string => '=?UTF-8?B?' . base64_encode($w) . '?=', $words));
     }
 }

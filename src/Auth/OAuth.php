@@ -65,7 +65,10 @@ final class OAuth
     /**
      * Registers a custom OAuth 2.0 / OIDC provider definition.
      *
-     * @param array{authorizeUrl: string, tokenUrl: string, userUrl: string, defaultScopes?: list<string>, extraAuthorizeParams?: array<string, string>} $definition
+     * The profile's email counts as verified when the provider says so with OIDC's `email_verified` claim, or
+     * when the definition says `'emailVerified' => true` (a provider that only ever returns verified addresses).
+     *
+     * @param array{authorizeUrl: string, tokenUrl: string, userUrl: string, defaultScopes?: list<string>, extraAuthorizeParams?: array<string, string>, emailVerified?: bool} $definition
      */
     public static function registerProvider(string $name, array $definition): void
     {
@@ -173,13 +176,15 @@ final class OAuth
 
     /**
      * Returns an HTTP 302 redirect `Response` to the provider's login page with a signed `HttpOnly; SameSite=Lax` state cookie.
+     * The cookie is `Secure` when the configured redirect URI is https (pass $secureCookie to decide yourself).
      *
      * @param list<string>|null $scopes
      * @param array<string, string> $extraParams
      */
-    public static function redirect(string $provider, ?array $scopes = null, array $extraParams = [], bool $secureCookie = false): Response
+    public static function redirect(string $provider, ?array $scopes = null, array $extraParams = [], ?bool $secureCookie = null): Response
     {
         $auth = self::authorization($provider, $scopes, $extraParams);
+        $secureCookie ??= self::httpsCallback($provider);
         $cookie = self::STATE_COOKIE . '=' . rawurlencode($auth['cookieToken'])
             . '; Path=/; HttpOnly; SameSite=Lax; Max-Age=600'
             . ($secureCookie ? '; Secure' : '');
@@ -191,8 +196,25 @@ final class OAuth
     }
 
     /**
+     * The Set-Cookie value that removes the state cookie: send it with the callback's response, so a state
+     * can't be used again.
+     */
+    public static function clearStateCookie(?string $provider = null): string
+    {
+        return self::STATE_COOKIE . '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'
+            . ($provider !== null && self::httpsCallback($provider) ? '; Secure' : '');
+    }
+
+    private static function httpsCallback(string $provider): bool
+    {
+        $uri = self::$configs[strtolower(trim($provider))]['redirectUri'] ?? '';
+        return str_starts_with(strtolower($uri), 'https://');
+    }
+
+    /**
      * Verifies OAuth callback `state`, exchanges `code` + PKCE `code_verifier` for tokens,
-     * and fetches the normalized `OAuthUser` profile.
+     * and fetches the normalized `OAuthUser` profile. Its `email` is set only when the provider verified it
+     * (see OAuthUser).
      */
     public static function handleCallback(
         string $provider,
@@ -278,30 +300,13 @@ final class OAuth
             throw new RuntimeException('OAuth user profile response was not valid JSON');
         }
 
-        // GitHub fallback: fetch primary verified email if profile email is private
-        $email = self::extractEmail($key, $raw);
-        if ($email === null && $key === 'github' && isset($def['emailsUrl'])) {
-            $emRes = self::httpRequest('GET', $def['emailsUrl'], $userHeaders, '');
-            if ($emRes['status'] >= 200 && $emRes['status'] < 300) {
-                $emails = json_decode($emRes['body'], true);
-                if (is_array($emails)) {
-                    foreach ($emails as $e) {
-                        if (is_array($e) && !empty($e['primary']) && !empty($e['verified']) && !empty($e['email'])) {
-                            $email = (string) $e['email'];
-                            break;
-                        }
-                    }
-                    if ($email === null && isset($emails[0]['email'])) {
-                        $email = (string) $emails[0]['email'];
-                    }
-                }
-            }
-        }
+        [$email, $unverifiedEmail] = self::emails($key, $def, $raw, $userHeaders);
 
         return new OAuthUser(
             provider: $key,
             id: self::extractId($key, $raw),
             email: $email,
+            unverifiedEmail: $unverifiedEmail,
             name: self::extractName($key, $raw),
             avatar: self::extractAvatar($key, $raw),
             accessToken: $accessToken,
@@ -345,7 +350,8 @@ final class OAuth
         if (self::$stateSecret !== null && self::$stateSecret !== '') {
             return self::$stateSecret;
         }
-        $envKey = getenv('APP_KEY');
+        // Env reads .env as well as the process environment, where APP_KEY usually is
+        $envKey = \Lyn\Config\Env::get('APP_KEY');
         if (is_string($envKey) && $envKey !== '') {
             return $envKey;
         }
@@ -391,6 +397,55 @@ final class OAuth
     {
         $id = $raw['sub'] ?? $raw['id'] ?? '';
         return (string) $id;
+    }
+
+    /**
+     * The profile's address, as [verified, unverified]: one of them, or neither. Only a provider's own word
+     * makes an address verified, because an account takeover is one step away otherwise: an app that finds
+     * the account by email signs in whoever put the victim's address on their own provider account.
+     *
+     * @param array<string, mixed> $def
+     * @param array<string, mixed> $raw
+     * @param array<string, string> $headers
+     * @return array{0: ?string, 1: ?string}
+     */
+    private static function emails(string $key, array $def, array $raw, array $headers): array
+    {
+        $given = self::extractEmail($key, $raw);
+        $split = static fn (?string $email, bool $verified): array => $verified ? [$email, null] : [null, $email];
+        switch ($key) {
+            case 'github':
+                // The profile's email is whatever the user made public; /user/emails says which are verified
+                $emails = [];
+                if (isset($def['emailsUrl'])) {
+                    $res = self::httpRequest('GET', $def['emailsUrl'], $headers, '');
+                    $list = $res['status'] >= 200 && $res['status'] < 300 ? json_decode($res['body'], true) : null;
+                    $emails = is_array($list) ? array_values(array_filter($list, static fn ($e): bool => is_array($e) && is_string($e['email'] ?? null) && $e['email'] !== '')) : [];
+                }
+                $verified = array_values(array_filter($emails, static fn (array $e): bool => ($e['verified'] ?? false) === true));
+                $primary = array_values(array_filter($verified, static fn (array $e): bool => ($e['primary'] ?? false) === true));
+                $pick = $primary[0]['email'] ?? $verified[0]['email'] ?? null;
+                if ($pick !== null) {
+                    return [(string) $pick, null];
+                }
+                return [null, $given ?? (isset($emails[0]['email']) ? (string) $emails[0]['email'] : null)];
+            case 'google':
+                return $split($given, self::claimTrue($raw['email_verified'] ?? null));
+            case 'discord':
+                return $split($given, ($raw['verified'] ?? null) === true);
+            case 'microsoft':
+                // Graph's mail and userPrincipalName are set by each tenant's admins and say nothing about who
+                // owns the address (with the 'common' endpoint, any tenant can sign in): never verified
+                return [null, $given];
+            default:
+                return $split($given, ($def['emailVerified'] ?? false) === true || self::claimTrue($raw['email_verified'] ?? null));
+        }
+    }
+
+    /** OIDC's email_verified: a boolean, though some providers send the string "true" */
+    private static function claimTrue(mixed $claim): bool
+    {
+        return $claim === true || $claim === 'true';
     }
 
     /** @param array<string, mixed> $raw */

@@ -122,6 +122,20 @@ final class KanbanShowcaseTest
                 ->assertHeader('Content-Type', 'text/csv')
                 ->assertSee('Code,Title,Column,Sprint');
 
+            // A job belongs to the user who started it: its page, progress channel and download are theirs
+            $expId = (int) $exp['jobId'];
+            $owner = Auth::user();
+            Assert::same((string) $owner['id'], Queue::ownerOf($expId), 'the export is dispatched with its owner');
+            $t->get("/jobs/{$expId}")->assertOk();
+            Assert::true(Live::canSubscribe("job:{$expId}", $owner));
+            $t->actingAs(['id' => 9999, 'name' => 'Someone Else', 'role' => 'admin']);
+            $t->get("/jobs/{$expId}")->assertNotFound();
+            $t->get("/api/exports/{$expId}/download")->assertNotFound();
+            Assert::true(!Live::canSubscribe("job:{$expId}", ['id' => 9999]), "another user can't follow it");
+            $insights = $t->rpc('Kanban\\Ui\\Actions\\load_insights', ['SFL'])->assertRpcOk()->rpcResult();
+            Assert::same([], $insights['recentJobs'], "nor see it in the recent jobs");
+            $t->guest();
+
             $t->rpc('Kanban\\Ui\\Actions\\send_sprint_digest', ['maya@sprintflow.io'])->assertRpcOk();
             Assert::true(is_file($tmpData . '/mail.log') && str_contains((string) file_get_contents($tmpData . '/mail.log'), 'SprintFlow Workload Digest'));
 

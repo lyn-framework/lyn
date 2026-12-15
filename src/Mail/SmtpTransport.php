@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Mail;
 
 use Closure;
+use InvalidArgumentException;
 use RuntimeException;
 
 /**
@@ -17,7 +18,8 @@ final class SmtpTransport implements TransportInterface
     private ?Closure $streamFactory;
 
     /**
-     * @param string $encryption `'tls'` (STARTTLS on 587), `'ssl'` (implicit TLS on 465), or `'none'` (25/1025 Mailpit)
+     * @param string $encryption `'tls'` (STARTTLS on 587; fails if the server doesn't offer it), `'ssl'` (implicit TLS on 465),
+     *                           or `'none'` (plaintext, for a local catcher such as Mailpit on 1025)
      * @param ?callable(): resource $streamFactory Optional custom socket factory (for deterministic unit tests)
      */
     public function __construct(
@@ -30,6 +32,10 @@ final class SmtpTransport implements TransportInterface
         private readonly float $timeout = 10.0,
         ?callable $streamFactory = null,
     ) {
+        // An unknown value such as 'starttls' used to fall through to plaintext; fail at configuration instead.
+        if (!in_array($encryption, ['tls', 'ssl', 'none'], true)) {
+            throw new InvalidArgumentException("SMTP encryption must be 'tls', 'ssl' or 'none', got '{$encryption}'");
+        }
         $this->streamFactory = $streamFactory !== null ? Closure::fromCallable($streamFactory) : null;
     }
 
@@ -41,18 +47,37 @@ final class SmtpTransport implements TransportInterface
         try {
             $this->expect($sock, [220]);
             $ehlo = $this->command($sock, 'EHLO ' . $this->heloHost, [250]);
+            // With 'ssl' the socket was opened as ssl:// (or handed over by the stream factory), so it is already encrypted.
+            $encrypted = $this->encryption === 'ssl';
 
-            if ($this->encryption === 'tls' && stripos($ehlo, 'STARTTLS') !== false) {
+            if ($this->encryption === 'tls') {
+                // A man in the middle can strip STARTTLS from the EHLO reply. Carrying on in plaintext would
+                // hand them the password and the message, so 'tls' means TLS or nothing.
+                if (!array_key_exists('STARTTLS', self::extensions($ehlo))) {
+                    throw new RuntimeException(
+                        "SMTP server {$this->host}:{$this->port} does not offer STARTTLS, so the mail was not sent over a plaintext connection. "
+                        . "Use encryption: 'ssl' for implicit TLS (port 465), or 'none' only for a local mail catcher such as Mailpit."
+                    );
+                }
                 $this->command($sock, 'STARTTLS', [220]);
+                // Bytes already waiting after the 220 reply were sent before encryption began. Reading them later
+                // as answers from inside TLS would let a man in the middle inject replies, so stop here.
+                if ((int) (stream_get_meta_data($sock)['unread_bytes'] ?? 0) > 0) {
+                    throw new RuntimeException('SMTP server sent unexpected data after the STARTTLS reply; refusing to continue');
+                }
                 if (!@stream_socket_enable_crypto($sock, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
                     throw new RuntimeException('SMTP STARTTLS negotiation failed');
                 }
+                $encrypted = true;
                 $ehlo = $this->command($sock, 'EHLO ' . $this->heloHost, [250]);
             }
 
             if ($this->username !== null && $this->username !== '') {
+                if (!$encrypted && $this->encryption !== 'none') {
+                    throw new RuntimeException('SMTP refused to send credentials over an unencrypted connection');
+                }
                 $pass = $this->password ?? '';
-                if (stripos($ehlo, 'PLAIN') !== false) {
+                if (in_array('PLAIN', self::extensions($ehlo)['AUTH'] ?? [], true)) {
                     $token = base64_encode("\0{$this->username}\0{$pass}");
                     $this->command($sock, 'AUTH PLAIN ' . $token, [235]);
                 } else {
@@ -84,6 +109,28 @@ final class SmtpTransport implements TransportInterface
         }
 
         return $mime['messageId'];
+    }
+
+    /**
+     * Reads the extension keywords from an EHLO reply, upper-cased, each with its parameters
+     * (`['STARTTLS' => [], 'AUTH' => ['PLAIN', 'LOGIN']]`). The first line is the server's greeting and is
+     * skipped, so a host name like `starttls.example.com` is not taken for the STARTTLS extension.
+     *
+     * @return array<string, list<string>>
+     */
+    private static function extensions(string $ehlo): array
+    {
+        $out = [];
+        $lines = preg_split('/\r?\n/', trim($ehlo)) ?: [];
+        foreach (array_slice($lines, 1) as $line) {
+            // Some older servers write `AUTH=PLAIN LOGIN`; read it the same as `AUTH PLAIN LOGIN`.
+            $text = preg_replace('/^AUTH=/', 'AUTH ', strtoupper(trim(substr($line, 4)))) ?? '';
+            $words = preg_split('/\s+/', $text, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            if ($words !== []) {
+                $out[$words[0]] = array_merge($out[$words[0]] ?? [], array_slice($words, 1));
+            }
+        }
+        return $out;
     }
 
     /** @return resource */

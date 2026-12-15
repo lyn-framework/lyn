@@ -283,7 +283,7 @@ PHP;
         Assert::contains('(a,b)=>(a["x"]?.["y"]===b["x"]?.["y"]||__pe.eq(a["x"]?.["y"],b["x"]?.["y"]))&&(a[0]===b[0]||__pe.eq(a[0],b[0]))&&(a["z"]===b["z"]||__pe.eq(a["z"],b["z"])))', $js, 'Paths go as deep as the row reads, with numeric keys and isset() too');
         Assert::contains('__lv[__lo]=p.unit},null,()=>[p.unit],(a,b)=>true)', $js, 'A row that reads nothing of its item keeps its nodes for any copy');
         Assert::contains('__pe.php.count($r)},null,()=>[])', $js, 'A row that uses its whole item compares all of it');
-        Assert::contains('__lv[__lo]=$r[s.col]},null,()=>[s.col])', $js, 'So does a row that reads its item at a key it computes');
+        Assert::contains('__lv[__lo]=__pe.php.at($r, s.col)},null,()=>[s.col])', $js, 'So does a row that reads its item at a key it computes (its own keys only)');
         Assert::contains('__pe.php.array_map(($r) => (($r * 2)), $r["nums"]))},null,()=>[],(a,b)=>(a["nums"]===b["nums"]', $js, 'A closure parameter with the same name is not the item');
         Assert::contains('s.rows,($r)=>($r["id"]),null,null)', $js, 'A row without values has nothing to keep');
         Assert::contains('__pe.fn.fmt($r["n"])},null)', $js, 'A function from a .lyn file can read the time or a random number: its rows are patched every time');

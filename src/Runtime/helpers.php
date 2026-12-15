@@ -156,8 +156,9 @@ if (!function_exists('dispatch')) {
         int $maxAttempts = 3,
         ?string $uniqueKey = null,
         int $priority = 0,
+        int|string|null $owner = null,
     ): int {
-        return \Lyn\Queue\Queue::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority);
+        return \Lyn\Queue\Queue::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority, owner: $owner);
     }
 }
 
