@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+- Added `DocumentSymbolProvider` outline & breadcrumb navigation (`Cmd+Shift+O` / `Ctrl+Shift+O`) for components, server functions, and endpoints.
+- Added autocomplete suggestions for `Page::title()`, `Page::meta()`, `Page::path()`, `onMount`, and `call()`.
+- Added snippets for `pcall` (reactive `call()`), `pupload` (multipart upload with live `$progress`), `plive`, `ptitle`, `pshallow`, and `pzindex`, and removed legacy `async`/`await` snippets.
+- Compatible with the new built-in stdio Language Server (`lyn lsp`) for cross-editor support.
+
 ## 0.5.2
 - Added highlighting for named local handler functions (`async function name(): void {}`) and bare event handler references (`onClick={increment}`).
 - Added `pfhandler` and `pafhandler` snippets for named local handler functions inside components.

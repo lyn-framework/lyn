@@ -17,7 +17,11 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | `lyn queue:status [target]` | Show pending, delayed, reserved, and failed job counts |
 | `lyn queue:failed [target]` | List dead-lettered failed jobs |
 | `lyn queue:retry [id\|--all]` | Re-queue a failed job or all failed jobs |
+| `lyn schedule:list [target]` | List scheduled cron tasks and their next run time |
+| `lyn schedule:run [target]` | Execute all due scheduled tasks once (invoke from system cron every minute) |
+| `lyn schedule:work [target]` | Run the scheduled task loop continuously in the foreground |
 | `lyn split:plan [target] [--port 8080] [--replicas 1]` | Generate worker commands & `LYN_SPLIT_SERVICES` env for production microservices |
+| `lyn lsp [target]` | Start the built-in stdio Language Server Protocol (LSP 3.17) server for Neovim, Zed, Helix, PhpStorm, and VS Code |
 | `lyn make <Folder/Name> [target] [--island]` | Generate a new `.lyn` component |
 | `lyn make:model <Name> [target] [--migration]` | Generate an ActiveRecord ORM model (and optional migration) |
 | `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList) |
@@ -90,6 +94,26 @@ vendor/bin/lyn ui:add DataTable
 vendor/bin/lyn ui:export ui/Components/DataTable.lyn
 vendor/bin/lyn ui:install DataTable.lyn-ui.json
 ```
+
+---
+
+## Scheduled Tasks & Language Server (`lyn lsp`)
+
+```bash
+# Inspect registered cron tasks and next run timestamps
+vendor/bin/lyn schedule:list
+
+# Run due tasks once (add `* * * * * php vendor/bin/lyn schedule:run` to crontab)
+vendor/bin/lyn schedule:run
+
+# Run the scheduler continuously in development or containers
+vendor/bin/lyn schedule:work
+
+# Start the built-in stdio LSP 3.17 server for any LSP-capable editor
+vendor/bin/lyn lsp
+```
+
+See [Scheduled Tasks & Cron](schedule.md) and [Editor Support & LSP](editors.md) for full details.
 
 ---
 

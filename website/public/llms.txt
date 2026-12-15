@@ -51,17 +51,22 @@ Rules that matter when writing Lyn code:
 - Every function an event handler calls is a public HTTP endpoint: check permissions in it (or with `ServerRegistry::configure(guard: ...)`), declare parameter types, and throw `Lyn\Runtime\RpcError($message, $status)` for messages meant for the user.
 - `{$text}` is always escaped. For trusted HTML use `<div html={$trustedHtml}></div>` (no children allowed).
 - `onMount={(el) => ...}` runs when an element appears; a function it returns runs when the element is removed or the page is swapped out.
-- `navigate($url)` goes to another page from a handler; `navigate($url, reload: true)` reloads the whole page (after signing in or out).
-- Pages: `Pages/Products/Show.lyn` with `Show(string $sku)` answers `/products/show/{sku}`; `#[Route('/path/{param}')]` sets any URL. `Layout.lyn` wraps its folder; `NotFound.lyn` handles 404s. `Lyn\Page` sets the title, head, status and redirects.
-- `#[Route('/api/...')]` on a lowercase function makes a JSON endpoint; return arrays or `Lyn\Http\Response::json()/text()/make()`.
+- No `async`/`await` in `.lyn`: server functions called from event handlers await automatically; external HTTP requests, `File`/`Blob` uploads with live 0–100% `$progress`, and browser Promise APIs use `[$data, $status, $error, $loading, $run, $progress] = call(...)`.
+- `navigate($url)` goes to another page from a handler; `navigate($url, shallow: true)` updates URL query/path with full Back/Forward history (`lyn:popstate`); `navigate($url, reload: true)` reloads the whole page (after signing in or out).
+- Pages: `Pages/Products/Show.lyn` with `Show(string $sku)` answers `/products/show/{sku}`; `#[Route('/path/{param}')]` sets any URL. `Layout.lyn` wraps its folder; `NotFound.lyn` handles 404s. `Lyn\Page` sets reactive title, meta, head, path, status and redirects.
+- `#[Route('/api/...')]` on a lowercase function makes a JSON or multipart endpoint; return arrays or `Lyn\Http\Response::json()/text()/make()`.
 - Full-stack backend (zero dependencies):
   - Config & `.env`: `Lyn\Config\Env::load()`, `env('KEY', $default)`, `Lyn\Config\Config`, `config('a.b')`.
-  - Database, Migrations & ORM: `Lyn\Db\Db::connect($dsn)`, `db('table')` / `Db::table()`, `Db::transaction(fn)` (nested savepoints), `Lyn\Db\Schema` / `Table`, `Lyn\Db\Migrator`, and `Lyn\Db\Model` (`$fillable`, `$hidden`, `$casts`, dirty tracking, `$softDeletes`, `hasOne`/`hasMany`/`belongsTo`/`belongsToMany` with `with('a.b')` batched eager loading, `findOrFail()` -> 404 `RpcError`).
+  - Database, Migrations & ORM: `Lyn\Db\Db::register()` / `Db::connect($dsn)`, `db('table')` / `Db::table()`, `Db::transaction(fn)` (nested savepoints), `Lyn\Db\Schema` / `Table`, `Lyn\Db\Migrator`, and `Lyn\Db\Model` (`$fillable`, `$hidden`, `$casts`, dirty tracking, `$softDeletes`, `hasOne`/`hasMany`/`belongsTo`/`belongsToMany` with `with('a.b')` batched eager loading, `findOrFail()` -> 404 `RpcError`).
+  - Multipart Uploads & Storage: `Lyn\Http\UploadedFile` endpoint injection (`validate()`, `store()`), `Lyn\Storage\Storage::disk()` with `LocalDisk` (HMAC signed temporary URLs) and pure-PHP AWS SigV4 `S3Disk` (S3, R2, MinIO).
+  - Mail & Notifications: `Lyn\Mail\Mailer` + `Message` (SMTP STARTTLS/SSL, Resend/Postmark/Mailgun HTTP API, Log/Array transports, `.lyn` HTML component emails, `Mailer::queue()`, `Mailer::fake()`).
   - Validation: `validate($data, $rules)` returns only validated keys and throws `Lyn\Validation\ValidationError` (HTTP 422 `RpcError` with field errors).
-  - Auth, Rate Limiting & Middleware: `#[Auth]` / `#[Auth('ability')]` + `Lyn\Auth::attempt()/login()/logout()/user()/can()/issueToken()/impersonate()`, `Lyn\Auth\Session` (CSRF + flash), `#[RateLimit(max: 60, decaySeconds: 60)]`, `#[Middleware(MyMw::class)]`, `$app->use(new SecurityHeaders(), new Cors())`.
-  - Durable Job Queue & Progress: `dispatch('job', $payload)`, `Lyn\Queue\Queue::register()/dispatch()/work()/stats()/failed()/retry()`, `$job->progress($pct, $msg, $result)`, `job_progress($jobId)`, CLI `lyn queue:work|status|failed|retry`.
-  - Realtime `live()` Subscriptions: `Live::channel($pattern, $guard)` (auto-watches tables), `$rows = live(list_orders())` (auto-tracks queried tables & `where('id', ...)` row channels), explicit `live('channel', $initial)`, APCu zero-DB fast path, ETag 304, adaptive backoff, BroadcastChannel, and optional SSE Hub (`Live::useHub()`).
+  - Auth, OAuth 2.0 PKCE, Rate Limiting & Middleware: `#[Auth]` / `#[Auth('ability')]` + `Lyn\Auth::attempt()/login()/logout()/user()/can()/issueToken()/impersonate()`, `Lyn\Auth\OAuth` (GitHub, Google, Discord, Microsoft, custom OIDC with PKCE S256), `Lyn\Auth\Session` (CSRF + flash), `#[RateLimit(max: 60, decaySeconds: 60)]`, `#[Middleware(MyMw::class)]`, `$app->use(new SecurityHeaders(), new Cors())`.
+  - Durable Job Queue & Progress: `dispatch('job', $payload)`, `Lyn\Queue\Queue::register()/dispatch()/work()/stats()/failed()/retry()`, `$job->progress($pct, $msg, $result)`, `job_progress($jobId)` (reactive in `live()`), CLI `lyn queue:work|status|failed|retry`.
+  - Scheduled Cron Runner: `Lyn\Schedule\Schedule::call()/job()/command()` with 5-field cron expressions, overlap locks, CLI `lyn schedule:list|run|work`.
+  - Realtime `live()` Subscriptions: `Live::channel($pattern, $guard)` (auto-watches tables), `$rows = live(list_orders())` (auto-tracks queried tables & `where('id', ...)` row channels), explicit `live('channel', $initial)`, APCu zero-DB fast path, ETag 304, native SSE (`/_lyn/live?stream=1`), and scale-out **Redis** (`Live::useRedis()`) & **Mercure** (`Live::useMercure()`) transports.
   - Microservices & `--split` Mode: annotate functions with `#[Service('billing')]`, run `lyn serve --split [--replicas 2]` or `lyn split:plan`, auto-wired via `LYN_SERVICE` + `LYN_SPLIT_SERVICES` with signed JWT propagation, round-robin load balancing, and failover.
+  - Built-in LSP 3.17 & Testing: `lyn lsp` (stdio LSP server for VS Code, Neovim, Zed, Helix, PhpStorm); `Lyn\Testing\AppTester` (HTTP/RPC/multipart assertions) and `Lyn\Testing\BrowserSession` (headless Chrome E2E click, type, drag-and-drop, history `back()`).
   - Dev UI: `lyn serve` enables Lyn Studio at `/_lyn/studio` (Overview, Routes & RPC Playground, Auth & Middleware with Account Impersonation, Database & Migrations, Queue & Jobs Monitor, Request & SQL Profiler, Diagnostics) and a `.lyn`-mapped dev error page.
 - PHP function names ignore case: don't name a component after a PHP built-in or a function you import (`Time` vs `time()`, `Leaderboard` vs `use function ...\leaderboard`), and not after a reserved word (`New`, `List`, `Match`). `lyn check` reports these.
 - State and values captured by handlers must be JSON: scalars and arrays, no objects or closures.
@@ -75,10 +80,14 @@ Rules that matter when writing Lyn code:
 - [Pages and navigation](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/pages.md): file-based URLs, `#[Route]`, layouts, `Lyn\Page`, SPA navigation
 - [JSON endpoints](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/endpoints.md): `#[Route]` on a function, arguments, responses, errors
 - [Database, Migrations & ORM](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/database.md): `Db`, hardened `Query` builder, `Schema`, `Migrator`, and `Model` ORM
+- [Multipart File Uploads & Storage](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/uploads-and-storage.md): `UploadedFile`, `LocalDisk` signed URLs, pure-PHP AWS SigV4 `S3Disk` (S3/R2/MinIO), and reactive `call()` upload `$progress`
+- [Mail & Notifications](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/mail.md): `Mailer`, SMTP, Resend/Postmark/Mailgun HTTP API, `.lyn` component HTML emails, `Mailer::queue()`, `Mailer::fake()`
 - [Durable Job Queue & Progress](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/queue.md): `dispatch()`, `Queue`, `$job->progress()`, `job_progress()`, CLI workers, and Studio monitor
-- [Realtime live() Subscriptions](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/live.md): `Live::channel()`, `Live::watch()`, `live()`, APCu fast path, ETag 304, and SSE Hub upgrade
+- [Scheduled Tasks & Cron](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/schedule.md): `Schedule`, 5-field cron expressions, overlap locks, `lyn schedule:list|run|work`
+- [Realtime live() Subscriptions](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/live.md): `Live::channel()`, `Live::watch()`, `live()`, APCu fast path, native SSE, Redis & Mercure scale-out transports
 - [Microservices & --split Mode](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/microservices.md): `#[Service]`, `lyn serve --split --replicas 2`, `lyn split:plan`, round-robin failover, and isolated workers
-- [Config, Validation, Auth & Middleware](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/auth-and-middleware.md): `.env`, `validate()`, `Session`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`
+- [Config, Validation, Auth, OAuth 2.0 & Middleware](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/auth-and-middleware.md): `.env`, `validate()`, `Session`, `OAuth` PKCE, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`
+- [Testing & Browser E2E](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/testing.md): `AppTester` HTTP/RPC/multipart assertions and `BrowserSession` headless Chrome E2E tests
 - [Lyn Studio & Dev Error Page](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/studio.md): `/_lyn/studio` management UI (RPC playground, impersonation, middleware audit, DB/migrations, profiler)
 - [Context](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/context.md): request-wide values, state shared across islands, the bootstrap file
 - [Limits](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/limits.md): what Lyn doesn't do yet; read before a big build
@@ -87,15 +96,17 @@ Rules that matter when writing Lyn code:
 
 - [Lyn in Laravel](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/laravel.md): Blade `@lyn(...)`, pages as routes, middleware, validation, configuration
 - [Running Lyn without a framework](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/standalone.md): `public/index.php`, keeping server functions safe
-- [The lyn command](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/cli.md): `new`, `check`, `list`, `serve`, `migrate`, `make`, `make:model`, `make:migration`, `build`, `cache`, `compile`, `hmr`
+- [The lyn command](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/cli.md): `new`, `check`, `list`, `serve`, `migrate`, `queue:*`, `schedule:*`, `lsp`, `make`, `make:model`, `make:migration`, `build`, `cache`, `compile`, `hmr`
 - [Projects](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/projects.md): `lyn.json`, namespaces, cross-file checks
 
 ## Optional
 
 - [Lyn for large teams](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/teams.md): folder ownership, reviewing server functions, CI
 - [Hot reloading](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/hot-reloading.md): updates that keep state, the `lyn-hmr` binary
-- [Editor support](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/editors.md): the VS Code extension
+- [Editor support & LSP](https://raw.githubusercontent.com/lyn-framework/lyn/main/docs/editors.md): `lyn lsp` (Neovim, Zed, Helix, PhpStorm) and the VS Code extension
 - [DevTools extension](https://raw.githubusercontent.com/lyn-framework/lyn/main/devtools/README.md): a Lyn panel in the browser's DevTools (components, state, server calls, errors)
 - [Benchmarks](https://raw.githubusercontent.com/lyn-framework/lyn/main/bench/README.md): the same page in Lyn, Blade and Livewire
+- [Example: kanban](https://github.com/lyn-framework/lyn/tree/main/examples/kanban): SprintFlow — zero-JS Project Management & Drag-and-Drop Kanban showcase
+- [Example: roster](https://github.com/lyn-framework/lyn/tree/main/examples/roster): ShiftGrid — zero-JS Employee Shift Roster Management showcase
 - [Example: coop](https://github.com/lyn-framework/lyn/tree/main/examples/coop): a large app with pages, server functions and a JSON API
 - [Example: site](https://github.com/lyn-framework/lyn/tree/main/examples/site): a small shop

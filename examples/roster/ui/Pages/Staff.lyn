@@ -1,0 +1,281 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Pages;
+
+use Lyn\Page;
+use function Roster\Ui\Actions\current_persona;
+use function Roster\Ui\Actions\list_staff_directory;
+use function Roster\Ui\Actions\save_employee;
+use function Roster\Ui\Actions\toggle_employee_active;
+
+function Staff(string $dept = 'ALL', string $q = ''): mixed
+{
+    $user = current_persona();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isManager = in_array((string) ($user['role'] ?? ''), ['manager', 'lead'], true);
+
+    $dir = live(list_staff_directory());
+    $toast = context('toast', '');
+
+    $deptFilter = state(strtoupper($dept !== '' ? $dept : 'ALL'));
+    $search = state($q);
+
+    Page::title('Staff & Departments (' . count($dir['employees']) . ') — ShiftGrid');
+
+    $needle = strtolower(trim($search));
+    $filtered = array_values(array_filter(
+        $dir['employees'],
+        fn ($e) => ($deptFilter === 'ALL' || $e['dept_code'] === $deptFilter)
+            && ($needle === '' || str_contains(strtolower($e['name'] . ' ' . $e['title'] . ' ' . $e['skills']), $needle)),
+    ));
+
+    // Employee Editor Modal (Z-Index Manager)
+    $modalOpen = state(false);
+    $modalZ = state(z_index('modal'));
+    $eId = state(0);
+    $eName = state('');
+    $eEmail = state('');
+    $eDeptId = state((int) ($dir['departments'][0]['id'] ?? 1));
+    $eRole = state('staff');
+    $eTitle = state('');
+    $eRate = state(32.0);
+    $eMax = state(40);
+    $eSkills = state('');
+    $eErr = state('');
+    $eBusy = state(false);
+
+    $openAdd = () => {
+        $eId = 0;
+        $eName = '';
+        $eEmail = '';
+        $eDeptId = (int) ($dir['departments'][0]['id'] ?? 1);
+        $eRole = 'staff';
+        $eTitle = '';
+        $eRate = 32.0;
+        $eMax = 40;
+        $eSkills = '';
+        $eErr = '';
+        $modalZ = z_index_next('modal');
+        $modalOpen = true;
+    };
+
+    $openEdit = (array $emp) => {
+        $eId = (int) $emp['id'];
+        $eName = (string) $emp['name'];
+        $eEmail = (string) $emp['email'];
+        $eDeptId = (int) $emp['department_id'];
+        $eRole = (string) $emp['role'];
+        $eTitle = (string) $emp['title'];
+        $eRate = (float) $emp['hourly_rate'];
+        $eMax = (int) $emp['max_hours_week'];
+        $eSkills = (string) $emp['skills'];
+        $eErr = '';
+        $modalZ = z_index_next('modal');
+        $modalOpen = true;
+    };
+
+    $closeModal = () => {
+        z_index_release('modal', $modalZ);
+        $modalOpen = false;
+    };
+
+    $submitEmp = (e) => {
+        e.preventDefault();
+        $eBusy = true;
+        $eErr = '';
+        try {
+            save_employee($eId, $eName, $eEmail, $eDeptId, $eRole, $eTitle, $eRate, $eMax, $eSkills);
+            $dir = list_staff_directory();
+            $toast = $eId > 0 ? "Updated {$eName}." : "Added {$eName} to roster.";
+            $closeModal();
+        } catch (\Throwable $err) {
+            $eErr = $err->getMessage();
+        }
+        $eBusy = false;
+    };
+
+    $toggleEmp = (int $id) => {
+        try {
+            $active = toggle_employee_active($id);
+            $dir = list_staff_directory();
+            $toast = $active ? 'Employee reactivated.' : 'Employee deactivated.';
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    return (
+        <div
+            class="page"
+            onMount={() => {
+                $onPop = (e) => {
+                    if (e.detail.pathname !== '/staff') return;
+                    e.preventDefault();
+                    $deptFilter = strtoupper(e.detail.query['dept'] ?? 'ALL');
+                    $search = e.detail.query['q'] ?? '';
+                };
+                document.addEventListener('lyn:popstate', $onPop);
+                return fn () => document.removeEventListener('lyn:popstate', $onPop);
+            }}
+        >
+            <header class="page-head">
+                <div>
+                    <h1>Staff &amp; Departments</h1>
+                    <p class="muted">Utilization for week of {$dir['weekLabel']} · Skills, pay rates &amp; weekly hour caps</p>
+                </div>
+                {$isManager ? (
+                    <button type="button" class="btn btn-primary" onClick={$openAdd}>+ Add Employee</button>
+                ) : null}
+            </header>
+
+            <section class="dept-cards">
+                {array_map(fn ($d) => (
+                    <button
+                        key={$d['id']}
+                        type="button"
+                        class={['dept-card', 'active' => $deptFilter === $d['code']]}
+                        onClick={() => {
+                            $deptFilter = $deptFilter === $d['code'] ? 'ALL' : $d['code'];
+                            navigate('/staff' . ($deptFilter !== 'ALL' ? '?dept=' . urlencode($deptFilter) : ''), shallow: true);
+                        }}
+                    >
+                        <div class="row-between">
+                            <strong><span class="dot" style={['background' => $d['color']]}></span>{$d['name']}</strong>
+                            <span class="pill pill-subtle">{$d['code']}</span>
+                        </div>
+                        <div class="small muted">Min {$d['min_daily_staff']}/day · Budget ${number_format((float) $d['weekly_budget'], 0)}/wk</div>
+                    </button>
+                ), $dir['departments'])}
+            </section>
+
+            <div class="toolbar">
+                <input
+                    type="search"
+                    class="search-input"
+                    placeholder="Search staff by name, title, or skill (e.g. ACLS)..."
+                    value={$search}
+                    onInput={(e) => $search = e.target.value}
+                />
+                {$deptFilter !== 'ALL' ? (
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => { $deptFilter = 'ALL'; navigate('/staff', shallow: true); }}>
+                        Clear {$deptFilter} Filter
+                    </button>
+                ) : null}
+            </div>
+
+            <div class="staff-grid">
+                {array_map(fn ($emp) => (
+                    <article key={$emp['id']} class={['staff-card', 'inactive' => !$emp['active']]}>
+                        <div class="row-between">
+                            <div class="row-gap">
+                                <div class="avatar" style={['background' => $emp['dept_color']]}>
+                                    {strtoupper(substr($emp['name'], 0, 2))}
+                                </div>
+                                <div>
+                                    <strong>{$emp['name']}</strong>
+                                    <div class="small muted">{$emp['title']} · {$emp['dept_code']}</div>
+                                </div>
+                            </div>
+                            <span class={['pill', $emp['active'] ? 'pill-ok' : 'pill-subtle']}>
+                                {$emp['active'] ? strtoupper($emp['role']) : 'INACTIVE'}
+                            </span>
+                        </div>
+
+                        <div class="staff-stats">
+                            <div><span class="muted">Rate</span><strong>${number_format((float) $emp['hourly_rate'], 2)}/h</strong></div>
+                            <div><span class="muted">Cap</span><strong>{$emp['max_hours_week']}h/wk</strong></div>
+                            <div><span class="muted">Scheduled</span><strong>{$emp['week_hours']}h ({$emp['util_pct']}%)</strong></div>
+                        </div>
+
+                        <div class="progress-track">
+                            <div
+                                class={['progress-fill', 'fill-danger' => $emp['util_pct'] > 100]}
+                                style={['width' => min(100, $emp['util_pct']) . '%']}
+                            ></div>
+                        </div>
+
+                        <div class="skill-row">
+                            {array_map(fn ($sk) => <span key={$sk} class="pill pill-subtle">{$sk}</span>, $emp['skill_list'])}
+                        </div>
+
+                        {$isManager ? (
+                            <div class="row-between" style={['margin-top' => '10px']}>
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => $openEdit($emp)}>Edit Profile</button>
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => $toggleEmp($emp['id'])}>
+                                    {$emp['active'] ? 'Deactivate' : 'Reactivate'}
+                                </button>
+                            </div>
+                        ) : null}
+                    </article>
+                ), $filtered)}
+            </div>
+
+            {$modalOpen ? (
+                <div class="modal-backdrop" style={['z-index' => $modalZ]} onClick={$closeModal}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>{$eId > 0 ? 'Edit Employee' : 'Add Employee'}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={$closeModal}>×</button>
+                        </div>
+                        <form onSubmit={$submitEmp} class="stack">
+                            <div class="form-grid">
+                                <label class="field">
+                                    <span>Full Name</span>
+                                    <input type="text" value={$eName} onInput={(e) => $eName = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Work Email</span>
+                                    <input type="email" value={$eEmail} onInput={(e) => $eEmail = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={$eDeptId} onChange={(e) => $eDeptId = (int) e.target.value}>
+                                        {array_map(fn ($d) => <option key={$d['id']} value={$d['id']}>{$d['name']}</option>, $dir['departments'])}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Role</span>
+                                    <select value={$eRole} onChange={(e) => $eRole = e.target.value}>
+                                        <option value="staff">Staff</option>
+                                        <option value="lead">Lead</option>
+                                        <option value="manager">Manager</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Job Title</span>
+                                    <input type="text" value={$eTitle} onInput={(e) => $eTitle = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Hourly Rate (USD)</span>
+                                    <input type="number" step="0.5" min="10" value={$eRate} onInput={(e) => $eRate = (float) e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Max Hours / Week</span>
+                                    <input type="number" min="8" max="72" value={$eMax} onInput={(e) => $eMax = (int) e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Skills (comma-separated)</span>
+                                    <input type="text" value={$eSkills} onInput={(e) => $eSkills = e.target.value} placeholder="ACLS,Triage,EHR" />
+                                </label>
+                            </div>
+                            {$eErr !== '' ? <div class="alert alert-danger">{$eErr}</div> : null}
+                            <div class="modal-foot">
+                                <span></span>
+                                <div class="row-gap">
+                                    <button type="button" class="btn btn-ghost" onClick={$closeModal}>Cancel</button>
+                                    <button type="submit" class="btn btn-primary" disabled={$eBusy}>
+                                        {$eBusy ? 'Saving...' : 'Save Employee'}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}

@@ -1,0 +1,310 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Pages;
+
+use Lyn\Page;
+use function Kanban\Ui\Actions\assign_task_sprint;
+use function Kanban\Ui\Actions\create_sprint;
+use function Kanban\Ui\Actions\current_user;
+use function Kanban\Ui\Actions\dispatch_auto_balance;
+use function Kanban\Ui\Actions\load_sprints_overview;
+use function Kanban\Ui\Actions\process_kanban_jobs;
+use function Kanban\Ui\Actions\transition_sprint;
+
+function Sprints(string $project = 'SFL'): mixed
+{
+    $user = current_user();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isLead = in_array((string) ($user['role'] ?? ''), ['admin', 'lead'], true);
+
+    $data = live(load_sprints_overview($project));
+    $toast = context('toast', '');
+    $proj = $data['project'];
+    $projId = (int) ($proj['id'] ?? 1);
+    $projCode = (string) ($proj['code'] ?? 'SFL');
+    $activeSprintId = (int) ($data['activeSprintId'] ?? 0);
+
+    Page::title("Sprints & Backlog · {$projCode} — SprintFlow");
+
+    // Durable Queue Auto-Balancer wrapped in call() (zero async/await!)
+    [$balJob, $balStatus, $balErr, $balLoad, $runBalance] = call(
+        function () {
+            $d = dispatch_auto_balance($projId);
+            process_kanban_jobs(3);
+            return $d;
+        },
+        lazy: true,
+    );
+
+    // Drag-and-drop tasks between Sprints & Backlog!
+    $dragTaskId = state(0);
+    $dropSprintId = state(-1);
+
+    // New Sprint modal
+    $modalOpen = state(false);
+    $modalZ = state(z_index('modal'));
+    $sName = state('');
+    $sGoal = state('');
+    $sStart = state(date('Y-m-d'));
+    $sEnd = state(date('Y-m-d', strtotime('+14 days')));
+    $sErr = state('');
+
+    $moveToSprint = (int $taskId, int $targetSprintId) => {
+        $dragTaskId = 0;
+        $dropSprintId = -1;
+        if ($taskId <= 0) {
+            return;
+        }
+        try {
+            assign_task_sprint($taskId, $targetSprintId);
+            $data = load_sprints_overview($projCode);
+            $toast = $targetSprintId > 0 ? 'Task moved to sprint.' : 'Task returned to backlog.';
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $changeSprintStatus = (int $sprintId, string $status) => {
+        try {
+            $r = transition_sprint($sprintId, $status);
+            $data = load_sprints_overview($projCode);
+            $toast = $r['rolledOver'] > 0
+                ? "Sprint completed — {$r['rolledOver']} unfinished task(s) rolled over."
+                : "Sprint marked {$status}.";
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $openNewSprint = () => {
+        $sName = '';
+        $sGoal = '';
+        $sErr = '';
+        $modalZ = z_index_next('modal');
+        $modalOpen = true;
+    };
+
+    $closeModal = () => {
+        z_index_release('modal', $modalZ);
+        $modalOpen = false;
+    };
+
+    $submitSprint = (e) => {
+        e.preventDefault();
+        $sErr = '';
+        try {
+            create_sprint($projId, $sName, $sGoal, $sStart, $sEnd);
+            $data = load_sprints_overview($projCode);
+            $toast = "Created sprint '{$sName}'.";
+            $closeModal();
+        } catch (\Throwable $err) {
+            $sErr = $err->getMessage();
+        }
+    };
+
+    $doBalance = () => {
+        $runBalance();
+        $toast = 'Running durable Queue capacity auto-balancer...';
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={['background' => $proj['color'] ?? '#6366f1']}>{$projCode}</span>
+                        <h1>Sprints &amp; Backlog</h1>
+                    </div>
+                    <p class="muted">Drag tasks between sprints and backlog, start/complete cycles, or auto-balance capacity</p>
+                </div>
+
+                <div class="head-actions">
+                    {array_map(fn ($p) => (
+                        <a key={$p['id']} href={'/sprints?project=' . urlencode($p['code'])} class={['chip', 'active' => $p['code'] === $projCode]}>
+                            {$p['code']}
+                        </a>
+                    ), $data['projects'])}
+                    {$isLead ? (
+                        <>
+                            <button type="button" class="btn btn-ghost" onClick={$doBalance} disabled={$balLoad}>
+                                {$balLoad ? '⚡ Balancing...' : '⚡ Auto-Balance Unassigned'}
+                            </button>
+                            <button type="button" class="btn btn-primary" onClick={$openNewSprint}>+ New Sprint</button>
+                        </>
+                    ) : null}
+                </div>
+            </header>
+
+            {$balStatus === 'success' && isset($balJob['jobId']) ? (
+                <div class="alert alert-ok row-between">
+                    <span>Auto-balance job <strong>#{$balJob['jobId']}</strong> finished!</span>
+                    <div class="row-gap">
+                        <button type="button" class="btn btn-sm btn-ghost" onClick={() => $data = load_sprints_overview($projCode)}>↻ Refresh</button>
+                        <a href={'/jobs/' . $balJob['jobId']} class="btn btn-sm btn-primary">View Job Report →</a>
+                    </div>
+                </div>
+            ) : null}
+            {$balErr !== null ? <div class="alert alert-danger">{$balErr}</div> : null}
+
+            <div class="sprint-stack">
+                {array_map(fn ($s) => (
+                    <section
+                        key={$s['id']}
+                        class={['panel', 'drop-target' => $dropSprintId === $s['id'] && $dragTaskId > 0]}
+                        onDragOver={(e) => { e.preventDefault(); if ($dropSprintId !== $s['id']) { $dropSprintId = $s['id']; } }}
+                        onDrop={(e) => {
+                            e.preventDefault();
+                            $tid = $dragTaskId > 0 ? $dragTaskId : (int) (e.dataTransfer ? e.dataTransfer.getData('text/plain') : 0);
+                            $moveToSprint($tid, $s['id']);
+                        }}
+                    >
+                        <div class="row-between">
+                            <div>
+                                <div class="row-gap">
+                                    <h2>{$s['name']}</h2>
+                                    <span class={['pill', 'pill-' . $s['status']]}>{strtoupper($s['status'])}</span>
+                                </div>
+                                <p class="small muted">{$s['start_date']} → {$s['end_date']} · {$s['goal']}</p>
+                            </div>
+                            <div class="row-gap">
+                                <span class="small"><strong>{$s['done_pts']}/{$s['total_pts']} pts</strong> ({$s['pct']}%)</span>
+                                {$isLead && $s['status'] === 'planned' ? (
+                                    <button type="button" class="btn btn-sm btn-primary" onClick={() => $changeSprintStatus($s['id'], 'active')}>
+                                        Start Sprint
+                                    </button>
+                                ) : null}
+                                {$isLead && $s['status'] === 'active' ? (
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => $changeSprintStatus($s['id'], 'completed')}>
+                                        Complete Sprint
+                                    </button>
+                                ) : null}
+                            </div>
+                        </div>
+
+                        <div class="progress-track">
+                            <div class="progress-fill" style={['width' => $s['pct'] . '%']}></div>
+                        </div>
+
+                        <div class="sprint-rows">
+                            {count($s['tasks']) === 0 ? <div class="small muted">Drop tasks here to schedule into this sprint.</div> : null}
+                            {array_map(fn ($t) => (
+                                <div
+                                    key={$t['id']}
+                                    draggable="true"
+                                    class={['sprint-row', 'row-done' => $t['is_done']]}
+                                    onDragStart={(e) => {
+                                        $dragTaskId = $t['id'];
+                                        if (e.dataTransfer) {
+                                            e.dataTransfer.setData('text/plain', (string) $t['id']);
+                                        }
+                                    }}
+                                    onDragEnd={() => { $dragTaskId = 0; $dropSprintId = -1; }}
+                                >
+                                    <div class="row-gap">
+                                        <span class={['prio-dot', 'prio-' . $t['priority']]}></span>
+                                        <span class="task-code">{$t['code']}</span>
+                                        <span>{$t['title']}</span>
+                                    </div>
+                                    <div class="row-gap">
+                                        <span class="pts-pill">{$t['story_points']}pt</span>
+                                        <span class="small muted">{$t['assignee_name']}</span>
+                                        <button type="button" class="btn btn-sm btn-ghost" onClick={() => $moveToSprint($t['id'], 0)}>
+                                            → Backlog
+                                        </button>
+                                    </div>
+                                </div>
+                            ), $s['tasks'])}
+                        </div>
+                    </section>
+                ), $data['sprints'])}
+
+                <section
+                    class={['panel', 'drop-target' => $dropSprintId === 0 && $dragTaskId > 0]}
+                    onDragOver={(e) => { e.preventDefault(); if ($dropSprintId !== 0) { $dropSprintId = 0; } }}
+                    onDrop={(e) => {
+                        e.preventDefault();
+                        $tid = $dragTaskId > 0 ? $dragTaskId : (int) (e.dataTransfer ? e.dataTransfer.getData('text/plain') : 0);
+                        $moveToSprint($tid, 0);
+                    }}
+                >
+                    <div class="row-between">
+                        <h2>Product Backlog ({count($data['backlog'])})</h2>
+                        <span class="small muted">Drag into any sprint above or click + Active Sprint</span>
+                    </div>
+                    <div class="sprint-rows">
+                        {count($data['backlog']) === 0 ? <div class="small muted">Backlog is empty!</div> : null}
+                        {array_map(fn ($t) => (
+                            <div
+                                key={$t['id']}
+                                draggable="true"
+                                class="sprint-row"
+                                onDragStart={(e) => {
+                                    $dragTaskId = $t['id'];
+                                    if (e.dataTransfer) {
+                                        e.dataTransfer.setData('text/plain', (string) $t['id']);
+                                    }
+                                }}
+                                onDragEnd={() => { $dragTaskId = 0; $dropSprintId = -1; }}
+                            >
+                                <div class="row-gap">
+                                    <span class={['prio-dot', 'prio-' . $t['priority']]}></span>
+                                    <span class="task-code">{$t['code']}</span>
+                                    <span>{$t['title']}</span>
+                                </div>
+                                <div class="row-gap">
+                                    <span class="pts-pill">{$t['story_points']}pt</span>
+                                    <span class="small muted">{$t['assignee_name']}</span>
+                                    {$activeSprintId > 0 ? (
+                                        <button type="button" class="btn btn-sm btn-primary" onClick={() => $moveToSprint($t['id'], $activeSprintId)}>
+                                            + Active Sprint
+                                        </button>
+                                    ) : null}
+                                </div>
+                            </div>
+                        ), $data['backlog'])}
+                    </div>
+                </section>
+            </div>
+
+            {$modalOpen ? (
+                <div class="modal-backdrop" style={['z-index' => $modalZ]} onClick={$closeModal}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>Plan New Sprint</h2>
+                            <button type="button" class="icon-btn" onClick={$closeModal}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={$submitSprint}>
+                            <label class="field">
+                                <span>Sprint Name</span>
+                                <input type="text" value={$sName} onInput={(e) => $sName = e.target.value} placeholder="Sprint 16 · Mobile Push" required />
+                            </label>
+                            <label class="field">
+                                <span>Sprint Goal</span>
+                                <input type="text" value={$sGoal} onInput={(e) => $sGoal = e.target.value} placeholder="Ship key milestone..." />
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span>Start Date</span>
+                                    <input type="date" value={$sStart} onInput={(e) => $sStart = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>End Date</span>
+                                    <input type="date" value={$sEnd} onInput={(e) => $sEnd = e.target.value} required />
+                                </label>
+                            </div>
+                            {$sErr !== '' ? <div class="alert alert-danger">{$sErr}</div> : null}
+                            <div class="row-between">
+                                <button type="button" class="btn btn-ghost" onClick={$closeModal}>Cancel</button>
+                                <button type="submit" class="btn btn-primary">Create Sprint</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}

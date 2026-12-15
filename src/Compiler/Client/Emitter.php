@@ -79,6 +79,9 @@ final class Emitter
     /** Whether compiled browser expressions called Page::path() (island subscribes to lyn:navigated). */
     private bool $usesPagePath = false;
 
+    /** Whether the most recently compiled lambda became async (calls server functions). */
+    private bool $lastLambdaAsync = false;
+
     public function __construct(
         private readonly ClientEnv $env,
         private readonly ?ComponentDefinition $component,
@@ -130,6 +133,10 @@ final class Emitter
     public function handler(JsxExprNode $expr, Scope $scope, string $attrName, ?string $rowParamJs = null, ?string $rowParamName = null): string
     {
         $ast = $this->parse($expr)->parseExpressionOnly();
+        if ($ast['k'] === 'var' && $this->component !== null && isset($this->component->callTriggers[$ast['name']])) {
+            $idx = $this->component->callTriggers[$ast['name']];
+            return '(s, p, e) => { s.__call(' . $idx . '); }';
+        }
         if ($ast['k'] === 'var' && $this->component !== null && $this->component->browser && in_array($ast['name'], $this->component->paramNames, true)) {
             return 'p.' . $ast['name']; // a handler prop, passed on (__pe.c() makes it call its owner's handler)
         }
@@ -179,6 +186,62 @@ final class Emitter
             }
             $body = $this->withLets($frame, $lines, 1);
             return ($frame->async ? 'async ' : '') . "(s, p, {$eventJs}{$extraParam}) => {\n" . implode("\n", $body) . "\n}";
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
+    /**
+     * Compiles the callback of `[$data, $status, $error, $loading, $run] = call(($a, $b) => ...)` into
+     * `[async] (s, p, ...params) => { ... }`.
+     */
+    public function callCallback(string $code, int $templateOffset): string
+    {
+        $map = $this->env->templateToSource;
+        $ast = (new Parser($code, static fn (int $pos): int => $map($templateOffset + $pos)))->parseExpressionOnly();
+        if ($ast['k'] !== 'lambda') {
+            throw new CompileError('Expected a callback function in call()', $ast['p']);
+        }
+        $this->jsxStack[] = $this->env->topNodes;
+        $frame = $this->pushFrame('handler', true);
+        try {
+            $inner = new Scope();
+            $frame->letScope = $inner;
+            $paramList = ['s', 'p'];
+            foreach ($ast['params'] as $param) {
+                $jsName = Scope::phpVar($param['name']);
+                $inner->declare($param['name'], 'php', $jsName);
+                $paramStr = ($param['variadic'] ? '...' : '') . $jsName;
+                if ($param['default'] !== null) {
+                    [$defJs] = $this->expr($param['default'], $inner);
+                    $paramStr .= ' = ' . $defJs;
+                }
+                $paramList[] = $paramStr;
+            }
+            if ($ast['stmts'] !== null) {
+                $lines = $this->statements($ast['stmts'], $inner, 1);
+            } else {
+                [$valJs] = $this->expr($ast['expr'], $inner);
+                $lines = ['  ' . $this->mark($ast['expr']['p']) . 'return ' . $valJs . ';'];
+            }
+            $body = $this->withLets($frame, $lines, 1);
+            return ($frame->async ? 'async ' : '') . '(' . implode(', ', $paramList) . ") => {\n" . implode("\n", $body) . "\n}";
+        } finally {
+            array_pop($this->frames);
+            array_pop($this->jsxStack);
+        }
+    }
+
+    /** Compiles a URL or option expression inside call(...) into a JS expression using s and p. */
+    public function callExpr(string $code, int $templateOffset): string
+    {
+        $map = $this->env->templateToSource;
+        $ast = (new Parser($code, static fn (int $pos): int => $map($templateOffset + $pos)))->parseExpressionOnly();
+        $this->jsxStack[] = $this->env->topNodes;
+        $this->pushFrame('render', false);
+        try {
+            return $this->expr($ast, new Scope())[0];
         } finally {
             array_pop($this->frames);
             array_pop($this->jsxStack);
@@ -706,7 +769,7 @@ final class Emitter
                 [$obj] = $this->expr($n['obj'], $scope, $opt);
                 return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
             case 'call':
-                return $this->call($n, $scope, $awaited);
+                return $this->call($n, $scope);
             case 'scall':
                 return $this->staticCall($n, $scope);
             case 'mcall':
@@ -714,11 +777,25 @@ final class Emitter
                 return $this->methodCall($n, $scope, $opt);
             case 'ccall':
                 $this->rowImpure();
+                if ($n['callee']['k'] === 'var' && $this->component !== null && isset($this->component->callTriggers[$n['callee']['name']])) {
+                    if ($this->mode() !== 'handler') {
+                        throw new CompileError("\${$n['callee']['name']}() can only be called in event handlers", $n['p']);
+                    }
+                    $idx = $this->component->callTriggers[$n['callee']['name']];
+                    $args = $this->plainArgs($n['args'], $scope, "\${$n['callee']['name']}()");
+                    return ['s.__call(' . $idx . ($args !== '' ? ', ' . $args : '') . ')', 'any'];
+                }
                 [$callee] = $this->expr($n['callee'], $scope);
                 if ($n['callee']['k'] === 'lambda') {
                     $callee = '(' . $callee . ')';
                 }
-                return [$callee . '(' . $this->plainArgs($n['args'], $scope, 'this call') . ')', 'any'];
+                $callJs = $callee . '(' . $this->plainArgs($n['args'], $scope, 'this call') . ')';
+                if ($n['callee']['k'] === 'var' && $scope->isAsync($n['callee']['name'])) {
+                    $this->frame()->async = true;
+                    $this->frame()->waits ??= ['$' . $n['callee']['name'] . '() runs on the server, and', $n['p']];
+                    return ["(await {$callJs})", 'any'];
+                }
+                return [$callJs, 'any'];
             case 'not':
                 [$js, $type] = $this->expr($n['x'], $scope);
                 return ['(!' . $this->toBool($js, $type) . ')', 'bool'];
@@ -767,14 +844,6 @@ final class Emitter
                 return [$this->lambda($n, $scope), 'any'];
             case 'match':
                 return $this->match($n, $scope);
-            case 'await':
-                if ($this->mode() !== 'handler') {
-                    throw new CompileError("'await' can only be used in event handlers", $n['p']);
-                }
-                $this->frame()->async = true;
-                $this->frame()->waits ??= ["'await'", $n['p']];
-                [$js] = $this->expr($n['x'], $scope, awaited: true);
-                return ["(await {$js})", 'any'];
             case 'jsx':
                 if ($this->mode() === 'handler') {
                     throw new CompileError('JSX cannot be used inside an event handler; render markup from state instead', $n['p']);
@@ -867,6 +936,12 @@ final class Emitter
         if (isset($c->states[$name])) {
             $this->rowRead('s.' . $name);
             return ['s.' . $name, 'any'];
+        }
+        if (isset($c->callTriggers[$name])) {
+            throw new CompileError(
+                "\${$name} is a call() trigger and can only be called in event handlers, as in onClick={() => \${$name}()}",
+                $pos,
+            );
         }
         if (isset($c->derived[$name])) {
             return $this->inlineDerived($name, $pos);
@@ -1140,6 +1215,9 @@ final class Emitter
                 if (($scope->lookup($root['name'])['kind'] ?? null) === 'php') {
                     $keysJs = '[' . implode(', ', array_map(fn (array $k): string => $this->expr($k, $scope)[0], $keys)) . ']';
                     $target = $this->target($targetNode, $scope, 'assign to');
+        if ($op === '=' && $targetNode['k'] === 'var' && $n['value']['k'] === 'lambda' && $this->lastLambdaAsync) {
+            $scope->owner($targetNode['name'])?->markAsync($targetNode['name']);
+        }
                     $item = match ($op) {
                         '=' => $this->lastUse($n['value'], $scope) ? $value : $this->copied($value, $vType, $n['value'], $scope),
                         '??=' => $this->copied($value, $vType, $n['value'], $scope),
@@ -1153,6 +1231,9 @@ final class Emitter
         }
 
         $target = $this->target($targetNode, $scope, 'assign to');
+        if ($op === '=' && $targetNode['k'] === 'var' && $n['value']['k'] === 'lambda' && $this->lastLambdaAsync) {
+            $scope->owner($targetNode['name'])?->markAsync($targetNode['name']);
+        }
 
         $js = match ($op) {
             '=' => "{$target} = " . ($stmt && $this->lastUse($n['value'], $scope) ? $value : $this->copied($value, $vType, $n['value'], $scope)),
@@ -1344,6 +1425,7 @@ final class Emitter
                 [$what, $at] = $frame->waits;
                 throw new CompileError("{$what} a handler waits for it, but a function given to a PHP function (array_map(), usort()...) is called at once and can't wait: call it before, outside that function, and use its result", $at);
             }
+            $this->lastLambdaAsync = $frame->async;
             $js = ($frame->async ? 'async ' : '') . $js;
             if ($captured === []) {
                 return $js;
@@ -1668,7 +1750,7 @@ final class Emitter
      * @param array<string, mixed> $n
      * @return array{0: string, 1: string}
      */
-    private function call(array $n, Scope $scope, bool $awaited): array
+    private function call(array $n, Scope $scope): array
     {
         $written = $n['name'];
         $name = ltrim($written, '\\');
@@ -1681,7 +1763,7 @@ final class Emitter
                 throw new CompileError("{$symbol->shortName()} is a component; render it with <{$symbol->shortName()} /> in markup instead of calling it", $n['p']);
             }
             if ($this->mode() === 'handler') {
-                return $this->serverCall($n, $symbol, $scope, $awaited);
+                return $this->serverCall($n, $symbol, $scope);
             }
             // In markup, a function that can't run in the browser runs on the server (a helper being compiled
             // to JS can't wait for it: then that helper runs on the server too)
@@ -1739,6 +1821,9 @@ final class Emitter
         if ($lower === 'state' || $lower === 'usestate' || $lower === 'context') {
             $fn = $lower === 'context' ? 'context' : 'state';
             throw new CompileError("{$fn}() can only be used as \$name = {$fn}(...) at the top level of a component", $n['p']);
+        }
+        if ($lower === 'call') {
+            throw new CompileError('call() can only be used as [$data, $status, $error, $loading, $run] = call(...) at the top level of a component', $n['p']);
         }
 
         $hint = match ($this->mode()) {
@@ -1820,13 +1905,13 @@ final class Emitter
      * @param array<string, mixed> $n
      * @return array{0: string, 1: string}
      */
-    private function serverCall(array $n, Symbol $fn, Scope $scope, bool $awaited): array
+    private function serverCall(array $n, Symbol $fn, Scope $scope): array
     {
         $this->env->markServerCall($fn, $n['p']);
         $this->frame()->async = true;
         $this->frame()->waits ??= [$fn->shortName() . '() runs on the server, and', $n['p']];
         $call = 'window.__lyn.callServer(' . self::json($fn->fqn) . ', ' . $this->serverArgs($n, $fn, $scope) . ')';
-        return [$awaited ? $call : "(await {$call})", 'any'];
+        return ["(await {$call})", 'any'];
     }
 
     /**

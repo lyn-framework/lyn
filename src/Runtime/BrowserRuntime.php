@@ -22,7 +22,7 @@ use InvalidArgumentException;
 final class BrowserRuntime
 {
     public const PARTS = ['nav', 'hmr'];
-    public const MODULES = ['blocks', 'components', 'context', 'live', 'server'];
+    public const MODULES = ['blocks', 'components', 'context', 'live', 'call', 'server'];
 
     private static ?string $frozenCacheDir = null;
 
@@ -92,6 +92,7 @@ final class BrowserRuntime
         'components' => '/__pe\.c\(/',
         'context' => '/\bcontext: ?\{/',
         'live' => '/\blive: ?true\b/',
+        'call' => '/\bcalls: ?\[/',
         'server' => '/__lyn\.(?:callServer|serverValue)\(/',
     ];
 

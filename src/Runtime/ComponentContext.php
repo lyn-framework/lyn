@@ -150,6 +150,26 @@ final class ComponentContext
         return $result;
     }
 
+    /**
+     * Initializes reactive state slots for `[$data, $status, $error, $loading, $run] = call(...)`.
+     * External calls never execute during SSR; the browser runtime (`runtime/call.js`) runs them on mount or trigger.
+     *
+     * @param array{data?: string, status?: string, error?: string, loading?: string} $vars
+     * @param array<string, mixed> $captures
+     * @return array{0: mixed, 1: string, 2: null, 3: bool, 4: \Closure}
+     */
+    public function call(array $vars, mixed $initial = null, array $captures = []): array
+    {
+        $this->interactive = true;
+        $this->capture($captures);
+        $data = isset($vars['data']) ? $this->state($vars['data'], $initial) : $initial;
+        $status = isset($vars['status']) ? $this->state($vars['status'], 'idle') : 'idle';
+        $error = isset($vars['error']) ? $this->state($vars['error'], null) : null;
+        $loading = isset($vars['loading']) ? $this->state($vars['loading'], false) : false;
+        $progress = isset($vars['progress']) ? $this->state($vars['progress'], 0) : 0;
+        return [$data, $status, $error, $loading, static fn (mixed ...$args): mixed => null, $progress];
+    }
+
     /** Marks an element that has event handlers or reactive attributes; returns its data-pe-e value. */
     public function element(int $id, array $captures = []): string
     {

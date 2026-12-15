@@ -1,0 +1,41 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Components;
+
+function JobProgressBar(int $jobId, string $label = 'Background Job'): mixed
+{
+    $snap = live("job:{$jobId}", job_progress($jobId));
+    $pct = (int) ($snap['progress'] ?? 0);
+    $state = (string) ($snap['status'] ?? 'pending');
+    $msg = (string) ($snap['message'] ?? 'Queued...');
+    $downloadUrl = is_array($snap['result'] ?? null) ? ($snap['result']['downloadUrl'] ?? null) : null;
+    $details = is_array($snap['result'] ?? null) && is_array($snap['result']['details'] ?? null)
+        ? $snap['result']['details']
+        : [];
+
+    return (
+        <div class={['job-card', 'job-' . $state]}>
+            <div class="job-head">
+                <strong>{$label} #{$jobId}</strong>
+                <span class={['pill', 'pill-' . $state]}>{strtoupper($state)} · {$pct}%</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" style={['width' => $pct . '%']}></div>
+            </div>
+            <p class="job-msg">{$msg}</p>
+            {$state === 'failed' && ($snap['error'] ?? null) !== null
+                ? <p class="err-text">{$snap['error']}</p>
+                : null}
+            {$downloadUrl !== null
+                ? <a class="btn btn-primary btn-sm" href={$downloadUrl} data-reload>Download Payroll CSV</a>
+                : null}
+            {count($details) > 0 ? (
+                <ul class="job-details">
+                    {array_map(fn ($line) => <li>{$line}</li>, $details)}
+                </ul>
+            ) : null}
+        </div>
+    );
+}

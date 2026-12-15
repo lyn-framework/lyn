@@ -41,9 +41,9 @@ function CoreMount(): mixed
     $node = state(null);
     return <div>
         <p class="plain" onMount={(el) => { $log[] = 'plain'; }}>a</p>
-        <p class="async" onMount={async (el) => { $log[] = 'async'; return fn() => $log[] = 'async gone'; }}>b</p>
+        <p class="async" onMount={(el) => { return Promise.resolve().then(() => { $log[] = 'async'; return fn() => $log[] = 'async gone'; }); }}>b</p>
         <p class="bad" onMount={(el) => { return fn() => throw new \RuntimeException('cleanup failed'); }}>c</p>
-        <p class="fails" onMount={async (el) => { throw new \RuntimeException('mount failed'); }}>f</p>
+        <p class="fails" onMount={(el) => { return Promise.reject(new \RuntimeException('mount failed')); }}>f</p>
         <p class="node" onMount={(el) => { $node = el; }}>{$node ? 'has node' : 'none'}</p>
         <p class="log">{implode(',', $log)}</p>
     </div>;
@@ -56,7 +56,7 @@ function CoreErrors(): mixed
     return <div title={$s + 1}>
         <p class="m">{match($s) { '1' => 'one', '2' => 'two' }}</p>
         <button class="bad" onClick={() => $s = 'abc'}>bad</button>
-        <button class="later" onClick={async () => { throw new \RuntimeException('later'); }}>later</button>
+        <button class="later" onClick={() => { return Promise.reject(new \RuntimeException('later')); }}>later</button>
         <button class="raise" onClick={() => $s = $none ?? throw new \LogicException('no value')}>raise</button>
     </div>;
 }

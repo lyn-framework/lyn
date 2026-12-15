@@ -73,13 +73,13 @@ function ImportWidget(): mixed
     $jobId = state(0);
     $status = state(null);
 
-    $start = async () => {
-        $jobId = await start_import('customers.csv');
+    $start = () => {
+        $jobId = start_import('customers.csv');
     };
 
-    $refresh = async () => {
+    $refresh = () => {
         if ($jobId > 0) {
-            $status = await get_export_progress($jobId);
+            $status = get_export_progress($jobId);
         }
     };
 

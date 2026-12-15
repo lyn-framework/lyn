@@ -1,0 +1,767 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Pages;
+
+use Lyn\Page;
+use function Roster\Ui\Actions\claim_open_shift;
+use function Roster\Ui\Actions\copy_previous_week;
+use function Roster\Ui\Actions\current_persona;
+use function Roster\Ui\Actions\delete_shift;
+use function Roster\Ui\Actions\dispatch_auto_schedule;
+use function Roster\Ui\Actions\list_week_roster;
+use function Roster\Ui\Actions\preview_shift_conflicts;
+use function Roster\Ui\Actions\process_queued_jobs;
+use function Roster\Ui\Actions\publish_week;
+use function Roster\Ui\Actions\save_shift;
+
+/** Pure helper compiled to JS so the browser can match holiday badges by ISO date. */
+function holiday_for_date(array $holidays, string $isoDate): ?string
+{
+    foreach ($holidays as $h) {
+        if (($h['date'] ?? '') === $isoDate) {
+            return (string) ($h['localName'] ?? $h['name'] ?? 'Holiday');
+        }
+    }
+    return null;
+}
+
+function Index(string $week = '', string $dept = 'ALL', string $q = '', string $view = 'grid'): mixed
+{
+    $user = current_persona();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isManager = in_array((string) ($user['role'] ?? ''), ['manager', 'lead'], true);
+
+    // 1. Live DB subscription: auto-tracks shifts, employees, departments, time_off
+    $roster = live(list_week_roster($week));
+    $toast = context('toast', '');
+
+    $weekIso = (string) $roster['week'];
+    $weekLabel = (string) $roster['weekLabel'];
+    $year = (int) $roster['year'];
+    $prevWeek = (string) $roster['prevWeek'];
+    $nextWeek = (string) $roster['nextWeek'];
+    $days = $roster['days'];
+    $departments = $roster['departments'];
+
+    // Filter state synced with URL via shallow SPA navigation
+    $deptFilter = state(strtoupper($dept !== '' ? $dept : 'ALL'));
+    $search = state($q);
+    $activeView = state($view === 'coverage' ? 'coverage' : 'grid');
+    $country = state('US');
+
+    // Reactive Page::title(): updates automatically as open shifts or filters change
+    $openTotal = (int) ($roster['summary']['open'] ?? 0);
+    $deptTag = $deptFilter !== 'ALL' ? " · {$deptFilter}" : '';
+    Page::title(($openTotal > 0 ? "({$openTotal} open) " : '') . "Roster {$weekLabel}{$deptTag} — ShiftGrid");
+
+    // 2. Reactive call() wrappers (ZERO async/await!)
+    [$forecast, $fStatus, $fErr, $fLoad, $reloadForecast] = call(
+        '/api/roster/forecast?week=' . urlencode($weekIso),
+        initial: [],
+    );
+
+    [$holidays, $hStatus, $hErr, $hLoad, $reloadHolidays] = call(
+        '/api/holidays?year=' . $year . '&country=' . urlencode($country),
+        initial: [],
+    );
+
+    // Optional live cross-origin call to external public holiday API (Nager.Date)
+    [$extHolidays, $extStatus, $extErr, $extLoad, $syncExternal] = call(
+        'https://date.nager.at/api/v3/PublicHolidays/' . $year . '/' . urlencode($country),
+        initial: [],
+        lazy: true,
+    );
+
+    // Durable Queue Auto-Fill Open Shifts wrapped in call() (zero async/await!)
+    [$autoJob, $autoStatus, $autoErr, $autoLoading, $runAutoFill] = call(
+        function () {
+            $d = dispatch_auto_schedule($weekIso);
+            process_queued_jobs(3);
+            return $d;
+        },
+        lazy: true,
+    );
+
+    // Active holidays: prefer external Nager.Date sync once loaded, otherwise local /api/holidays
+    $activeHolidays = count($extHolidays) > 0 ? $extHolidays : $holidays;
+
+    // Derived filtered employee rows
+    $needle = strtolower(trim($search));
+    $visibleEmployees = array_values(array_filter(
+        $roster['employees'],
+        fn ($e) => ($deptFilter === 'ALL' || $e['dept_code'] === $deptFilter)
+            && ($needle === '' || str_contains(strtolower($e['name'] . ' ' . $e['title'] . ' ' . $e['skills']), $needle)),
+    ));
+
+    // Shift Editor Modal state + Z-Index Layer Manager
+    $modalOpen = state(false);
+    $modalZ = state(z_index('modal'));
+    $editId = state(0);
+    $editEmpId = state(0);
+    $editDeptId = state((int) ($departments[0]['id'] ?? 1));
+    $editDate = state((string) ($days[0]['date'] ?? $weekIso));
+    $editStart = state('08:00');
+    $editEnd = state('16:30');
+    $editBreak = state(30);
+    $editType = state('morning');
+    $editStatus = state('draft');
+    $editNotes = state('');
+    $modalError = state('');
+    $modalSaving = state(false);
+    $conflictInfo = state(['hard' => [], 'warnings' => [], 'hours' => 8.0]);
+
+    $syncUrl = (string $d, string $sq, string $v, bool $replace = false) => {
+        $url = '/?week=' . urlencode($weekIso);
+        if ($d !== 'ALL') {
+            $url = $url . '&dept=' . urlencode($d);
+        }
+        if (trim($sq) !== '') {
+            $url = $url . '&q=' . urlencode(trim($sq));
+        }
+        if ($v !== 'grid') {
+            $url = $url . '&view=' . urlencode($v);
+        }
+        if ($replace) {
+            navigate($url, shallow: true, replace: true);
+        } else {
+            navigate($url, shallow: true);
+        }
+    };
+
+    $runConflictPreview = (int $empId, string $dt, string $st, string $en, int $brk, int $ign) => {
+        $conflictInfo = preview_shift_conflicts($empId, $dt, $st, $en, $brk, $ign);
+    };
+
+    $openNewModal = (int $empId, int $deptId, string $dt) => {
+        $editId = 0;
+        $editEmpId = $empId;
+        $editDeptId = $deptId > 0 ? $deptId : (int) ($departments[0]['id'] ?? 1);
+        $editDate = $dt;
+        $editStart = '08:00';
+        $editEnd = '16:30';
+        $editBreak = 30;
+        $editType = 'morning';
+        $editStatus = $empId > 0 ? 'draft' : 'open';
+        $editNotes = '';
+        $modalError = '';
+        $modalZ = z_index_next('modal');
+        $modalOpen = true;
+        $conflictInfo = preview_shift_conflicts($empId, $dt, '08:00', '16:30', 30, 0);
+    };
+
+    $openEditModal = (array $s) => {
+        $editId = (int) $s['id'];
+        $editEmpId = (int) $s['employee_id'];
+        $editDeptId = (int) $s['department_id'];
+        $editDate = (string) $s['work_date'];
+        $editStart = (string) $s['start_time'];
+        $editEnd = (string) $s['end_time'];
+        $editBreak = (int) $s['break_mins'];
+        $editType = (string) $s['shift_type'];
+        $editStatus = (string) $s['status'];
+        $editNotes = (string) $s['notes'];
+        $modalError = '';
+        $modalZ = z_index_next('modal');
+        $modalOpen = true;
+        $conflictInfo = preview_shift_conflicts($editEmpId, $editDate, $editStart, $editEnd, $editBreak, $editId);
+    };
+
+    $closeModal = () => {
+        z_index_release('modal', $modalZ);
+        $modalOpen = false;
+        $modalError = '';
+    };
+
+    $submitShift = (e) => {
+        e.preventDefault();
+        $modalSaving = true;
+        $modalError = '';
+        try {
+            $res = save_shift(
+                $editId,
+                $editEmpId,
+                $editDeptId,
+                $editDate,
+                $editStart,
+                $editEnd,
+                $editBreak,
+                $editType,
+                $editStatus,
+                $editNotes,
+            );
+            $roster = list_week_roster($weekIso);
+            $reloadForecast();
+            $warnTxt = count($res['warnings']) > 0 ? ' (with compliance warning)' : '';
+            $toast = ($editId > 0 ? 'Shift updated' : 'Shift scheduled') . $warnTxt;
+            $closeModal();
+        } catch (\Throwable $err) {
+            $modalError = $err->getMessage();
+        }
+        $modalSaving = false;
+    };
+
+    $removeShift = () => {
+        if ($editId <= 0) {
+            return;
+        }
+        $modalSaving = true;
+        try {
+            delete_shift($editId);
+            $roster = list_week_roster($weekIso);
+            $reloadForecast();
+            $toast = 'Shift deleted.';
+            $closeModal();
+        } catch (\Throwable $err) {
+            $modalError = $err->getMessage();
+        }
+        $modalSaving = false;
+    };
+
+    $doPublish = () => {
+        try {
+            $cnt = publish_week($weekIso);
+            $roster = list_week_roster($weekIso);
+            $reloadForecast();
+            $toast = $cnt > 0 ? "Published {$cnt} draft shift(s) for {$weekLabel}." : 'No draft shifts to publish.';
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $doCopyPrev = () => {
+        try {
+            $r = copy_previous_week($weekIso);
+            $roster = list_week_roster($weekIso);
+            $reloadForecast();
+            $toast = "Copied {$r['copied']} shift(s) from previous week" . ($r['skipped'] > 0 ? " ({$r['skipped']} skipped due to conflicts)." : '.');
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $doAutoFill = () => {
+        $runAutoFill();
+        $toast = 'Auto-Fill Open Shifts job started in durable Queue...';
+    };
+
+    $doClaim = (int $shiftId) => {
+        try {
+            claim_open_shift($shiftId);
+            $roster = list_week_roster($weekIso);
+            $reloadForecast();
+            $toast = 'Open shift claimed and added to your schedule!';
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $sum = $roster['summary'];
+
+    return (
+        <div
+            class="page"
+            onMount={() => {
+                $onPop = (e) => {
+                    if (e.detail.pathname !== '/') return;
+                    if ((e.detail.query['week'] ?? $weekIso) !== $weekIso) return;
+                    e.preventDefault();
+                    $deptFilter = strtoupper(e.detail.query['dept'] ?? 'ALL');
+                    $search = e.detail.query['q'] ?? '';
+                    $activeView = ($eView = e.detail.query['view'] ?? 'grid') === 'coverage' ? 'coverage' : 'grid';
+                };
+                document.addEventListener('lyn:popstate', $onPop);
+                return fn () => document.removeEventListener('lyn:popstate', $onPop);
+            }}
+        >
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={'/?week=' . urlencode($prevWeek)} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">{$weekLabel}</h1>
+                        <a href={'/?week=' . urlencode($nextWeek)} class="btn btn-sm btn-ghost">Next →</a>
+                        <a href="/" class="btn btn-sm btn-ghost">This Week</a>
+                    </div>
+                    <p class="muted">
+                        Live synced roster · Click any cell to schedule · Zero JavaScript written
+                    </p>
+                </div>
+
+                <div class="head-actions">
+                    {$isManager ? (
+                        <>
+                            <button type="button" class="btn btn-ghost" onClick={$doCopyPrev}>
+                                ⧉ Copy Prev Week
+                            </button>
+                            <button type="button" class="btn btn-ghost" onClick={$doAutoFill} disabled={$autoLoading}>
+                                {$autoLoading ? '⚡ Auto-Filling...' : '⚡ Auto-Fill Open Shifts'}
+                            </button>
+                            <button type="button" class="btn btn-ghost" onClick={$doPublish}>
+                                ✓ Publish Drafts ({$sum['draft']})
+                            </button>
+                            <button type="button" class="btn btn-primary" onClick={() => $openNewModal(0, (int) ($departments[0]['id'] ?? 1), (string) ($days[0]['date'] ?? $weekIso))}>
+                                + New Shift
+                            </button>
+                        </>
+                    ) : (
+                        <span class="pill pill-info">Staff View · Claim open shifts below</span>
+                    )}
+                </div>
+            </header>
+
+            {$autoStatus === 'success' && isset($autoJob['jobId']) ? (
+                <div class="alert alert-ok row-between">
+                    <span>
+                        Auto-Fill job <strong>#{$autoJob['jobId']}</strong> finished!
+                    </span>
+                    <div class="row-gap">
+                        <button type="button" class="btn btn-sm btn-ghost" onClick={() => { $roster = list_week_roster($weekIso); $reloadForecast(); }}>
+                            ↻ Sync Grid
+                        </button>
+                        <a href={'/jobs/' . $autoJob['jobId']} class="btn btn-sm btn-primary">Inspect Job Report →</a>
+                    </div>
+                </div>
+            ) : null}
+            {$autoErr !== null ? <div class="alert alert-danger">{$autoErr}</div> : null}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Assigned Shifts</div>
+                    <div class="kpi-val">{$sum['assigned']}</div>
+                    <div class="kpi-sub">{$sum['published']} published · {$sum['draft']} draft</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Open Shifts</div>
+                    <div class={['kpi-val', 'text-warn' => $sum['open'] > 0]}>{$sum['open']}</div>
+                    <div class="kpi-sub">Ready to claim or auto-fill</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Weekly Hours &amp; OT</div>
+                    <div class="kpi-val">{$sum['hours']}h</div>
+                    <div class={['kpi-sub', 'text-danger' => $sum['overtime'] > 0]}>
+                        {$sum['overtime'] > 0 ? $sum['overtime'] . 'h overtime (1.5×)' : '0h overtime'}
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">
+                        Projected Budget
+                        {$fLoad ? <span class="muted"> · syncing…</span> : null}
+                    </div>
+                    <div class="kpi-val">
+                        ${number_format((float) ($forecast['projectedCost'] ?? $sum['cost']), 0)}
+                    </div>
+                    <div class="kpi-sub">
+                        {isset($forecast['totalBudget'])
+                            ? ($forecast['budgetPct'] . '% of $' . number_format((float) $forecast['totalBudget'], 0) . ' · ' . $forecast['understaffedDays'] . ' understaffed day(s)')
+                            : 'Forecast loaded via call()'}
+                    </div>
+                </div>
+            </section>
+
+            <section class="toolbar">
+                <div class="dept-pills">
+                    <button
+                        type="button"
+                        class={['chip', 'active' => $deptFilter === 'ALL']}
+                        onClick={() => { $deptFilter = 'ALL'; $syncUrl('ALL', $search, $activeView); }}
+                    >
+                        All Depts
+                    </button>
+                    {array_map(fn ($d) => (
+                        <button
+                            key={$d['id']}
+                            type="button"
+                            class={['chip', 'active' => $deptFilter === $d['code']]}
+                            onClick={() => { $deptFilter = $d['code']; $syncUrl($d['code'], $search, $activeView); }}
+                        >
+                            <span class="dot" style={['background' => $d['color']]}></span>
+                            {$d['code']}
+                        </button>
+                    ), $departments)}
+                </div>
+
+                <div class="toolbar-right">
+                    <input
+                        type="search"
+                        class="search-input"
+                        placeholder="Filter employee, role, skill..."
+                        value={$search}
+                        onInput={(e) => { $search = e.target.value; $syncUrl($deptFilter, $search, $activeView, true); }}
+                    />
+                    <select
+                        class="compact-select"
+                        value={$country}
+                        onChange={(e) => {
+                            $country = e.target.value;
+                            $reloadHolidays('/api/holidays?year=' . $year . '&country=' . urlencode($country));
+                        }}
+                    >
+                        <option value="US">Holidays: US</option>
+                        <option value="PH">Holidays: PH</option>
+                        <option value="GB">Holidays: UK</option>
+                    </select>
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={$syncExternal} disabled={$extLoad}>
+                        {$extLoad ? 'Syncing API...' : ($extStatus === 'success' ? '✓ Nager API Synced' : '🌐 Sync Nager API')}
+                    </button>
+                    <div class="seg">
+                        <button
+                            type="button"
+                            class={['seg-btn', 'active' => $activeView === 'grid']}
+                            onClick={() => { $activeView = 'grid'; $syncUrl($deptFilter, $search, 'grid'); }}
+                        >
+                            Grid
+                        </button>
+                        <button
+                            type="button"
+                            class={['seg-btn', 'active' => $activeView === 'coverage']}
+                            onClick={() => { $activeView = 'coverage'; $syncUrl($deptFilter, $search, 'coverage'); }}
+                        >
+                            Coverage
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            {$extErr !== null ? (
+                <div class="alert alert-warn">
+                    External holiday API unreachable ({$extErr}) — using built-in <code>/api/holidays</code> schedule.
+                </div>
+            ) : null}
+
+            {$activeView === 'grid' ? (
+                <div class="roster-wrap">
+                    <table class="roster-table">
+                        <thead>
+                            <tr>
+                                <th class="col-emp">Employee ({count($visibleEmployees)})</th>
+                                {array_map(fn ($d) => (
+                                    <th key={$d['date']} class={['col-day', 'today' => $d['isToday'], 'weekend' => $d['isWeekend']]}>
+                                        <div class="day-head">
+                                            <span class="day-dow">{$d['dow']}</span>
+                                            <span class="day-num">{$d['month']} {$d['dayNum']}</span>
+                                        </div>
+                                        {holiday_for_date($activeHolidays, $d['date']) !== null ? (
+                                            <div class="holiday-pill" title={holiday_for_date($activeHolidays, $d['date'])}>
+                                                ★ {holiday_for_date($activeHolidays, $d['date'])}
+                                            </div>
+                                        ) : null}
+                                    </th>
+                                ), $days)}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="open-row">
+                                <td class="emp-cell">
+                                    <div class="emp-title">
+                                        <span class="open-badge">OPEN</span>
+                                        <strong>Unassigned Shifts</strong>
+                                    </div>
+                                    <div class="muted small">
+                                        {$isManager ? 'Click to assign or Auto-Fill' : 'Click Claim to pick up'}
+                                    </div>
+                                </td>
+                                {array_map(fn ($d) => (
+                                    <td key={$d['date']} class={['shift-cell', 'weekend' => $d['isWeekend']]}>
+                                        {array_map(fn ($sh) => (
+                                            $deptFilter === 'ALL' || $sh['dept_code'] === $deptFilter ? (
+                                                <div key={$sh['id']} class="shift-pill shift-open" style={['border-left-color' => $sh['dept_color']]}>
+                                                    <div class="shift-top">
+                                                        <span class="shift-time">{$sh['start_time']}–{$sh['end_time']}</span>
+                                                        <span class="shift-dept">{$sh['dept_code']}</span>
+                                                    </div>
+                                                    <div class="shift-meta">{$sh['hours']}h · {$sh['notes'] !== '' ? $sh['notes'] : 'Open'}</div>
+                                                    <div class="shift-actions">
+                                                        <button type="button" class="mini-btn mini-claim" onClick={() => $doClaim($sh['id'])}>
+                                                            Claim
+                                                        </button>
+                                                        {$isManager ? (
+                                                            <button type="button" class="mini-btn" onClick={() => $openEditModal($sh)}>
+                                                                Assign
+                                                            </button>
+                                                        ) : null}
+                                                    </div>
+                                                </div>
+                                            ) : null
+                                        ), $roster['openShifts'][$d['date']] ?? [])}
+                                        {$isManager ? (
+                                            <button
+                                                type="button"
+                                                class="cell-add"
+                                                onClick={() => $openNewModal(0, (int) ($departments[0]['id'] ?? 1), $d['date'])}
+                                            >
+                                                + Open
+                                            </button>
+                                        ) : null}
+                                    </td>
+                                ), $days)}
+                            </tr>
+
+                            {array_map(fn ($emp) => (
+                                <tr key={$emp['id']}>
+                                    <td class="emp-cell">
+                                        <div class="emp-top">
+                                            <span class="dot" style={['background' => $emp['dept_color']]}></span>
+                                            <strong>{$emp['name']}</strong>
+                                            {$emp['overtime_hours'] > 0 ? (
+                                                <span class="pill pill-danger">OT +{$emp['overtime_hours']}h</span>
+                                            ) : null}
+                                        </div>
+                                        <div class="muted small">{$emp['dept_code']} · {$emp['title']}</div>
+                                        <div class="util-row">
+                                            <div class="util-bar">
+                                                <div
+                                                    class={['util-fill', 'over' => $emp['overtime_hours'] > 0]}
+                                                    style={['width' => min(100, $emp['util_pct']) . '%']}
+                                                ></div>
+                                            </div>
+                                            <span class="small muted">{$emp['week_hours']}/{$emp['max_hours_week']}h</span>
+                                        </div>
+                                    </td>
+
+                                    {array_map(fn ($d) => (
+                                        <td key={$d['date']} class={['shift-cell', 'today' => $d['isToday'], 'weekend' => $d['isWeekend']]}>
+                                            {isset($emp['off'][$d['date']]) ? (
+                                                <div class="off-pill">⊘ {$emp['off'][$d['date']]} Approved</div>
+                                            ) : null}
+
+                                            {array_map(fn ($sh) => (
+                                                <button
+                                                    key={$sh['id']}
+                                                    type="button"
+                                                    class={['shift-pill', 'shift-' . $sh['shift_type'], 'shift-draft' => $sh['status'] === 'draft']}
+                                                    style={['border-left-color' => $sh['dept_color']]}
+                                                    onClick={() => { if ($isManager) { $openEditModal($sh); } }}
+                                                >
+                                                    <div class="shift-top">
+                                                        <span class="shift-time">{$sh['start_time']}–{$sh['end_time']}</span>
+                                                        <span class="shift-dept">{$sh['status'] === 'draft' ? 'DRAFT' : $sh['dept_code']}</span>
+                                                    </div>
+                                                    <div class="shift-meta">
+                                                        {$sh['hours']}h · {ucfirst($sh['shift_type'])}
+                                                        {$sh['notes'] !== '' ? ' · ' . $sh['notes'] : ''}
+                                                    </div>
+                                                </button>
+                                            ), $emp['shifts'][$d['date']] ?? [])}
+
+                                            {$isManager && !isset($emp['off'][$d['date']]) ? (
+                                                <button
+                                                    type="button"
+                                                    class="cell-add"
+                                                    onClick={() => $openNewModal($emp['id'], $emp['department_id'], $d['date'])}
+                                                >
+                                                    +
+                                                </button>
+                                            ) : null}
+                                        </td>
+                                    ), $days)}
+                                </tr>
+                            ), $visibleEmployees)}
+                        </tbody>
+                        <tfoot>
+                            <tr class="coverage-row">
+                                <td class="emp-cell">
+                                    <strong>Daily Staffing Coverage</strong>
+                                    <div class="muted small">Assigned vs Min Target</div>
+                                </td>
+                                {array_map(fn ($cov) => (
+                                    <td key={$cov['date']} class="cov-cell">
+                                        <span class={['pill', $cov['shortfall'] > 0 ? 'pill-warn' : 'pill-ok']}>
+                                            {$cov['assigned']} / {$cov['target']}
+                                        </span>
+                                        {$cov['open'] > 0 ? <div class="small muted">{$cov['open']} open</div> : null}
+                                    </td>
+                                ), $roster['coverage'])}
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            ) : (
+                <section class="panel">
+                    <h2>Daily Coverage Heatmap ({$weekLabel})</h2>
+                    <div class="cov-grid">
+                        {array_map(fn ($cov) => (
+                            <div key={$cov['date']} class="cov-card">
+                                <div class="cov-date">{$cov['date']}</div>
+                                <div class="cov-num">{$cov['assigned']} <span>/ {$cov['target']} target</span></div>
+                                <div class="progress-track">
+                                    <div
+                                        class={['progress-fill', 'fill-warn' => $cov['shortfall'] > 0]}
+                                        style={['width' => min(100, $cov['target'] > 0 ? (int) round(($cov['assigned'] / $cov['target']) * 100) : 100) . '%']}
+                                    ></div>
+                                </div>
+                                <div class="small muted">
+                                    {$cov['shortfall'] > 0
+                                        ? "Short by {$cov['shortfall']} staff ({$cov['open']} open shift(s))"
+                                        : 'Fully staffed ✓'}
+                                </div>
+                            </div>
+                        ), $roster['coverage'])}
+                    </div>
+                </section>
+            )}
+
+            {$modalOpen ? (
+                <div
+                    class="modal-backdrop"
+                    style={['z-index' => $modalZ]}
+                    onClick={$closeModal}
+                    onKeyDown={(e) => { if (e.key === 'Escape') { $closeModal(); } }}
+                >
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>{$editId > 0 ? "Edit Shift #{$editId}" : 'Schedule New Shift'}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={$closeModal}>×</button>
+                        </div>
+
+                        <form onSubmit={$submitShift} class="stack">
+                            <div class="form-grid">
+                                <label class="field">
+                                    <span>Assigned Employee</span>
+                                    <select
+                                        value={$editEmpId}
+                                        onChange={(e) => {
+                                            $editEmpId = (int) e.target.value;
+                                            $runConflictPreview($editEmpId, $editDate, $editStart, $editEnd, $editBreak, $editId);
+                                        }}
+                                    >
+                                        <option value="0">— Open / Unassigned Shift —</option>
+                                        {array_map(fn ($e) => (
+                                            <option key={$e['id']} value={$e['id']}>{$e['name']} ({$e['dept_code']} · {$e['week_hours']}/{$e['max_hours_week']}h)</option>
+                                        ), $roster['employees'])}
+                                    </select>
+                                </label>
+
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={$editDeptId} onChange={(e) => $editDeptId = (int) e.target.value}>
+                                        {array_map(fn ($d) => (
+                                            <option key={$d['id']} value={$d['id']}>{$d['code']} — {$d['name']}</option>
+                                        ), $departments)}
+                                    </select>
+                                </label>
+
+                                <label class="field">
+                                    <span>Work Date</span>
+                                    <select
+                                        value={$editDate}
+                                        onChange={(e) => {
+                                            $editDate = e.target.value;
+                                            $runConflictPreview($editEmpId, $editDate, $editStart, $editEnd, $editBreak, $editId);
+                                        }}
+                                    >
+                                        {array_map(fn ($d) => (
+                                            <option key={$d['date']} value={$d['date']}>{$d['label']} ({$d['date']})</option>
+                                        ), $days)}
+                                    </select>
+                                </label>
+
+                                <label class="field">
+                                    <span>Shift Type</span>
+                                    <select value={$editType} onChange={(e) => $editType = e.target.value}>
+                                        <option value="morning">Morning</option>
+                                        <option value="afternoon">Afternoon</option>
+                                        <option value="night">Night (wraps midnight)</option>
+                                        <option value="on_call">On-Call</option>
+                                    </select>
+                                </label>
+
+                                <label class="field">
+                                    <span>Start Time</span>
+                                    <input
+                                        type="time"
+                                        value={$editStart}
+                                        onInput={(e) => {
+                                            $editStart = e.target.value;
+                                            $runConflictPreview($editEmpId, $editDate, $editStart, $editEnd, $editBreak, $editId);
+                                        }}
+                                        required
+                                    />
+                                </label>
+
+                                <label class="field">
+                                    <span>End Time</span>
+                                    <input
+                                        type="time"
+                                        value={$editEnd}
+                                        onInput={(e) => {
+                                            $editEnd = e.target.value;
+                                            $runConflictPreview($editEmpId, $editDate, $editStart, $editEnd, $editBreak, $editId);
+                                        }}
+                                        required
+                                    />
+                                </label>
+
+                                <label class="field">
+                                    <span>Unpaid Break (mins)</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max="180"
+                                        value={$editBreak}
+                                        onInput={(e) => {
+                                            $editBreak = (int) e.target.value;
+                                            $runConflictPreview($editEmpId, $editDate, $editStart, $editEnd, $editBreak, $editId);
+                                        }}
+                                    />
+                                </label>
+
+                                <label class="field">
+                                    <span>Status</span>
+                                    <select value={$editStatus} onChange={(e) => $editStatus = e.target.value}>
+                                        <option value="draft">Draft</option>
+                                        <option value="published">Published</option>
+                                        <option value="open">Open</option>
+                                    </select>
+                                </label>
+                            </div>
+
+                            <label class="field">
+                                <span>Shift Notes</span>
+                                <input type="text" value={$editNotes} onInput={(e) => $editNotes = e.target.value} placeholder="e.g. Trauma coverage, Lead handover..." />
+                            </label>
+
+                            <div class="compliance-box">
+                                <div class="small muted">
+                                    Paid duration: <strong>{$conflictInfo['hours'] ?? 0}h</strong>
+                                </div>
+                                {count($conflictInfo['hard'] ?? []) > 0 ? (
+                                    <div class="alert alert-danger">
+                                        <strong>Hard Conflict (blocked):</strong> {implode(' ', $conflictInfo['hard'])}
+                                    </div>
+                                ) : null}
+                                {count($conflictInfo['warnings'] ?? []) > 0 ? (
+                                    <div class="alert alert-warn">
+                                        <strong>Compliance Warning:</strong> {implode(' ', $conflictInfo['warnings'])}
+                                    </div>
+                                ) : null}
+                            </div>
+
+                            {$modalError !== '' ? <div class="alert alert-danger">{$modalError}</div> : null}
+
+                            <div class="modal-foot">
+                                {$editId > 0 ? (
+                                    <button type="button" class="btn btn-danger" onClick={$removeShift} disabled={$modalSaving}>
+                                        Delete Shift
+                                    </button>
+                                ) : <span></span>}
+                                <div class="row-gap">
+                                    <button type="button" class="btn btn-ghost" onClick={$closeModal}>Cancel</button>
+                                    <button
+                                        type="submit"
+                                        class="btn btn-primary"
+                                        disabled={$modalSaving || count($conflictInfo['hard'] ?? []) > 0}
+                                    >
+                                        {$modalSaving ? 'Saving...' : ($editId > 0 ? 'Save Changes' : 'Create Shift')}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}

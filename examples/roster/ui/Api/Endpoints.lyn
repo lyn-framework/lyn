@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Api;
+
+use DateInterval;
+use DateTimeImmutable;
+use Lyn\Db\Db;
+use Lyn\Http\Response;
+use Lyn\Route;
+use Roster\App\Scheduler;
+
+#[Route('/api/health')]
+function health(): Response
+{
+    return Response::json([
+        'ok' => true,
+        'app' => 'ShiftGrid',
+        'employees' => Db::table('employees')->count(),
+        'shifts' => Db::table('shifts')->count(),
+    ]);
+}
+
+#[Route('/api/holidays')]
+function holidays(int $year = 0, string $country = 'US'): Response
+{
+    $y = $year > 2000 && $year < 2100 ? $year : (int) date('Y');
+    return Response::json(Scheduler::holidaysFor($y, $country));
+}
+
+#[Route('/api/roster/forecast')]
+function roster_forecast(string $week = ''): Response
+{
+    $monday = Scheduler::mondayOf($week);
+    $sunday = (new DateTimeImmutable($monday))->add(new DateInterval('P6D'))->format('Y-m-d');
+    $days = Scheduler::weekDays($monday);
+
+    $depts = Db::table('departments')->orderBy('id', 'asc')->get();
+    $emps = [];
+    foreach (Db::table('employees')->get() as $e) {
+        $emps[(int) $e['id']] = $e;
+    }
+    $shifts = Db::table('shifts')
+        ->where('work_date', '>=', $monday)
+        ->where('work_date', '<=', $sunday)
+        ->get();
+
+    $totalTargetPerDay = 0;
+    $totalBudget = 0.0;
+    foreach ($depts as $d) {
+        $totalTargetPerDay += (int) $d['min_daily_staff'];
+        $totalBudget += (float) $d['weekly_budget'];
+    }
+
+    $byDay = [];
+    foreach ($days as $d) {
+        $byDay[$d['date']] = ['date' => $d['date'], 'dow' => $d['dow'], 'assigned' => 0, 'open' => 0, 'target' => $totalTargetPerDay];
+    }
+
+    $empHours = [];
+    $openCount = 0;
+    $draftCount = 0;
+    $publishedCount = 0;
+
+    foreach ($shifts as $s) {
+        $wd = (string) $s['work_date'];
+        if ($s['status'] === 'draft') {
+            $draftCount++;
+        } elseif ($s['status'] === 'published') {
+            $publishedCount++;
+        }
+        if ($s['employee_id'] === null) {
+            $openCount++;
+            if (isset($byDay[$wd])) {
+                $byDay[$wd]['open']++;
+            }
+            continue;
+        }
+        if (isset($byDay[$wd])) {
+            $byDay[$wd]['assigned']++;
+        }
+        $eid = (int) $s['employee_id'];
+        $empHours[$eid] = ($empHours[$eid] ?? 0.0) + Scheduler::paidHours((string) $s['start_time'], (string) $s['end_time'], (int) $s['break_mins']);
+    }
+
+    $projectedCost = 0.0;
+    $overtimeHours = 0.0;
+    $overtimeEmployees = 0;
+    foreach ($empHours as $eid => $hrs) {
+        $emp = $emps[$eid] ?? null;
+        if ($emp === null) {
+            continue;
+        }
+        $cap = (float) $emp['max_hours_week'];
+        $rate = (float) $emp['hourly_rate'];
+        $reg = min($hrs, $cap);
+        $ot = max(0.0, $hrs - $cap);
+        if ($ot > 0.0) {
+            $overtimeEmployees++;
+            $overtimeHours += $ot;
+        }
+        $projectedCost += ($reg * $rate) + ($ot * $rate * Scheduler::OVERTIME_MULTIPLIER);
+    }
+
+    $understaffedDays = 0;
+    foreach ($byDay as $dayStats) {
+        if ($dayStats['assigned'] < $dayStats['target']) {
+            $understaffedDays++;
+        }
+    }
+
+    return Response::json([
+        'week' => $monday,
+        'weekLabel' => Scheduler::weekRangeLabel($monday),
+        'totalBudget' => round($totalBudget, 2),
+        'projectedCost' => round($projectedCost, 2),
+        'budgetPct' => $totalBudget > 0 ? (int) round(($projectedCost / $totalBudget) * 100) : 0,
+        'overtimeHours' => round($overtimeHours, 1),
+        'overtimeEmployees' => $overtimeEmployees,
+        'openCount' => $openCount,
+        'draftCount' => $draftCount,
+        'publishedCount' => $publishedCount,
+        'understaffedDays' => $understaffedDays,
+        'daily' => array_values($byDay),
+    ]);
+}
+
+#[Route('/api/payroll/{jobId}/download')]
+function download_payroll(int $jobId): Response
+{
+    $file = Scheduler::exportDir() . '/payroll-' . $jobId . '.csv';
+    if (!is_file($file)) {
+        return Response::text("Payroll export #{$jobId} not found.\n", 404);
+    }
+    return Response::make(
+        (string) file_get_contents($file),
+        'text/csv; charset=utf-8',
+        200,
+        ['Content-Disposition' => 'attachment; filename="shiftgrid-payroll-' . $jobId . '.csv"'],
+    );
+}

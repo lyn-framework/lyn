@@ -545,7 +545,7 @@ final class ServerRegistry
                 'bool' => is_bool($value),
                 'true', 'false' => $value === ($t === 'true'),
                 'array' => is_array($value),
-                default => false, // a class or other type a JSON value never is
+                default => is_object($value) && ($value instanceof $t),
             };
             if ($accepted) {
                 return match ($t) {

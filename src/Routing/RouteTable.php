@@ -379,8 +379,8 @@ final class RouteTable
             $types = array_map(static fn (string $t): string => strtolower(ltrim(trim($t), '?\\')), explode('|', $param['type'] === '' ? 'mixed' : $param['type']));
             [$where, $allowed, $use] = match (true) {
                 $inPath => ['the path', ['string', 'int', 'float', 'bool', 'mixed', 'null', 'true', 'false'], 'string, int, float or bool'],
-                $endpoint->takesBody() => ['the JSON body', ['string', 'int', 'float', 'bool', 'mixed', 'array', 'null', 'true', 'false'], 'string, int, float, bool, array or mixed'],
-                default => ['the query string', ['string', 'int', 'float', 'bool', 'mixed', 'array', 'null', 'true', 'false'], 'string, int, float, bool or array'],
+                $endpoint->takesBody() => ['the JSON body', ['string', 'int', 'float', 'bool', 'mixed', 'array', 'null', 'true', 'false', 'request', 'lyn\\http\\request', 'uploadedfile', 'lyn\\http\\uploadedfile'], 'string, int, float, bool, array or mixed'],
+                default => ['the query string', ['string', 'int', 'float', 'bool', 'mixed', 'array', 'null', 'true', 'false', 'request', 'lyn\\http\\request'], 'string, int, float, bool or array'],
             };
             $bad = array_diff($types, $allowed);
             if ($param['variadic'] || $param['byRef'] || $bad !== []) {

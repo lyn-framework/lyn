@@ -1,0 +1,163 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Pages;
+
+use Lyn\Page;
+use function Kanban\Ui\Actions\current_user;
+use function Kanban\Ui\Actions\dispatch_project_export;
+use function Kanban\Ui\Actions\load_insights;
+use function Kanban\Ui\Actions\process_kanban_jobs;
+use function Kanban\Ui\Actions\trigger_scheduled_tasks;
+
+function Insights(string $project = 'SFL'): mixed
+{
+    $user = current_user();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isLead = in_array((string) ($user['role'] ?? ''), ['admin', 'lead'], true);
+
+    $data = live(load_insights($project));
+    $toast = context('toast', '');
+    $proj = $data['project'];
+    $projId = (int) ($proj['id'] ?? 1);
+    $projCode = (string) ($proj['code'] ?? 'SFL');
+
+    Page::title("Insights & Cron · {$projCode} — SprintFlow");
+
+    // Durable Queue CSV Export wrapped in call()
+    [$expJob, $expStatus, $expErr, $expLoad, $runExport] = call(
+        function () {
+            $d = dispatch_project_export($projId);
+            process_kanban_jobs(3);
+            return $d;
+        },
+        lazy: true,
+    );
+
+    $doRunCron = () => {
+        try {
+            $r = trigger_scheduled_tasks();
+            $data = load_insights($projCode);
+            $toast = 'Ran scheduled tasks: ' . implode(', ', $r['ran']);
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $total = max(1, (int) $data['totalTasks']);
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={['background' => $proj['color'] ?? '#6366f1']}>{$projCode}</span>
+                        <h1>Insights, Queue Exports &amp; Cron</h1>
+                    </div>
+                    <p class="muted">Live task distribution, durable CSV exports, scheduled cron tasks &amp; audit stream</p>
+                </div>
+                <div class="head-actions">
+                    {array_map(fn ($p) => (
+                        <a key={$p['id']} href={'/insights?project=' . urlencode($p['code'])} class={['chip', 'active' => $p['code'] === $projCode]}>
+                            {$p['code']}
+                        </a>
+                    ), $data['projects'])}
+                    <button type="button" class="btn btn-primary" onClick={$runExport} disabled={$expLoad}>
+                        {$expLoad ? 'Exporting CSV...' : '⤓ Export Project CSV (Queue)'}
+                    </button>
+                </div>
+            </header>
+
+            {$expStatus === 'success' && isset($expJob['jobId']) ? (
+                <div class="alert alert-ok row-between">
+                    <span>CSV export job <strong>#{$expJob['jobId']}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={'/api/exports/' . $expJob['jobId'] . '/download'} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+                        <a href={'/jobs/' . $expJob['jobId']} class="btn btn-sm btn-ghost">Job Monitor →</a>
+                    </div>
+                </div>
+            ) : null}
+            {$expErr !== null ? <div class="alert alert-danger">{$expErr}</div> : null}
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Priority Breakdown</h2>
+                    <div class="bar-list">
+                        {array_map(fn ($prio) => (
+                            <div key={$prio} class="bar-row">
+                                <div class="row-between small">
+                                    <strong>{ucfirst($prio)}</strong>
+                                    <span>{$data['priorities'][$prio] ?? 0}</span>
+                                </div>
+                                <div class="progress-track">
+                                    <div
+                                        class={['progress-fill', 'prio-bg-' . $prio]}
+                                        style={['width' => round((($data['priorities'][$prio] ?? 0) / $total) * 100) . '%']}
+                                    ></div>
+                                </div>
+                            </div>
+                        ), ['urgent', 'high', 'medium', 'low'])}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <div class="row-between">
+                        <h2>Scheduled Cron Tasks</h2>
+                        {$isLead ? (
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={$doRunCron}>▶ Run Now</button>
+                        ) : null}
+                    </div>
+                    <p class="small muted">Registered via <code>Lyn\Schedule\Schedule</code> (`lyn schedule:list` / `lyn schedule:run`)</p>
+                    <div class="cron-list">
+                        {array_map(fn ($c) => (
+                            <div key={$c['name']} class="cron-row">
+                                <div class="row-between">
+                                    <strong>{$c['name']}</strong>
+                                    <code class="cron-expr">{$c['expression']}</code>
+                                </div>
+                                <div class="small muted">{$c['description']} · Next: {$c['nextRun']}</div>
+                            </div>
+                        ), $data['scheduledTasks'])}
+                    </div>
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Live Activity Stream</h2>
+                    <div class="activity-list">
+                        {array_map(fn ($a) => (
+                            <div key={$a['id']} class="activity-row">
+                                <div>
+                                    <strong>{$a['actor']}</strong> · {$a['summary']}
+                                </div>
+                                <span class="small muted">{$a['at']}</span>
+                            </div>
+                        ), $data['activities'])}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Recent Background Jobs</h2>
+                    {count($data['recentJobs']) === 0 ? (
+                        <p class="small muted">No background jobs dispatched yet. Click "Export Project CSV" above or "Auto-Balance" on Sprints.</p>
+                    ) : (
+                        <div class="activity-list">
+                            {array_map(fn ($j) => (
+                                <div key={$j['jobId']} class="activity-row">
+                                    <div>
+                                        <strong>#{$j['jobId']}</strong> · {$j['step'] ?? $j['status']} ({$j['progress']}%)
+                                    </div>
+                                    <a href={'/jobs/' . $j['jobId']} class="btn btn-sm btn-ghost">Inspect</a>
+                                </div>
+                            ), $data['recentJobs'])}
+                        </div>
+                    )}
+                </section>
+            </div>
+        </div>
+    );
+}

@@ -1,0 +1,188 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Pages;
+
+use Lyn\Page;
+use function Roster\Ui\Actions\current_persona;
+use function Roster\Ui\Actions\dispatch_payroll_export;
+use function Roster\Ui\Actions\get_analytics;
+use function Roster\Ui\Actions\process_queued_jobs;
+
+function Analytics(string $week = ''): mixed
+{
+    $user = current_persona();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isManager = in_array((string) ($user['role'] ?? ''), ['manager', 'lead'], true);
+
+    $data = live(get_analytics($week));
+    $toast = context('toast', '');
+    $weekIso = (string) $data['week'];
+    $weekLabel = (string) $data['weekLabel'];
+
+    Page::title("Budget & Payroll · {$weekLabel} — ShiftGrid");
+
+    // Durable Queue Payroll CSV export wrapped in call() (zero async/await!)
+    [$exportJob, $expStatus, $expErr, $expLoading, $runExport] = call(
+        function () {
+            $d = dispatch_payroll_export($weekIso);
+            process_queued_jobs(3);
+            return $d;
+        },
+        lazy: true,
+    );
+
+    $doExport = () => {
+        $runExport();
+        $toast = "Dispatched Payroll CSV export job for {$weekLabel}...";
+    };
+
+    $sum = $data['summary'];
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={'/analytics?week=' . urlencode($data['prevWeek'])} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">Budget &amp; Payroll · {$weekLabel}</h1>
+                        <a href={'/analytics?week=' . urlencode($data['nextWeek'])} class="btn btn-sm btn-ghost">Next →</a>
+                    </div>
+                    <p class="muted">Real-time labor cost, 1.5× overtime compliance, durable CSV payroll exports &amp; audit trail</p>
+                </div>
+
+                {$isManager ? (
+                    <button type="button" class="btn btn-primary" onClick={$doExport} disabled={$expLoading}>
+                        {$expLoading ? 'Generating CSV...' : '⤓ Export Payroll CSV (Queue Job)'}
+                    </button>
+                ) : null}
+            </header>
+
+            {$expStatus === 'success' && isset($exportJob['jobId']) ? (
+                <div class="alert alert-ok row-between">
+                    <span>Payroll export job <strong>#{$exportJob['jobId']}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={'/api/payroll/' . $exportJob['jobId'] . '/download'} class="btn btn-sm btn-primary" data-reload>
+                            Download CSV
+                        </a>
+                        <a href={'/jobs/' . $exportJob['jobId']} class="btn btn-sm btn-ghost">
+                            View Job Monitor →
+                        </a>
+                    </div>
+                </div>
+            ) : null}
+            {$expErr !== null ? <div class="alert alert-danger">{$expErr}</div> : null}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Total Weekly Payroll</div>
+                    <div class="kpi-val">${number_format((float) $sum['cost'], 2)}</div>
+                    <div class="kpi-sub">Regular + 1.5× Overtime</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Scheduled Hours</div>
+                    <div class="kpi-val">{$sum['hours']}h</div>
+                    <div class="kpi-sub">{$sum['assigned']} assigned shifts</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Overtime Exposure</div>
+                    <div class={['kpi-val', 'text-danger' => $sum['overtime'] > 0]}>{$sum['overtime']}h</div>
+                    <div class="kpi-sub">{count($data['overtimeList'])} employee(s) over cap</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unfilled Shifts</div>
+                    <div class={['kpi-val', 'text-warn' => $sum['open'] > 0]}>{$sum['open']}</div>
+                    <div class="kpi-sub">Open coverage gaps</div>
+                </div>
+            </section>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Department Budget Utilization</h2>
+                    <div class="stack">
+                        {array_map(fn ($d) => (
+                            <div key={$d['id']} class="budget-row">
+                                <div class="row-between">
+                                    <strong><span class="dot" style={['background' => $d['color']]}></span>{$d['name']} ({$d['hours']}h)</strong>
+                                    <span>${number_format((float) $d['cost'], 0)} / ${number_format((float) $d['budget'], 0)} ({$d['pct']}%)</span>
+                                </div>
+                                <div class="progress-track">
+                                    <div
+                                        class={['progress-fill', 'fill-danger' => $d['pct'] > 100, 'fill-warn' => $d['pct'] > 85 && $d['pct'] <= 100]}
+                                        style={['width' => min(100, $d['pct']) . '%']}
+                                    ></div>
+                                </div>
+                            </div>
+                        ), $data['departments'])}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Overtime Compliance Watchlist</h2>
+                    {count($data['overtimeList']) === 0 ? (
+                        <p class="muted">No employees exceed their weekly hour cap this week ✓</p>
+                    ) : (
+                        <table class="simple-table">
+                            <thead>
+                                <tr><th>Employee</th><th>Dept</th><th>Hours</th><th>Overtime</th><th>Cost</th></tr>
+                            </thead>
+                            <tbody>
+                                {array_map(fn ($o) => (
+                                    <tr key={$o['name']}>
+                                        <td><strong>{$o['name']}</strong></td>
+                                        <td>{$o['dept_code']}</td>
+                                        <td>{$o['hours']} / {$o['cap']}h</td>
+                                        <td><span class="pill pill-danger">+{$o['overtime']}h</span></td>
+                                        <td>${number_format((float) $o['cost'], 2)}</td>
+                                    </tr>
+                                ), $data['overtimeList'])}
+                            </tbody>
+                        </table>
+                    )}
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Recent Durable Queue Jobs</h2>
+                    {count($data['jobs']) === 0 ? (
+                        <p class="muted">No background jobs run yet. Click "Export Payroll CSV" above or "Auto-Fill Open Shifts" on the Roster.</p>
+                    ) : (
+                        <div class="req-list">
+                            {array_map(fn ($j) => (
+                                <div key={$j['jobId']} class="req-card row-between">
+                                    <div>
+                                        <strong>#{$j['jobId']} · {$j['name']}</strong>
+                                        <div class="small muted">{$j['message'] ?? $j['status']}</div>
+                                    </div>
+                                    <div class="row-gap">
+                                        <span class={['pill', 'pill-' . $j['status']]}>{strtoupper($j['status'])} {$j['progress']}%</span>
+                                        <a href={'/jobs/' . $j['jobId']} class="btn btn-sm btn-ghost">Open</a>
+                                    </div>
+                                </div>
+                            ), $data['jobs'])}
+                        </div>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Live Audit Trail</h2>
+                    <div class="audit-list">
+                        {array_map(fn ($a) => (
+                            <div key={$a['id']} class="audit-row">
+                                <div class="row-between">
+                                    <strong>{$a['actor']}</strong>
+                                    <span class="small muted">{$a['time']}</span>
+                                </div>
+                                <div class="small">{$a['summary']}</div>
+                            </div>
+                        ), $data['audit'])}
+                    </div>
+                </section>
+            </div>
+        </div>
+    );
+}

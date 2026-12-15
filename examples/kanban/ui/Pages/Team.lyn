@@ -1,0 +1,125 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Pages;
+
+use Lyn\Page;
+use function Kanban\Ui\Actions\current_user;
+use function Kanban\Ui\Actions\load_team_workload;
+use function Kanban\Ui\Actions\send_sprint_digest;
+
+function Team(): mixed
+{
+    $user = current_user();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isLead = in_array((string) ($user['role'] ?? ''), ['admin', 'lead'], true);
+
+    $team = live(load_team_workload());
+    $toast = context('toast', '');
+    $recipient = state((string) ($user['email'] ?? 'maya@sprintflow.io'));
+    $sending = state(false);
+    $mailErr = state('');
+
+    Page::title('Team Workload & Email Digest — SprintFlow');
+
+    $sendDigest = (e) => {
+        e.preventDefault();
+        $sending = true;
+        $mailErr = '';
+        try {
+            $res = send_sprint_digest($recipient);
+            $team = load_team_workload();
+            $toast = "Queued & delivered Sprint Digest email (#{$res['jobId']}) to {$res['to']}!";
+        } catch (\Throwable $err) {
+            $mailErr = $err->getMessage();
+        }
+        $sending = false;
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Team Capacity &amp; Digest</h1>
+                    <p class="muted">
+                        Live story-point utilization · {$team['unassignedCount']} unassigned task(s) ({$team['unassignedPts']} pts)
+                    </p>
+                </div>
+            </header>
+
+            <section class="team-grid">
+                {array_map(fn ($m) => (
+                    <article key={$m['id']} class="panel">
+                        <div class="row-between">
+                            <div class="row-gap">
+                                <div class="avatar" style={['background' => $m['avatar_color']]}>
+                                    {strtoupper(substr($m['name'], 0, 2))}
+                                </div>
+                                <div>
+                                    <strong>{$m['name']}</strong>
+                                    <div class="small muted">{$m['title']}</div>
+                                </div>
+                            </div>
+                            <span class={['pill', 'pill-' . $m['status']]}>{strtoupper($m['status'])}</span>
+                        </div>
+
+                        <div class="util-bar-wrap">
+                            <div class="row-between small">
+                                <span>Active Load</span>
+                                <strong>{$m['open_pts']} / {$m['capacity_pts']} pts ({$m['utilization_pct']}%)</strong>
+                            </div>
+                            <div class="progress-track">
+                                <div
+                                    class={['progress-fill', 'fill-danger' => $m['utilization_pct'] > 100]}
+                                    style={['width' => min(100, $m['utilization_pct']) . '%']}
+                                ></div>
+                            </div>
+                        </div>
+
+                        <div class="row-between small muted">
+                            <span>{$m['open_tasks']} open · {$m['done_pts']} pts done</span>
+                            <span>{$m['urgent']} urgent · {$m['bugs']} bugs</span>
+                        </div>
+                    </article>
+                ), $team['members'])}
+            </section>
+
+            <section class="panel">
+                <div class="row-between">
+                    <div>
+                        <h2>Queueable Email Digest (Lyn Mailer + Queue)</h2>
+                        <p class="small muted">
+                            Dispatches an HTML + plain-text workload digest via <code>Mailer::queue()</code> ({$team['sentDigestsCount']} sent to dev mail log)
+                        </p>
+                    </div>
+                </div>
+
+                {$isLead ? (
+                    <form class="inline-form" onSubmit={$sendDigest}>
+                        <input
+                            type="email"
+                            value={$recipient}
+                            onInput={(e) => $recipient = e.target.value}
+                            placeholder="recipient@sprintflow.io"
+                            required
+                        />
+                        <button type="submit" class="btn btn-primary" disabled={$sending}>
+                            {$sending ? 'Sending...' : '✉ Send Digest Email'}
+                        </button>
+                    </form>
+                ) : (
+                    <p class="small muted">Switch to Admin or Lead role in the sidebar to trigger team digest emails.</p>
+                )}
+
+                {$mailErr !== '' ? <div class="alert alert-danger">{$mailErr}</div> : null}
+
+                {$team['lastDigest'] !== '' ? (
+                    <pre class="mail-preview">{$team['lastDigest']}</pre>
+                ) : null}
+            </section>
+        </div>
+    );
+}

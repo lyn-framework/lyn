@@ -20,7 +20,7 @@ const plainAt = process.argv.indexOf('--plain');
 const plain = plainAt !== -1;
 const dist = plain ? process.argv[plainAt + 1] : join(here, 'dist');
 if (plain && !dist) throw new Error('--plain needs a directory');
-const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'live', 'server'];
+const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'live', 'call', 'server'];
 const SERVED = new Set(['lyn', 'nav', 'hmr']);
 const OPTIONS = { ecma: 2020, compress: { passes: 2 }, mangle: true, format: { comments: false } };
 

@@ -1,0 +1,842 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Actions;
+
+use Kanban\App\BoardEngine;
+use Kanban\App\ProjectRecord;
+use Kanban\App\User;
+use Lyn\Auth;
+use Lyn\Db\Db;
+use Lyn\Mail\Mailer;
+use Lyn\Mail\Message;
+use Lyn\Queue\Queue;
+use Lyn\Schedule\Schedule;
+use RuntimeException;
+
+function current_user(): ?array
+{
+    $u = Auth::user();
+    return is_array($u) ? $u : null;
+}
+
+function require_user(): array
+{
+    $u = current_user();
+    if ($u === null) {
+        throw new RuntimeException('Please sign in first.');
+    }
+    return $u;
+}
+
+function require_lead(): array
+{
+    $u = require_user();
+    if (!Auth::can('manage_board')) {
+        throw new RuntimeException('Admin or Lead role required for this action.');
+    }
+    return $u;
+}
+
+function demo_users(): array
+{
+    return array_map(
+        static fn (User $u): array => $u->toArray(),
+        User::query()->orderBy('id', 'asc')->get(),
+    );
+}
+
+function list_projects(): array
+{
+    $projects = array_map(
+        static fn (ProjectRecord $p): array => $p->toArray(),
+        ProjectRecord::query()->orderBy('id', 'asc')->get(),
+    );
+    foreach ($projects as &$p) {
+        $doneIds = array_map(
+            static fn (array $c): int => (int) $c['id'],
+            Db::table('columns')->where('project_id', $p['id'])->where('is_done', 1)->get(),
+        );
+        $tasks = Db::table('tasks')->where('project_id', $p['id'])->get();
+        $open = 0;
+        foreach ($tasks as $t) {
+            if (!in_array((int) $t['column_id'], $doneIds, true)) {
+                $open++;
+            }
+        }
+        $p['open_count'] = $open;
+        $p['total_count'] = count($tasks);
+    }
+    unset($p);
+    return $projects;
+}
+
+function switch_user(int $userId): array
+{
+    $u = Db::table('users')->where('id', $userId)->first();
+    if ($u === null) {
+        throw new RuntimeException('User account not found.');
+    }
+    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
+        @session_start();
+    }
+    $_SESSION['kanban_uid'] = (int) $u['id'];
+    $_SESSION['lyn_auth_id'] = (int) $u['id'];
+    unset($_SESSION['kanban_signed_out']);
+    Auth::clearCache();
+    unset($u['password_hash']);
+    return $u;
+}
+
+function sign_in_user(string $email, string $password): array
+{
+    $clean = validate(
+        ['email' => trim($email), 'password' => $password],
+        ['email' => 'required|email', 'password' => 'required|min:4'],
+    );
+    $u = Db::table('users')->where('email', strtolower($clean['email']))->first();
+    if ($u === null || !Auth::verify($clean['password'], (string) $u['password_hash'])) {
+        throw new RuntimeException('Invalid email or password (demo password is demo1234).');
+    }
+    return switch_user((int) $u['id']);
+}
+
+function sign_out_user(): bool
+{
+    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
+        @session_start();
+    }
+    unset($_SESSION['kanban_uid'], $_SESSION['lyn_auth_id']);
+    $_SESSION['kanban_signed_out'] = true;
+    Auth::clearCache();
+    return true;
+}
+
+/**
+ * Loads the complete Kanban board for `$projectCode` (columns, ordered tasks with checklist stats,
+ * comments/attachment counts, assignees, sprints, and project list).
+ */
+function load_kanban_board(string $projectCode = 'SFL'): array
+{
+    $projects = list_projects();
+    $code = strtoupper(trim($projectCode));
+    $project = null;
+    foreach ($projects as $p) {
+        if ($p['code'] === $code) {
+            $project = $p;
+            break;
+        }
+    }
+    $project ??= $projects[0] ?? null;
+    if ($project === null) {
+        return ['project' => null, 'projects' => [], 'columns' => [], 'tasks' => [], 'sprints' => [], 'users' => []];
+    }
+    $pid = (int) $project['id'];
+
+    $users = demo_users();
+    $userById = [];
+    foreach ($users as $u) {
+        $userById[$u['id']] = $u;
+    }
+
+    $columns = Db::table('columns')
+        ->where('project_id', $pid)
+        ->orderBy('position', 'asc')
+        ->orderBy('id', 'asc')
+        ->get();
+
+    $sprints = Db::table('sprints')
+        ->where('project_id', $pid)
+        ->orderBy('id', 'desc')
+        ->get();
+
+    $activeSprintId = 0;
+    foreach ($sprints as $s) {
+        if ($s['status'] === 'active') {
+            $activeSprintId = (int) $s['id'];
+            break;
+        }
+    }
+
+    $rawTasks = Db::table('tasks')
+        ->where('project_id', $pid)
+        ->orderBy('position', 'asc')
+        ->orderBy('id', 'asc')
+        ->get();
+
+    // Pre-aggregate comment & attachment counts in 2 queries (zero N+1!)
+    $commentCounts = [];
+    foreach (Db::table('task_comments')->get() as $c) {
+        $tid = (int) $c['task_id'];
+        $commentCounts[$tid] = ($commentCounts[$tid] ?? 0) + 1;
+    }
+    $attCounts = [];
+    foreach (Db::table('task_attachments')->get() as $a) {
+        $tid = (int) $a['task_id'];
+        $attCounts[$tid] = ($attCounts[$tid] ?? 0) + 1;
+    }
+
+    $today = date('Y-m-d');
+    $tasks = [];
+    foreach ($rawTasks as $t) {
+        $tid = (int) $t['id'];
+        $aid = $t['assignee_id'] !== null ? (int) $t['assignee_id'] : 0;
+        $assignee = $aid > 0 ? ($userById[$aid] ?? null) : null;
+        $checklist = json_decode((string) ($t['checklist_json'] ?? '[]'), true);
+        if (!is_array($checklist)) {
+            $checklist = [];
+        }
+        $checkDone = 0;
+        foreach ($checklist as $ci) {
+            if (!empty($ci['done'])) {
+                $checkDone++;
+            }
+        }
+        $due = (string) ($t['due_date'] ?? '');
+        $labels = array_values(array_filter(array_map('trim', explode(',', (string) ($t['labels'] ?? '')))));
+
+        $tasks[] = [
+            'id' => $tid,
+            'project_id' => $pid,
+            'column_id' => (int) $t['column_id'],
+            'sprint_id' => $t['sprint_id'] !== null ? (int) $t['sprint_id'] : 0,
+            'code' => (string) $t['code'],
+            'title' => (string) $t['title'],
+            'description' => (string) ($t['description'] ?? ''),
+            'priority' => (string) $t['priority'],
+            'type' => (string) $t['type'],
+            'story_points' => (int) $t['story_points'],
+            'assignee_id' => $aid,
+            'assignee_name' => $assignee !== null ? (string) $assignee['name'] : 'Unassigned',
+            'assignee_initials' => $assignee !== null ? strtoupper(substr((string) $assignee['name'], 0, 2)) : '?',
+            'assignee_color' => $assignee !== null ? (string) $assignee['avatar_color'] : '#64748b',
+            'due_date' => $due,
+            'is_overdue' => $due !== '' && $due < $today,
+            'labels' => $labels,
+            'labels_csv' => (string) ($t['labels'] ?? ''),
+            'position' => (int) $t['position'],
+            'checklist' => $checklist,
+            'check_total' => count($checklist),
+            'check_done' => $checkDone,
+            'comments_count' => $commentCounts[$tid] ?? 0,
+            'attachments_count' => $attCounts[$tid] ?? 0,
+        ];
+    }
+
+    $normCols = [];
+    $colCount = count($columns);
+    for ($ci = 0; $ci < $colCount; $ci++) {
+        $c = $columns[$ci];
+        $normCols[] = [
+            'id' => (int) $c['id'],
+            'slug' => (string) $c['slug'],
+            'name' => (string) $c['name'],
+            'color' => (string) $c['color'],
+            'wip_limit' => (int) $c['wip_limit'],
+            'position' => (int) $c['position'],
+            'is_done' => !empty($c['is_done']),
+            'prev_col_id' => $ci > 0 ? (int) $columns[$ci - 1]['id'] : 0,
+            'next_col_id' => $ci + 1 < $colCount ? (int) $columns[$ci + 1]['id'] : 0,
+        ];
+    }
+
+    $normSprints = array_map(static fn (array $s): array => [
+        'id' => (int) $s['id'],
+        'name' => (string) $s['name'],
+        'goal' => (string) $s['goal'],
+        'start_date' => (string) $s['start_date'],
+        'end_date' => (string) $s['end_date'],
+        'status' => (string) $s['status'],
+    ], $sprints);
+
+    return [
+        'project' => $project,
+        'projects' => $projects,
+        'columns' => $normCols,
+        'sprints' => $normSprints,
+        'activeSprintId' => $activeSprintId,
+        'tasks' => $tasks,
+        'users' => $users,
+    ];
+}
+
+/**
+ * Atomic drag-and-drop move (cross-column or vertical intra-column reorder).
+ */
+function move_kanban_task(int $taskId, int $targetColumnId, int $beforeTaskId = 0): array
+{
+    $user = require_user();
+    return BoardEngine::moveTask($taskId, $targetColumnId, $beforeTaskId, (string) $user['name']);
+}
+
+function quick_create_task(int $projectId, int $columnId, string $title, int $sprintId = 0): array
+{
+    $user = require_user();
+    $clean = validate(['title' => trim($title)], ['title' => 'required|min:2|max:180']);
+    $proj = Db::table('projects')->where('id', $projectId)->first();
+    if ($proj === null) {
+        throw new RuntimeException('Project not found.');
+    }
+
+    $created = Db::transaction(static function () use ($projectId, $columnId, $sprintId, $clean, $proj, $user): array {
+        $seq = (int) $proj['next_seq'];
+        $code = $proj['code'] . '-' . $seq;
+        Db::table('projects')->where('id', $projectId)->update(['next_seq' => $seq + 1]);
+
+        $maxPosRow = Db::table('tasks')->where('column_id', $columnId)->orderBy('position', 'desc')->first();
+        $nextPos = ($maxPosRow !== null ? (int) $maxPosRow['position'] : 0) + 10;
+        $now = time();
+
+        $id = (int) Db::table('tasks')->insertGetId([
+            'project_id' => $projectId,
+            'column_id' => $columnId,
+            'sprint_id' => $sprintId > 0 ? $sprintId : null,
+            'code' => $code,
+            'title' => $clean['title'],
+            'description' => '',
+            'priority' => 'medium',
+            'type' => 'feature',
+            'story_points' => 3,
+            'assignee_id' => null,
+            'reporter_id' => (int) $user['id'],
+            'due_date' => null,
+            'labels' => '',
+            'position' => $nextPos,
+            'checklist_json' => '[]',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        return ['id' => $id, 'code' => $code];
+    });
+
+    BoardEngine::logActivity($projectId, $created['id'], (string) $user['name'], 'created_task', "Created {$created['code']} ({$clean['title']})");
+    return $created;
+}
+
+function get_task_detail(int $taskId): array
+{
+    $t = Db::table('tasks')->where('id', $taskId)->first();
+    if ($t === null) {
+        throw new RuntimeException('Task not found.');
+    }
+    $users = [];
+    foreach (Db::table('users')->get() as $u) {
+        $users[(int) $u['id']] = $u;
+    }
+
+    $comments = [];
+    foreach (Db::table('task_comments')->where('task_id', $taskId)->orderBy('created_at', 'asc')->get() as $c) {
+        $author = $users[(int) $c['user_id']] ?? ['name' => 'Member', 'avatar_color' => '#64748b'];
+        $comments[] = [
+            'id' => (int) $c['id'],
+            'author' => (string) $author['name'],
+            'avatar_color' => (string) $author['avatar_color'],
+            'body' => (string) $c['body'],
+            'at' => date('M j, H:i', (int) $c['created_at']),
+        ];
+    }
+
+    $attachments = [];
+    foreach (Db::table('task_attachments')->where('task_id', $taskId)->orderBy('created_at', 'desc')->get() as $a) {
+        $attachments[] = [
+            'id' => (int) $a['id'],
+            'file_name' => (string) $a['file_name'],
+            'mime_type' => (string) $a['mime_type'],
+            'size_kb' => max(1, (int) round(((int) $a['size_bytes']) / 1024)),
+            'download_url' => '/api/attachments/' . (int) $a['id'] . '/download',
+        ];
+    }
+
+    $checklist = json_decode((string) ($t['checklist_json'] ?? '[]'), true);
+    return [
+        'id' => (int) $t['id'],
+        'code' => (string) $t['code'],
+        'project_id' => (int) $t['project_id'],
+        'column_id' => (int) $t['column_id'],
+        'sprint_id' => $t['sprint_id'] !== null ? (int) $t['sprint_id'] : 0,
+        'title' => (string) $t['title'],
+        'description' => (string) ($t['description'] ?? ''),
+        'priority' => (string) $t['priority'],
+        'type' => (string) $t['type'],
+        'story_points' => (int) $t['story_points'],
+        'assignee_id' => $t['assignee_id'] !== null ? (int) $t['assignee_id'] : 0,
+        'due_date' => (string) ($t['due_date'] ?? ''),
+        'labels' => (string) ($t['labels'] ?? ''),
+        'checklist' => is_array($checklist) ? $checklist : [],
+        'comments' => $comments,
+        'attachments' => $attachments,
+    ];
+}
+
+function save_task_detail(
+    int $taskId,
+    string $title,
+    string $description,
+    int $columnId,
+    int $sprintId,
+    string $priority,
+    string $type,
+    int $storyPoints,
+    int $assigneeId,
+    string $dueDate,
+    string $labels,
+): bool {
+    $user = require_user();
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        throw new RuntimeException('Task not found.');
+    }
+    $clean = validate(
+        [
+            'title' => trim($title),
+            'priority' => $priority,
+            'type' => $type,
+            'story_points' => $storyPoints,
+        ],
+        [
+            'title' => 'required|min:2|max:180',
+            'priority' => 'required|in:urgent,high,medium,low',
+            'type' => 'required|in:feature,bug,chore,spike',
+            'story_points' => 'integer|min:0|max:40',
+        ],
+    );
+
+    Db::table('tasks')->where('id', $taskId)->update([
+        'title' => $clean['title'],
+        'description' => trim($description),
+        'column_id' => $columnId,
+        'sprint_id' => $sprintId > 0 ? $sprintId : null,
+        'priority' => $clean['priority'],
+        'type' => $clean['type'],
+        'story_points' => (int) $clean['story_points'],
+        'assignee_id' => $assigneeId > 0 ? $assigneeId : null,
+        'due_date' => trim($dueDate) !== '' ? trim($dueDate) : null,
+        'labels' => trim($labels),
+        'updated_at' => time(),
+    ]);
+
+    BoardEngine::logActivity((int) $task['project_id'], $taskId, (string) $user['name'], 'updated_task', "Updated {$task['code']} ({$clean['title']})");
+    return true;
+}
+
+function delete_kanban_task(int $taskId): bool
+{
+    $user = require_lead();
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        return false;
+    }
+    Db::transaction(static function () use ($taskId): void {
+        Db::table('task_comments')->where('task_id', $taskId)->delete();
+        Db::table('task_attachments')->where('task_id', $taskId)->delete();
+        Db::table('tasks')->where('id', $taskId)->delete();
+    });
+    BoardEngine::logActivity((int) $task['project_id'], null, (string) $user['name'], 'deleted_task', "Deleted {$task['code']} ({$task['title']})");
+    return true;
+}
+
+function add_checklist_item(int $taskId, string $text): array
+{
+    $user = require_user();
+    $clean = validate(['text' => trim($text)], ['text' => 'required|min:1|max:160']);
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        throw new RuntimeException('Task not found.');
+    }
+    $items = json_decode((string) ($task['checklist_json'] ?? '[]'), true);
+    if (!is_array($items)) {
+        $items = [];
+    }
+    $items[] = ['text' => $clean['text'], 'done' => false];
+    Db::table('tasks')->where('id', $taskId)->update([
+        'checklist_json' => json_encode($items, JSON_UNESCAPED_UNICODE),
+        'updated_at' => time(),
+    ]);
+    BoardEngine::logActivity((int) $task['project_id'], $taskId, (string) $user['name'], 'checklist', "Added subtask to {$task['code']}");
+    return $items;
+}
+
+function toggle_checklist_item(int $taskId, int $index): array
+{
+    require_user();
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        throw new RuntimeException('Task not found.');
+    }
+    $items = json_decode((string) ($task['checklist_json'] ?? '[]'), true);
+    if (!is_array($items) || !isset($items[$index])) {
+        return is_array($items) ? $items : [];
+    }
+    $items[$index]['done'] = empty($items[$index]['done']);
+    Db::table('tasks')->where('id', $taskId)->update([
+        'checklist_json' => json_encode(array_values($items), JSON_UNESCAPED_UNICODE),
+        'updated_at' => time(),
+    ]);
+    return array_values($items);
+}
+
+function add_task_comment(int $taskId, string $body): array
+{
+    $user = require_user();
+    $clean = validate(['body' => trim($body)], ['body' => 'required|min:1|max:1000']);
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        throw new RuntimeException('Task not found.');
+    }
+    Db::table('task_comments')->insert([
+        'task_id' => $taskId,
+        'user_id' => (int) $user['id'],
+        'body' => $clean['body'],
+        'created_at' => time(),
+    ]);
+    BoardEngine::logActivity((int) $task['project_id'], $taskId, (string) $user['name'], 'commented', "Commented on {$task['code']}");
+    return get_task_detail($taskId)['comments'];
+}
+
+function save_board_column(int $projectId, int $columnId, string $name, string $color, int $wipLimit): int
+{
+    $user = require_lead();
+    $clean = validate(
+        ['name' => trim($name), 'wip_limit' => $wipLimit],
+        ['name' => 'required|min:2|max:40', 'wip_limit' => 'integer|min:0|max:50'],
+    );
+    $hex = preg_match('/^#[0-9a-fA-F]{6}$/', trim($color)) === 1 ? trim($color) : '#6366f1';
+
+    if ($columnId > 0) {
+        Db::table('columns')->where('id', $columnId)->update([
+            'name' => $clean['name'],
+            'color' => $hex,
+            'wip_limit' => (int) $clean['wip_limit'],
+        ]);
+        BoardEngine::logActivity($projectId, null, (string) $user['name'], 'updated_column', "Updated column '{$clean['name']}' (WIP {$clean['wip_limit']})");
+        return $columnId;
+    }
+
+    $maxPosRow = Db::table('columns')->where('project_id', $projectId)->orderBy('position', 'desc')->first();
+    $slug = strtolower((string) preg_replace('/[^a-z0-9]+/i', '_', $clean['name']));
+    $newId = (int) Db::table('columns')->insertGetId([
+        'project_id' => $projectId,
+        'slug' => $slug . '_' . substr(bin2hex(random_bytes(2)), 0, 4),
+        'name' => $clean['name'],
+        'color' => $hex,
+        'wip_limit' => (int) $clean['wip_limit'],
+        'position' => ($maxPosRow !== null ? (int) $maxPosRow['position'] : 0) + 10,
+        'is_done' => 0,
+    ]);
+    BoardEngine::logActivity($projectId, null, (string) $user['name'], 'created_column', "Added board column '{$clean['name']}'");
+    return $newId;
+}
+
+/** Sprints & Backlog planning view data. */
+function load_sprints_overview(string $projectCode = 'SFL'): array
+{
+    $board = load_kanban_board($projectCode);
+    $proj = $board['project'];
+    if ($proj === null) {
+        return ['project' => null, 'projects' => [], 'sprints' => [], 'backlog' => []];
+    }
+    $doneColIds = [];
+    foreach ($board['columns'] as $c) {
+        if ($c['is_done']) {
+            $doneColIds[$c['id']] = true;
+        }
+    }
+
+    $tasksBySprint = [];
+    $backlog = [];
+    foreach ($board['tasks'] as $t) {
+        $t['is_done'] = isset($doneColIds[$t['column_id']]);
+        if ($t['sprint_id'] > 0) {
+            $tasksBySprint[$t['sprint_id']][] = $t;
+        } else {
+            $backlog[] = $t;
+        }
+    }
+
+    $sprints = [];
+    foreach ($board['sprints'] as $s) {
+        $items = $tasksBySprint[$s['id']] ?? [];
+        $totalPts = 0;
+        $donePts = 0;
+        foreach ($items as $it) {
+            $totalPts += $it['story_points'];
+            if ($it['is_done']) {
+                $donePts += $it['story_points'];
+            }
+        }
+        $s['tasks'] = $items;
+        $s['total_pts'] = $totalPts;
+        $s['done_pts'] = $donePts;
+        $s['pct'] = $totalPts > 0 ? (int) round(($donePts / $totalPts) * 100) : 0;
+        $sprints[] = $s;
+    }
+
+    return [
+        'project' => $proj,
+        'projects' => $board['projects'],
+        'sprints' => $sprints,
+        'backlog' => $backlog,
+        'activeSprintId' => $board['activeSprintId'],
+    ];
+}
+
+function assign_task_sprint(int $taskId, int $sprintId): bool
+{
+    $user = require_user();
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        throw new RuntimeException('Task not found.');
+    }
+    Db::table('tasks')->where('id', $taskId)->update([
+        'sprint_id' => $sprintId > 0 ? $sprintId : null,
+        'updated_at' => time(),
+    ]);
+    BoardEngine::logActivity(
+        (int) $task['project_id'],
+        $taskId,
+        (string) $user['name'],
+        'sprint_move',
+        $sprintId > 0 ? "Moved {$task['code']} into sprint #{$sprintId}" : "Moved {$task['code']} to backlog",
+    );
+    return true;
+}
+
+function create_sprint(int $projectId, string $name, string $goal, string $startDate, string $endDate): int
+{
+    $user = require_lead();
+    $clean = validate(
+        ['name' => trim($name), 'start_date' => trim($startDate), 'end_date' => trim($endDate)],
+        ['name' => 'required|min:2|max:80', 'start_date' => 'required', 'end_date' => 'required'],
+    );
+    $id = (int) Db::table('sprints')->insertGetId([
+        'project_id' => $projectId,
+        'name' => $clean['name'],
+        'goal' => trim($goal),
+        'start_date' => $clean['start_date'],
+        'end_date' => $clean['end_date'],
+        'status' => 'planned',
+    ]);
+    BoardEngine::logActivity($projectId, null, (string) $user['name'], 'created_sprint', "Planned sprint '{$clean['name']}'");
+    return $id;
+}
+
+function transition_sprint(int $sprintId, string $status): array
+{
+    $user = require_lead();
+    $sprint = Db::table('sprints')->where('id', $sprintId)->first();
+    if ($sprint === null) {
+        throw new RuntimeException('Sprint not found.');
+    }
+    $pid = (int) $sprint['project_id'];
+    $rolledOver = 0;
+
+    Db::transaction(static function () use ($sprintId, $pid, $status, &$rolledOver): void {
+        if ($status === 'active') {
+            Db::table('sprints')->where('project_id', $pid)->where('status', 'active')->update(['status' => 'completed']);
+            Db::table('sprints')->where('id', $sprintId)->update(['status' => 'active']);
+            return;
+        }
+        if ($status === 'completed') {
+            Db::table('sprints')->where('id', $sprintId)->update(['status' => 'completed']);
+            $doneIds = array_map(
+                static fn (array $c): int => (int) $c['id'],
+                Db::table('columns')->where('project_id', $pid)->where('is_done', 1)->get(),
+            );
+            $nextSprint = Db::table('sprints')->where('project_id', $pid)->where('status', 'planned')->orderBy('id', 'asc')->first();
+            $nextSprintId = $nextSprint !== null ? (int) $nextSprint['id'] : null;
+
+            foreach (Db::table('tasks')->where('sprint_id', $sprintId)->get() as $t) {
+                if (!in_array((int) $t['column_id'], $doneIds, true)) {
+                    Db::table('tasks')->where('id', (int) $t['id'])->update(['sprint_id' => $nextSprintId, 'updated_at' => time()]);
+                    $rolledOver++;
+                }
+            }
+        }
+    });
+
+    BoardEngine::logActivity($pid, null, (string) $user['name'], 'sprint_' . $status, "Marked '{$sprint['name']}' as {$status}" . ($rolledOver > 0 ? " ({$rolledOver} unfinished rolled over)" : ''));
+    return ['status' => $status, 'rolledOver' => $rolledOver];
+}
+
+/** Team workload capacity & Mailer digest log. */
+function load_team_workload(): array
+{
+    $users = demo_users();
+    $doneColIds = [];
+    foreach (Db::table('columns')->where('is_done', 1)->get() as $c) {
+        $doneColIds[(int) $c['id']] = true;
+    }
+    $tasks = Db::table('tasks')->get();
+
+    $stats = [];
+    foreach ($users as $u) {
+        $stats[$u['id']] = ['open_tasks' => 0, 'open_pts' => 0, 'done_pts' => 0, 'urgent' => 0, 'bugs' => 0];
+    }
+    $unassignedPts = 0;
+    $unassignedCount = 0;
+    foreach ($tasks as $t) {
+        $aid = $t['assignee_id'] !== null ? (int) $t['assignee_id'] : 0;
+        $isDone = isset($doneColIds[(int) $t['column_id']]);
+        $pts = (int) $t['story_points'];
+        if ($aid === 0 || !isset($stats[$aid])) {
+            if (!$isDone) {
+                $unassignedCount++;
+                $unassignedPts += $pts;
+            }
+            continue;
+        }
+        if ($isDone) {
+            $stats[$aid]['done_pts'] += $pts;
+        } else {
+            $stats[$aid]['open_tasks']++;
+            $stats[$aid]['open_pts'] += $pts;
+            if ($t['priority'] === 'urgent') {
+                $stats[$aid]['urgent']++;
+            }
+            if ($t['type'] === 'bug') {
+                $stats[$aid]['bugs']++;
+            }
+        }
+    }
+
+    $members = [];
+    foreach ($users as $u) {
+        $st = $stats[$u['id']];
+        $cap = max(1, (int) $u['capacity_pts']);
+        $pct = (int) round(($st['open_pts'] / $cap) * 100);
+        $members[] = $u + $st + [
+            'utilization_pct' => $pct,
+            'status' => $pct > 100 ? 'overloaded' : ($pct >= 75 ? 'optimal' : 'available'),
+        ];
+    }
+
+    $dataDir = getenv('KANBAN_DATA_DIR') ?: (dirname(__DIR__, 2) . '/data');
+    $mailLogPath = rtrim($dataDir, '/\\') . '/mail.log';
+    $mailPreview = is_file($mailLogPath) ? (string) file_get_contents($mailLogPath) : '';
+    $recentMails = array_values(array_filter(array_map('trim', explode("\n---\n", $mailPreview))));
+
+    return [
+        'members' => $members,
+        'unassignedCount' => $unassignedCount,
+        'unassignedPts' => $unassignedPts,
+        'sentDigestsCount' => count($recentMails),
+        'lastDigest' => $recentMails !== [] ? substr((string) end($recentMails), 0, 500) : '',
+    ];
+}
+
+function send_sprint_digest(string $recipientEmail): array
+{
+    $actor = require_lead();
+    $clean = validate(['email' => trim($recipientEmail)], ['email' => 'required|email']);
+    $team = load_team_workload();
+
+    $lines = ["SprintFlow Team Workload Digest (triggered by {$actor['name']}):", ''];
+    foreach ($team['members'] as $m) {
+        $lines[] = "- {$m['name']} ({$m['title']}): {$m['open_pts']}/{$m['capacity_pts']} pts ({$m['utilization_pct']}%) · {$m['open_tasks']} open tasks";
+    }
+    $lines[] = '';
+    $lines[] = "Unassigned backlog/sprint tasks: {$team['unassignedCount']} ({$team['unassignedPts']} pts)";
+
+    $msg = Message::make()
+        ->to($clean['email'])
+        ->subject('SprintFlow Workload Digest — ' . date('M j, Y'))
+        ->text(implode("\n", $lines))
+        ->html('<h2>SprintFlow Workload Digest</h2><pre>' . htmlspecialchars(implode("\n", $lines), ENT_QUOTES, 'UTF-8') . '</pre>');
+
+    $jobId = Mailer::queue($msg, queue: 'mail');
+    Queue::workNext('mail');
+    BoardEngine::logActivity(1, null, (string) $actor['name'], 'sent_digest', "Queued & delivered sprint digest email to {$clean['email']}");
+    return ['jobId' => $jobId, 'to' => $clean['email']];
+}
+
+/** Insights, Activity Stream, Queue Jobs & Cron Schedule overview. */
+function load_insights(string $projectCode = 'SFL'): array
+{
+    $board = load_kanban_board($projectCode);
+    $proj = $board['project'];
+    $pid = $proj !== null ? (int) $proj['id'] : 1;
+
+    $prioCounts = ['urgent' => 0, 'high' => 0, 'medium' => 0, 'low' => 0];
+    $typeCounts = ['feature' => 0, 'bug' => 0, 'chore' => 0, 'spike' => 0];
+    foreach ($board['tasks'] as $t) {
+        if (isset($prioCounts[$t['priority']])) {
+            $prioCounts[$t['priority']]++;
+        }
+        if (isset($typeCounts[$t['type']])) {
+            $typeCounts[$t['type']]++;
+        }
+    }
+
+    $activities = [];
+    foreach (Db::table('activities')->where('project_id', $pid)->orderBy('created_at', 'desc')->limit(20)->get() as $a) {
+        $activities[] = [
+            'id' => (int) $a['id'],
+            'actor' => (string) $a['actor_name'],
+            'action' => (string) $a['action'],
+            'summary' => (string) $a['summary'],
+            'at' => date('M j, H:i', (int) $a['created_at']),
+        ];
+    }
+
+    $scheduledTasks = [];
+    foreach (Schedule::all() as $t) {
+        $scheduledTasks[] = [
+            'name' => $t->name,
+            'expression' => $t->expression,
+            'description' => $t->description,
+            'nextRun' => $t->nextRunDate()->format('Y-m-d H:i'),
+        ];
+    }
+
+    return [
+        'project' => $proj,
+        'projects' => $board['projects'],
+        'totalTasks' => count($board['tasks']),
+        'priorities' => $prioCounts,
+        'types' => $typeCounts,
+        'activities' => $activities,
+        'recentJobs' => Queue::recentProgress(8),
+        'scheduledTasks' => $scheduledTasks,
+    ];
+}
+
+function dispatch_auto_balance(int $projectId): array
+{
+    $actor = require_lead();
+    $jobId = dispatch('auto_balance_sprint', [
+        'project_id' => $projectId,
+        'actor' => (string) $actor['name'],
+    ], queue: 'default');
+    return ['jobId' => $jobId];
+}
+
+function dispatch_project_export(int $projectId): array
+{
+    $actor = require_user();
+    $jobId = dispatch('export_project_csv', [
+        'project_id' => $projectId,
+        'actor' => (string) $actor['name'],
+    ], queue: 'default');
+    return ['jobId' => $jobId];
+}
+
+function process_kanban_jobs(int $max = 5): array
+{
+    $processed = 0;
+    while ($processed < $max && Queue::workNext('default') !== null) {
+        $processed++;
+    }
+    return ['processed' => $processed, 'recent' => Queue::recentProgress(5)];
+}
+
+function trigger_scheduled_tasks(): array
+{
+    require_lead();
+    $ran = [];
+    foreach (Schedule::all() as $t) {
+        $t->execute();
+        $ran[] = $t->name;
+    }
+    return ['ran' => $ran];
+}

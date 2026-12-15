@@ -76,6 +76,27 @@ final class JsEmitter
             $handlersPart .= ",\n  page: [\n" . implode(",\n", $pageLines) . "\n  ]";
         }
 
+        // Reactive call() external/async client wrappers
+        if ($state->calls !== []) {
+            $callLines = [];
+            foreach ($state->calls as $c) {
+                $props = ['vars: ' . json_encode($c['vars'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)];
+                $props[] = 'lazy: ' . $c['lazy'];
+                if (isset($c['fn'])) {
+                    $props[] = 'fn: ' . self::indent($c['fn']);
+                } else {
+                    $props[] = 'url: (s, p) => (' . $c['url'] . ')';
+                    foreach (['method', 'headers', 'body', 'credentials'] as $opt) {
+                        if (isset($c[$opt])) {
+                            $props[] = "{$opt}: (s, p) => (" . $c[$opt] . ')';
+                        }
+                    }
+                }
+                $callLines[] = '    { ' . implode(', ', $props) . ' }';
+            }
+            $handlersPart .= ",\n  calls: [\n" . implode(",\n", $callLines) . "\n  ]";
+        }
+
         // Subscribes island to lyn:navigated when browser code reads Page::path()
         if ($state->usesPagePath) {
             $handlersPart .= ",\n  nav: true";

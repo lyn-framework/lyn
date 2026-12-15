@@ -2,7 +2,7 @@
 
 **Reclaiming Old Glory of PHP.** A zero-dependency full-stack PHP 8.2+ framework for interactive web apps — no JavaScript framework, no bundler, and **no Node.js required**.
 
-Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), realtime `live()` database subscriptions, durable background job queues with live progress tracking, `--split` microservices, ActiveRecord ORM models, Auth, Middleware, and a built-in **Lyn Studio** dev UI.
+Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), zero `async`/`await` (server RPCs auto-await and `call()` tracks external requests & file upload `$progress`), realtime `live()` database subscriptions (DB, APCu, Redis Streams/PubSub, Mercure, SSE), durable background job queues with live progress tracking, multipart uploads & S3/R2 storage, Mailer, Cron Scheduler, OAuth 2.0 PKCE, `--split` microservices, ActiveRecord ORM, a built-in LSP 3.17 server (`lyn lsp`), headless E2E testing (`AppTester` & `BrowserSession`), and **Lyn Studio**.
 
 - **Website & Live Demo**: https://lynphp.com (powered by Lyn itself)
 - **Documentation & Cookbook**: https://lynphp.com/docs · https://lynphp.com/docs/snippets
@@ -66,21 +66,35 @@ vendor/bin/lyn serve
 ## Key Features
 
 ### Frontend & Reactivity
-- **Reactive `.lyn` Components**: `state()`, shared `context()` across islands (with `serverOnly`/`allow`/`guard`/`strict` policies), local handler functions (`function inc(): void`), and ~80 PHP built-ins compiled to JS.
-- **File-Based Pages & SPA Navigation**: `Pages/Products/Show.lyn` → `/products/show/{slug}`, nested `Layout.lyn`, `NotFound.lyn`, `#[Route]`, `Lyn\Page`, and seamless SPA swaps that preserve layout state.
+- **Reactive `.lyn` Components & Zero `async`/`await`**: `state()`, shared `context()` across islands (with `serverOnly`/`allow`/`guard`/`strict` policies), local handler functions (`function inc(): void`), HTML5 Drag-and-Drop events, and ~80 PHP built-ins compiled to JS.
+- **Reactive `call()` Wrapper**: `[$data, $status, $error, $loading, $run, $progress] = call(...)` for external REST APIs, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions — with race protection and automatic abort on unmount.
+- **File-Based Pages & SPA Navigation**: `Pages/Products/Show.lyn` → `/products/show/{slug}`, nested `Layout.lyn`, `NotFound.lyn`, `#[Route]`, reactive `Lyn\Page::title()` / `Page::meta()` / `Page::path()`, shallow URL updates with full Back/Forward history (`lyn:popstate`), and seamless SPA swaps.
 - **Z-Index Layer Manager**: semantic stacking layers (`z_index()`, `z_index_next()`, `z_index_release()`) with SSR + browser parity.
-- **Hot Reloading**: saved files update open pages in place (~90 ms) while preserving state.
+- **Hot Reloading & Built-in LSP 3.17 (`lyn lsp`)**: saved files update open pages in place (~90 ms) while preserving state, with full diagnostics, hover, completions, document symbols, and go-to-definition across VS Code, Neovim, Zed, Helix, and PhpStorm.
 
-### Realtime, Queues & Microservices
-- **Realtime `live()` Subscriptions**: write `$orders = live(list_orders());` or `$order = live(get_order($id));` with zero manual channel strings — Lyn auto-tracks queried DB tables & row IDs during SSR, enforces deny-by-default `Live::channel()` auth, and scales via APCu zero-DB fast path, ETag `304`, adaptive backoff + jitter, cross-tab `BroadcastChannel`, and optional external SSE Push Hub (`Live::useHub()`).
-- **Durable Job Queue & Progress Tracking**: database-backed `dispatch()` / `Lyn\Queue\Queue` with atomic claiming, priority queues, delayed jobs, `uniqueKey` deduplication, crash-safe worker leases, exponential backoff, dead-letter recovery, `$job->progress()` / `job_progress()`, and CLI workers (`lyn queue:work|status|failed|retry`).
+### Realtime, Queues, Scheduler & Microservices
+- **Scale-Out Realtime `live()` Subscriptions**: write `$orders = live(list_orders());` or `$order = live(get_order($id));` with zero manual channel strings — Lyn auto-tracks queried DB tables & row IDs during SSR, enforces deny-by-default `Live::channel()` auth, and scales from single-node APCu + ETag `304` + native SSE (`?stream=1`) to multi-server **Redis** (`Live::useRedis()`) and **Mercure** (`Live::useMercure()`) hubs.
+- **Durable Job Queue & Live UI Progress**: database-backed `dispatch()` / `Lyn\Queue\Queue` with atomic claiming, priority queues, delayed jobs, `uniqueKey` deduplication, crash-safe worker leases, exponential backoff, dead-letter recovery, `$job->progress()` / `job_progress()` live-streamed straight into UI, and CLI workers (`lyn queue:work|status|failed|retry`).
+- **Scheduled Cron Runner**: fluent `Schedule::call()` / `Schedule::job()` / `Schedule::command()` with 5-field cron expressions, overlap locks, and `lyn schedule:list|run|work`.
 - **Microservices `--split` Mode**: annotate heavy server functions with `#[Service('billing')]` and run `lyn serve --split --replicas 2` (or `lyn split:plan` for production) to offload load from your primary instance with HMAC-signed JWT propagation, round-robin load balancing, automatic failover, and isolated worker authentication.
 
-### Full-Stack Backend (Zero Dependencies)
-- **Database, Migrations & ORM**: lazy `Db::register()`, SQLite/MySQL/PostgreSQL, race-safe `Db::transaction(..., immediate: true)` + `lockForUpdate()`, Schema Builder, `Migrator`, and ActiveRecord `Model` (`$fillable`, `$hidden`, `$casts`, soft deletes, and N+1-free `with()` eager loading).
-- **Auth, Validation & Middleware**: `validate()` (structured HTTP 422), encrypted `Session` + CSRF, `Auth::attempt()` / `Auth::issueToken()` / `Auth::define()`, `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, and `Cors`.
+### Full-Stack Backend & Testing (Zero Dependencies)
+- **Database, Migrations & ORM**: lazy `Db::register()`, SQLite/MySQL/PostgreSQL/SQL Server, race-safe `Db::transaction(..., immediate: true)` + `lockForUpdate()`, Schema Builder, `Migrator`, and ActiveRecord `Model` (`$fillable`, `$hidden`, `$casts`, soft deletes, and N+1-free `with()` eager loading).
+- **Multipart File Uploads & Local / S3 Storage**: `UploadedFile` endpoint injection with MIME/size/image validation, `Storage::disk('local')` (HMAC signed temporary URLs), and pure-PHP AWS SigV4 `S3Disk` for Amazon S3, Cloudflare R2, and MinIO.
+- **Mail & Notifications**: `Mailer` with SMTP (STARTTLS/SSL + AUTH PLAIN/LOGIN), HTTP API drivers (Resend, Postmark, Mailgun), `.lyn` component HTML email rendering, queued delivery (`Mailer::queue()`), and `Mailer::fake()` test assertions.
+- **Auth, OAuth 2.0 PKCE, Validation & Middleware**: `validate()` (structured HTTP 422), encrypted `Session` + CSRF, `Auth::attempt()` / `Auth::issueToken()` / `Auth::define()`, zero-dependency `OAuth` (GitHub, Google, Discord, Microsoft, custom OIDC with PKCE S256), `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, and `Cors`.
+- **Built-in HTTP & Headless Browser E2E Testing**: `AppTester` (`actingAs()`, `rpc()`, `postMultipart()`, fluent assertions) and `BrowserSession` (headless Chrome CDP click, type, drag-and-drop, history `back()`, zero-console-error assertions).
 - **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
 - **Standalone or Laravel**: run standalone via a 3-line `public/index.php` or drop components into Laravel Blade with `@lyn(...)`.
+
+---
+
+## Full-Stack Showcase Apps (Zero Custom JS)
+
+Explore production-grade reference apps built 100% in `.lyn` + PHP inside `examples/`:
+- **`examples/kanban` (SprintFlow)**: Advanced Project Management & HTML5 Drag-and-Drop Kanban board with cross-column & card-over-card reordering, WIP alerts, live `call()` multipart attachments (`$progress`), checklists, sprints/backlog DnD, durable Queue auto-balancer & CSV export, queued Mailer digests, and Cron schedules.
+- **`examples/roster` (ShiftGrid)**: Hospital Employee Shift Roster Management & Scheduling with week/department/role filters, full Back/Forward browser history, drag/swap approvals, conflict detection, and live updates.
+- **`examples/coop` & `examples/site`**: Multi-page community portal, JSON API, and storefront examples.
 
 ---
 
@@ -96,10 +110,15 @@ Read the full guides at **https://lynphp.com/docs** or directly in `docs/`:
 - [PHP in the Browser](docs/php-in-the-browser.md)
 - [JSON Endpoints](docs/endpoints.md)
 - [Database, Migrations & ORM](docs/database.md)
+- [Multipart File Uploads & Storage](docs/uploads-and-storage.md)
+- [Mail & Notifications](docs/mail.md)
 - [Durable Job Queue & Progress](docs/queue.md)
+- [Scheduled Tasks & Cron](docs/schedule.md)
 - [Realtime `live()` Subscriptions](docs/live.md)
 - [Microservices & `--split` Mode](docs/microservices.md)
-- [Auth, Validation & Middleware](docs/auth-and-middleware.md)
+- [Auth, OAuth 2.0, Validation & Middleware](docs/auth-and-middleware.md)
+- [Testing & Headless Browser E2E](docs/testing.md)
+- [Editor Support & LSP (`lyn lsp`)](docs/editors.md)
 - [Lyn Studio & Dev Error Page](docs/studio.md)
 - [Contributing to Lyn Components](docs/contributing-components.md)
 - [Lyn in Laravel](docs/laravel.md)

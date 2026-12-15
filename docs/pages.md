@@ -170,7 +170,7 @@ Inside any event handler:
 />
 
 // Full page reload (use after sign-in / sign-out so layouts re-render)
-<button onClick={async () => { await sign_out(); navigate('/login', reload: true); }}>
+<button onClick={() => { sign_out(); navigate('/login', reload: true); }}>
     Sign Out
 </button>
 ```

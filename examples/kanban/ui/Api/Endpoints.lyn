@@ -1,0 +1,191 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Api;
+
+use Kanban\App\BoardEngine;
+use Lyn\Auth;
+use Lyn\Db\Db;
+use Lyn\Http\Response;
+use Lyn\Http\UploadedFile;
+use Lyn\Queue\Queue;
+use Lyn\Route;
+use Lyn\Storage\Storage;
+
+#[Route('/api/health')]
+function health(): Response
+{
+    return Response::json([
+        'ok' => true,
+        'app' => 'SprintFlow',
+        'projects' => Db::table('projects')->count(),
+        'tasks' => Db::table('tasks')->count(),
+        'users' => Db::table('users')->count(),
+        'queuePending' => Db::table('_lyn_jobs')->count(),
+    ]);
+}
+
+#[Route('/api/projects/metrics')]
+function project_metrics(string $project = 'SFL'): Response
+{
+    $code = strtoupper(trim($project));
+    $proj = Db::table('projects')->where('code', $code)->first()
+        ?? Db::table('projects')->orderBy('id', 'asc')->first();
+    if ($proj === null) {
+        return Response::json(['error' => 'No project found'], 404);
+    }
+    $pid = (int) $proj['id'];
+    $cols = Db::table('columns')->where('project_id', $pid)->orderBy('position', 'asc')->get();
+    $doneIds = [];
+    $wipAlerts = 0;
+    $colStats = [];
+    foreach ($cols as $c) {
+        $cid = (int) $c['id'];
+        if (!empty($c['is_done'])) {
+            $doneIds[$cid] = true;
+        }
+        $cnt = Db::table('tasks')->where('column_id', $cid)->count();
+        $wip = (int) $c['wip_limit'];
+        if ($wip > 0 && $cnt > $wip) {
+            $wipAlerts++;
+        }
+        $colStats[] = [
+            'id' => $cid,
+            'name' => (string) $c['name'],
+            'color' => (string) $c['color'],
+            'count' => $cnt,
+            'wipLimit' => $wip,
+            'exceeded' => $wip > 0 && $cnt > $wip,
+        ];
+    }
+
+    $tasks = Db::table('tasks')->where('project_id', $pid)->get();
+    $today = date('Y-m-d');
+    $totalPts = 0;
+    $donePts = 0;
+    $openCount = 0;
+    $doneCount = 0;
+    $overdueCount = 0;
+    $unassignedCount = 0;
+
+    foreach ($tasks as $t) {
+        $pts = (int) $t['story_points'];
+        $totalPts += $pts;
+        $isDone = isset($doneIds[(int) $t['column_id']]);
+        if ($isDone) {
+            $donePts += $pts;
+            $doneCount++;
+        } else {
+            $openCount++;
+            if ($t['assignee_id'] === null) {
+                $unassignedCount++;
+            }
+            if (!empty($t['due_date']) && (string) $t['due_date'] < $today) {
+                $overdueCount++;
+            }
+        }
+    }
+
+    return Response::json([
+        'projectCode' => (string) $proj['code'],
+        'projectName' => (string) $proj['name'],
+        'totalTasks' => count($tasks),
+        'openTasks' => $openCount,
+        'doneTasks' => $doneCount,
+        'totalPoints' => $totalPts,
+        'donePoints' => $donePts,
+        'completionPct' => $totalPts > 0 ? (int) round(($donePts / $totalPts) * 100) : 0,
+        'overdueTasks' => $overdueCount,
+        'unassignedTasks' => $unassignedCount,
+        'wipAlerts' => $wipAlerts,
+        'columns' => $colStats,
+    ]);
+}
+
+#[Route('/api/tasks/{taskId}/attachments', method: 'POST')]
+function upload_task_attachment(int $taskId, UploadedFile $file): Response
+{
+    $user = Auth::user();
+    if (!is_array($user)) {
+        return Response::json(['error' => 'Sign in to upload attachments.'], 401);
+    }
+    $task = Db::table('tasks')->where('id', $taskId)->first();
+    if ($task === null) {
+        return Response::json(['error' => 'Task not found.'], 404);
+    }
+
+    $file->validate(
+        maxBytes: 5_242_880,
+        allowedExtensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'pdf', 'txt', 'md', 'csv', 'json', 'zip'],
+        field: 'file',
+    );
+
+    $storedPath = $file->store("tasks/{$taskId}");
+    $attId = (int) Db::table('task_attachments')->insertGetId([
+        'task_id' => $taskId,
+        'user_id' => (int) $user['id'],
+        'file_name' => $file->name,
+        'storage_path' => $storedPath,
+        'mime_type' => $file->mimeType,
+        'size_bytes' => $file->size,
+        'created_at' => time(),
+    ]);
+
+    BoardEngine::logActivity(
+        (int) $task['project_id'],
+        $taskId,
+        (string) $user['name'],
+        'uploaded_file',
+        "Attached {$file->name} to {$task['code']}",
+    );
+
+    return Response::json([
+        'id' => $attId,
+        'task_id' => $taskId,
+        'file_name' => $file->name,
+        'mime_type' => $file->mimeType,
+        'size_bytes' => $file->size,
+        'download_url' => '/api/attachments/' . $attId . '/download',
+    ], 201);
+}
+
+#[Route('/api/attachments/{id}/download')]
+function download_attachment(int $id): Response
+{
+    $att = Db::table('task_attachments')->where('id', $id)->first();
+    if ($att === null) {
+        return Response::json(['error' => 'Attachment not found.'], 404);
+    }
+    $bytes = Storage::disk('local')->get((string) $att['storage_path']);
+    if ($bytes === null) {
+        return Response::json(['error' => 'Attachment file missing on disk.'], 404);
+    }
+    $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string) $att['file_name']);
+    return new Response(200, [
+        'Content-Type' => (string) $att['mime_type'],
+        'Content-Disposition' => 'attachment; filename="' . $safeName . '"',
+        'Cache-Control' => 'no-store',
+    ], $bytes);
+}
+
+#[Route('/api/exports/{jobId}/download')]
+function download_export(int $jobId): Response
+{
+    $prog = Queue::progress($jobId);
+    if ($prog === null || ($prog['status'] ?? '') !== 'completed') {
+        return Response::json(['error' => 'Export job is not ready yet.'], 404);
+    }
+    $res = is_array($prog['result'] ?? null) ? $prog['result'] : [];
+    $path = (string) ($res['storagePath'] ?? '');
+    $csv = $path !== '' ? Storage::disk('local')->get($path) : null;
+    if ($csv === null) {
+        return Response::json(['error' => 'Export file not found.'], 404);
+    }
+    $code = strtolower((string) ($res['projectCode'] ?? 'project'));
+    return new Response(200, [
+        'Content-Type' => 'text/csv; charset=utf-8',
+        'Content-Disposition' => 'attachment; filename="sprintflow_' . $code . '_export.csv"',
+        'Cache-Control' => 'no-store',
+    ], $csv);
+}

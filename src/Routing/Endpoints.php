@@ -90,18 +90,52 @@ final class Endpoints
     {
         $label = "{$endpoint->method} {$endpoint->path}";
         $fromPath = array_flip($endpoint->placeholders);
+        $isRequestType = static fn (string $t): bool => in_array(strtolower(ltrim(trim($t), '?\\')), ['request', 'lyn\\http\\request'], true);
+        $isUploadType = static fn (string $t): bool => in_array(strtolower(ltrim(trim($t), '?\\')), ['uploadedfile', 'lyn\\http\\uploadedfile'], true);
+        $phpFiles = \Lyn\Http\Request::normalizePhpFiles($_FILES);
+        $phpForm = $_POST;
+        $req = new \Lyn\Http\Request(
+            $endpoint->method,
+            $endpoint->path,
+            $query,
+            $headers,
+            $body,
+            $_COOKIE,
+            (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
+            [],
+            $phpFiles,
+            $phpForm,
+        );
 
         if ($endpoint->takesBody()) {
             $contentType = strtolower(trim(explode(';', $headers['content-type'] ?? '')[0]));
-            if ($contentType !== 'application/json' && !str_ends_with($contentType, '+json')) {
+            $isMultipart = $contentType === 'multipart/form-data';
+            $isFormUrl = $contentType === 'application/x-www-form-urlencoded';
+            $isJson = $contentType === 'application/json' || str_ends_with($contentType, '+json');
+            $acceptsRawRequest = false;
+            $acceptsUpload = false;
+            $paramNames = [];
+            foreach ($endpoint->params as $param) {
+                $paramNames[$param['name']] = true;
+                if ($isRequestType($param['type'])) {
+                    $acceptsRawRequest = true;
+                }
+                if ($isUploadType($param['type'])) {
+                    $acceptsUpload = true;
+                }
+            }
+            if (!$isJson && !($isMultipart && ($acceptsUpload || $acceptsRawRequest)) && !($isFormUrl && $acceptsRawRequest) && !$acceptsRawRequest) {
                 return self::error(415, 'Send the body as JSON, with Content-Type: application/json');
             }
+            $maxBytes = $isMultipart ? max(52_428_800, ServerRegistry::maxBodyBytes()) : ServerRegistry::maxBodyBytes();
             $length = $headers['content-length'] ?? null;
-            if (strlen($body) > ServerRegistry::maxBodyBytes() || ($length !== null && (int) $length > ServerRegistry::maxBodyBytes())) {
+            if (strlen($body) > $maxBytes || ($length !== null && (int) $length > $maxBytes)) {
                 return self::error(413, 'Request body is too large');
             }
             $data = [];
-            if (trim($body) !== '') {
+            if ($isMultipart || $isFormUrl) {
+                $data = $req->form;
+            } elseif ($isJson && trim($body) !== '') {
                 try {
                     $data = json_decode($body, true, 64, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
                 } catch (JsonException) {
@@ -113,8 +147,24 @@ final class Endpoints
             }
             $missing = [];
             foreach ($endpoint->params as $param) {
-                if (!isset($fromPath[$param['name']]) && !$param['optional'] && !$param['variadic'] && !array_key_exists($param['name'], $data)) {
-                    $missing[] = "\"{$param['name']}\"";
+                $pName = $param['name'];
+                if ($isRequestType($param['type'])) {
+                    $args[$pName] = $req;
+                    continue;
+                }
+                if ($isUploadType($param['type'])) {
+                    $uploaded = $req->file($pName);
+                    if ($uploaded !== null) {
+                        $args[$pName] = $uploaded;
+                    } elseif (!$param['optional'] && !$param['nullable']) {
+                        $missing[] = "\"{$pName}\"";
+                    } elseif ($param['nullable']) {
+                        $args[$pName] = null;
+                    }
+                    continue;
+                }
+                if (!isset($fromPath[$pName]) && !$param['optional'] && !$param['variadic'] && !array_key_exists($pName, $data)) {
+                    $missing[] = "\"{$pName}\"";
                 }
             }
             if ($missing !== []) {
@@ -124,13 +174,22 @@ final class Endpoints
                 if (isset($fromPath[$key])) {
                     return self::error(400, "\"{$key}\" comes from the path, not the request body");
                 }
-                $args[$key] = $value;
+                if ($acceptsRawRequest && !isset($paramNames[$key])) {
+                    continue;
+                }
+                if (!isset($args[$key])) {
+                    $args[$key] = $value;
+                }
             }
         } else {
             $missing = [];
             $invalid = [];
             foreach ($endpoint->params as $param) {
                 $name = $param['name'];
+                if ($isRequestType($param['type'])) {
+                    $args[$name] = $req;
+                    continue;
+                }
                 if (isset($fromPath[$name])) {
                     continue;
                 }
@@ -156,7 +215,6 @@ final class Endpoints
         try {
             $this->islands->project()->requireSymbol($endpoint->function);
             $ref = new ReflectionFunction($endpoint->function);
-            $req = new \Lyn\Http\Request($endpoint->method, $endpoint->path, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
             return \Lyn\Http\Attributes::wrapHttp($ref, $req, function () use ($label, $ref, $args, $endpoint): Response {
                 try {
                     $result = $ref->invokeArgs(ServerRegistry::bindNamed($label, $ref, $args));

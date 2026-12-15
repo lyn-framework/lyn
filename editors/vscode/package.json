@@ -1,8 +1,8 @@
 {
   "name": "lyn-vscode",
   "displayName": "Lyn",
-  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, go to definition, hover, snippets, breakpoints in .lyn files, and a dev server with pushed hot reloading.",
-  "version": "0.5.2",
+  "description": "Language support for Lyn (.lyn) components: PHP+JSX highlighting, project-wide diagnostics, outline symbols, completions, go to definition, hover, snippets, breakpoints in .lyn files, and pushed hot reloading.",
+  "version": "0.6.0",
   "publisher": "lyn-framework",
   "license": "MIT",
   "icon": "icon.png",

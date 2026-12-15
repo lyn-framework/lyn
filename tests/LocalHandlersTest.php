@@ -51,7 +51,7 @@ PHP;
         Assert::notContains('$reset =', $out1->phpCode, 'block handler declaration stripped from PHP body');
         Assert::notContains('$onType =', $out1->phpCode, 'event handler declaration stripped from PHP body');
 
-        // 2. PHP `fn()` arrow and `function () use (&$c): void { ... }` + `async` handler
+        // 2. PHP `fn()` arrow and `function () use (&$c): void { ... }` calling a server function (no async/await needed)
         $src2 = <<<'PHP'
 <?php
 namespace LocalH2;
@@ -65,8 +65,8 @@ function Panel(string $title = 'Hi'): mixed
 {
     $n = state(1);
     $bump = fn() => $n++;
-    $save = async function () use (&$n): void {
-        $n = await saveItem($n);
+    $save = function () use (&$n): void {
+        $n = saveItem($n);
     };
     $notHandler = 123;
     $fmt = fn(int $x): string => '#' . $x;
@@ -82,7 +82,7 @@ function Panel(string $title = 'Hi'): mixed
 PHP;
         $out2 = $fc->compile($src2, 'panel.lyn');
         Assert::contains('s.n++', $out2->jsCode, 'PHP fn() handler compiled');
-        Assert::contains('async', $out2->jsCode, 'async PHP closure handler compiled');
+        Assert::contains('async', $out2->jsCode, 'PHP closure calling server fn auto-compiles to async JS');
         Assert::contains('saveItem', $out2->jsCode, 'RPC call inside local handler compiled');
         Assert::contains('$fmt = fn(int $x)', $out2->phpCode, 'pure helper closure left untouched in PHP');
 
@@ -116,7 +116,7 @@ PHP;
         Assert::contains('s.c++', $out3->jsCode, 'child component handler prop inlined');
         Assert::contains('s.c = 10', $out3->jsCode, 'nested JSX inside attribute expression rewritten');
 
-        // 4. Named local function inside a component: `function handle_click(): void {}` and `async function save($e): void {}`
+        // 4. Named local function inside a component calling a server function (auto-awaited without async/await)
         $src4 = <<<'PHP'
 <?php
 namespace LocalH4;
@@ -141,16 +141,22 @@ function NamedHandlerApp(): mixed
         $label = $e->target->value;
     }
 
-    async function save_count(): void
+    function save_count(): void
     {
-        $count = await persist($count);
+        $count = persist($count);
+    }
+
+    function save_and_label(): void
+    {
+        save_count();
+        $label = 'saved';
     }
 
     return (
         <section>
             <input value={$label} onInput={on_type} />
             <button onClick={increment}>Increment</button>
-            <button onClick={save_count}>Save</button>
+            <button onClick={save_and_label}>Save</button>
             <p>{$count}</p>
         </section>
     );
@@ -159,8 +165,19 @@ PHP;
         $out4 = $fc->compile($src4, 'named.lyn');
         Assert::contains('s.count++', $out4->jsCode, 'named local function compiled');
         Assert::contains('s.label = $e.target.value', $out4->jsCode, 'named local function with event param compiled');
-        Assert::contains('async', $out4->jsCode, 'async named local function compiled');
+        Assert::contains('async', $out4->jsCode, 'named local function calling server fn auto-compiles to async JS');
+        Assert::contains('(await $save_count())', $out4->jsCode, 'transitive local handler call auto-awaited');
         Assert::notContains('function increment(', $out4->phpCode, 'named local function removed from PHP body');
+
+        // Reject async on local handlers cleanly
+        Assert::throws(
+            static fn () => $fc->compile("<?php\nfunction A(): mixed { \$n = state(0); async function go(): void { \$n++; } return <button onClick={go}>{\$n}</button>; }\n", 'a.lyn'),
+            "'async' is not supported in Lyn",
+        );
+        Assert::throws(
+            static fn () => $fc->compile("<?php\nfunction A(): mixed { \$n = state(0); \$go = async () => \$n++; return <button onClick={\$go}>{\$n}</button>; }\n", 'b.lyn'),
+            "'async' is not supported in Lyn",
+        );
 
         // 6. Transitive local handler calls (handler calling another local handler)
         $src6 = <<<'PHP'
@@ -201,6 +218,50 @@ PHP;
         $phpBody6 = explode('ComponentRegistry::register', $out6->phpCode)[0];
         Assert::notContains('$increase =', $phpBody6, 'transitive $increase stripped from PHP body');
         Assert::notContains('function step_by_two', $phpBody6, 'transitive named helper stripped from PHP body');
+
+        // 7. Inline JSX arrows calling local handlers (with arguments, block bodies, named fns, transitive deps, and "{$var}" interpolation)
+        $src7 = <<<'PHP'
+<?php
+namespace LocalH7;
+
+function persist_tab(string $tab): string
+{
+    return $tab;
+}
+
+function TabsInline(): mixed
+{
+    $tab = state('all');
+    $msg = state('');
+
+    $setTab = ($next) => {
+        $tab = $next;
+        $msg = "Switched to {$next}";
+    };
+
+    function save_and_switch($next): void
+    {
+        $saved = persist_tab($next);
+        $setTab($saved);
+    }
+
+    return (
+        <div>
+            <button onClick={() => $setTab('pending')}>Pending</button>
+            <button onClick={() => { save_and_switch('approved'); }}>Approve</button>
+            <button onClick={() => save_and_switch('denied')}>Deny</button>
+            <p>{$tab}: {$msg}</p>
+        </div>
+    );
+}
+PHP;
+        $out7 = $fc->compile($src7, 'inline_deps.lyn');
+        Assert::contains('$setTab = ($next) =>', $out7->jsCode, 'inline arrow receives $setTab preamble');
+        Assert::contains('Switched to ', $out7->jsCode, 'double-quoted "{$next}" inside local handler parses cleanly');
+        Assert::contains('(await $save_and_switch(', $out7->jsCode, 'inline arrow auto-awaits async local handler');
+        $phpBody7 = explode('ComponentRegistry::register', $out7->phpCode)[0];
+        Assert::notContains('$setTab =', $phpBody7, '$setTab stripped from PHP body when only called from inline arrows');
+        Assert::notContains('function save_and_switch', $phpBody7, 'named fn stripped from PHP body when only called from inline arrows');
 
         // 5. End-to-end SSR render executes cleanly TWICE (proving zero PHP "Cannot redeclare" error)
         $tmp = sys_get_temp_dir() . '/lyn_local_h_' . bin2hex(random_bytes(4)) . '.lyn';

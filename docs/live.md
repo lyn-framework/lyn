@@ -108,10 +108,10 @@ function Room(int $roomId): mixed
     $messages = live("room:{$roomId}", list_messages($roomId));
     $draft = state('');
 
-    $send = async (e) => {
+    $send = (e) => {
         e.preventDefault();
         if (trim($draft) === '') return;
-        await post_message($roomId, $draft);
+        post_message($roomId, $draft);
         $draft = '';
     };
 
@@ -183,6 +183,49 @@ function OnlineCounter(): mixed
 | `Live::useConnection($name)` | Isolate `_lyn_live_events` on its own DB connection |
 | `Live::setRetention($seconds)` | Set auto-prune retention window (default `3600`s) |
 | `Live::useHub($url, $secret)` | Enable zero-polling external SSE Push Hub with HMAC-signed tokens |
+| `Live::useRedis($dsn, $prefix)` | Scale `live()` on Redis (zero-dependency pure-PHP RESP client + Pub/Sub) |
+| `Live::useMercure($hubUrl, $pubKey, $subKey)` | Publish to any Mercure Hub (Caddy/FrankenPHP/Mercure) with scoped HS256 subscriber JWTs |
+| `Live::useTransport($transport)` | Plug in any custom `Lyn\Live\TransportInterface` backend |
+
+## Scale-Out Transports (Redis, Mercure & Native SSE)
+
+### Redis Transport (Zero Dependencies)
+
+Offload cursor reads and realtime Pub/Sub fan-out from SQL onto Redis using Lyn's built-in pure-PHP RESP2 client (`no ext-redis required`):
+
+```php
+use Lyn\Live\Live;
+
+Live::useRedis(
+    dsn: env('REDIS_URL', 'redis://127.0.0.1:6379/0'),
+    prefix: 'app:live',
+    maxEventsPerChannel: 500,
+    ttlSeconds: 3600,
+)->withHub('https://push.example.com', env('LIVE_HUB_SECRET'));
+```
+
+Every `Live::publish()` writes to a capped sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK`) AND broadcasts on Redis `PUBLISH <prefix>:pubsub:<channel>` so external WebSocket/SSE gateways fan out immediately.
+
+### Mercure Hub Transport (Caddy / FrankenPHP / Mercure)
+
+Push directly to any Mercure Hub with zero-dependency HS256 publisher & subscriber JWTs:
+
+```php
+use Lyn\Live\Live;
+
+Live::useMercure(
+    hubUrl: 'https://hub.example.com/.well-known/mercure',
+    publisherJwtKey: env('MERCURE_PUBLISHER_KEY'),
+    subscriberJwtKey: env('MERCURE_SUBSCRIBER_KEY'),
+    topicPrefix: 'https://myapp.com/live/',
+);
+```
+
+`/_lyn/live` automatically returns a signed Mercure `hubUrl` for the user's authorized channels, and `runtime/live.js` upgrades to native `EventSource` seamlessly.
+
+### Native SSE Mode
+
+Clients (or FrankenPHP / long-running runtimes) can request `GET /_lyn/live?channels=orders&since=0&stream=1` (or send `Accept: text/event-stream` and `Last-Event-ID`) to receive standard Server-Sent Events (`text/event-stream`).
 
 ## Built for Production Scale
 

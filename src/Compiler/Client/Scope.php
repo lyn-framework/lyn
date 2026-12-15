@@ -15,6 +15,9 @@ final class Scope
     /** @var array<string, array{js: string, kind: string}> */
     private array $vars = [];
 
+    /** @var array<string, true> local variables holding compiled async closures (call server functions) */
+    private array $asyncVars = [];
+
     public function __construct(
         public readonly ?Scope $parent = null,
     ) {
@@ -29,6 +32,22 @@ final class Scope
     public function declare(string $name, string $kind, string $js): void
     {
         $this->vars[$name] = ['js' => $js, 'kind' => $kind];
+        unset($this->asyncVars[$name]);
+    }
+
+    public function markAsync(string $name): void
+    {
+        $this->asyncVars[$name] = true;
+    }
+
+    public function isAsync(string $name): bool
+    {
+        for ($s = $this; $s !== null; $s = $s->parent) {
+            if (isset($s->vars[$name])) {
+                return isset($s->asyncVars[$name]);
+            }
+        }
+        return false;
     }
 
     /** @return array{js: string, kind: string}|null */

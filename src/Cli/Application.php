@@ -45,7 +45,11 @@ final class Application
                 'queue:status' => $this->handleQueueStatus($rest),
                 'queue:failed' => $this->handleQueueFailed($rest),
                 'queue:retry' => $this->handleQueueRetry($rest),
+                'schedule:list' => $this->handleScheduleList($rest),
+                'schedule:run' => $this->handleScheduleRun($rest),
+                'schedule:work' => $this->handleScheduleWork($rest),
                 'split:plan' => $this->handleSplitPlan($rest),
+                'lsp' => $this->handleLsp($rest),
                 'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
                 default => $this->handleUnknown($command),
@@ -1025,11 +1029,107 @@ Usage:
   lyn make <Folder/Name> [target] [--island]
       Create a component file in the first source directory, with the namespace its folder maps to.
 
+  lyn schedule:list [target]
+      List all scheduled cron tasks registered via Lyn\Schedule\Schedule.
+
+  lyn schedule:run [target]
+      Run all scheduled tasks due right now (invoke every minute from cron).
+
+  lyn schedule:work [target] [--once]
+      Run the built-in scheduler loop in the foreground (checks every minute).
+
+  lyn lsp [--no-lint]
+      Start the Lyn Language Server (LSP 3.17 over stdio) for VS Code, Cursor, Neovim, Zed, or Helix.
+
   lyn compile <file.lyn> [--out-php=file] [--out-js=file]
       Show the PHP and JavaScript one file compiles to.
 
 TEXT;
         return 0;
+    }
+
+    private function bootScheduleProject(?string $target): void
+    {
+        if ($target === null && \Lyn\Project::findConfig(getcwd() ?: '.') === null) {
+            return;
+        }
+        [$project] = $this->open($target, preferProject: true);
+        if ($project !== null) {
+            $project->runBootstrap();
+        }
+    }
+
+    private function handleScheduleList(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $this->bootScheduleProject($positional[0] ?? null);
+        $tasks = \Lyn\Schedule\Schedule::all();
+        if ($tasks === []) {
+            echo "No scheduled tasks registered.\n";
+            return 0;
+        }
+        foreach ($tasks as $t) {
+            $next = $t->nextRunDate()->format('Y-m-d H:i:s T');
+            $lock = $t->preventOverlap ? ' [no-overlap]' : '';
+            $desc = $t->description !== '' ? " — {$t->description}" : '';
+            echo sprintf("  %-15s %-22s next: %s%s%s\n", $t->expression, $t->name, $next, $lock, $desc);
+        }
+        return 0;
+    }
+
+    private function handleScheduleRun(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $this->bootScheduleProject($positional[0] ?? null);
+        $results = \Lyn\Schedule\Schedule::runDue();
+        if ($results === []) {
+            echo "No scheduled tasks are due.\n";
+            return 0;
+        }
+        $failed = 0;
+        foreach ($results as $r) {
+            if ($r['status'] === 'failed') {
+                $failed++;
+                fwrite(STDERR, "[FAIL] {$r['name']} ({$r['durationMs']}ms): {$r['error']}\n");
+            } elseif ($r['status'] === 'skipped_lock') {
+                echo "[SKIP] {$r['name']} (already running)\n";
+            } else {
+                echo "[OK]   {$r['name']} ({$r['durationMs']}ms)\n";
+            }
+        }
+        return $failed > 0 ? 1 : 0;
+    }
+
+    private function handleScheduleWork(array $args): int
+    {
+        [$positional, $flags] = $this->parseArgs($args);
+        $this->bootScheduleProject($positional[0] ?? null);
+        $once = isset($flags['once']);
+        $lastMinute = '';
+        while (true) {
+            $now = new \DateTimeImmutable('now');
+            $minuteKey = $now->format('Y-m-d H:i');
+            if ($minuteKey !== $lastMinute) {
+                $lastMinute = $minuteKey;
+                foreach (\Lyn\Schedule\Schedule::runDue($now) as $r) {
+                    $tag = strtoupper($r['status']);
+                    echo "[{$minuteKey}] [{$tag}] {$r['name']} ({$r['durationMs']}ms)" . ($r['error'] ? ": {$r['error']}" : '') . "\n";
+                }
+            }
+            if ($once) {
+                return 0;
+            }
+            sleep(1);
+        }
+    }
+
+    private function handleLsp(array $args): int
+    {
+        [, $flags] = $this->parseArgs($args);
+        $server = new \Lyn\Lsp\Server(
+            new \Lyn\Lsp\Analyzer(enablePhpLint: !isset($flags['no-lint'])),
+        );
+        return $server->serve();
     }
 
     private function handleUnknown(string $command): int

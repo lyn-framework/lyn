@@ -183,8 +183,13 @@ final class ClientCompilerTest
             [self::handler("‸save(1, name: 'x');", $save), 'Mixing positional and named arguments is not supported when calling save() from the browser'],
             [self::handler('try { $n++; } catch (\Exception $e) { $x = ‸$e->getLine(); }'), 'Only getMessage() and getCode() can be called on a caught error in the browser'],
             [self::handler('$x = ‸async;'), "Unknown name 'async' (did you mean \$async?)"],
+            [self::handler('‸await save(1);', "function save(int \$n): int { return \$n; }\n"), "'await' is not supported in Lyn"],
+            [self::handler('$f = ‸async fn() => 1;'), "'async' is not supported in Lyn"],
+            [self::handler('$f = ‸async (e) => 1;'), "'async' is not supported in Lyn"],
+            [self::handler('$f = ‸async e => 1;'), "'async' is not supported in Lyn"],
+            [self::handler('$f = ‸async function () { return 1; };'), "'async' is not supported in Lyn"],
             // Markup that re-renders
-            [self::markup('‸await $n'), "'await' can only be used in event handlers"],
+            [self::markup('‸await $n'), "'await' is not supported in Lyn"],
             [self::markup('$n . ‸/*__PE_JSX_99__*/'), 'Internal error: unknown JSX placeholder'],
             [self::markup('array_map(fn($x) => ‸/*__PE_JSX_99__*/, $items)'), 'Internal error: unknown JSX placeholder'],
             [self::markup('‸$this . $n'), '$this is not available in the browser'],
@@ -386,8 +391,7 @@ final class ClientCompilerTest
         $save = "function save(int \$id = 0, string \$name = ''): array { return []; }\n";
         $cases = [
             ['() => $out = Math.max(1, 2) . "-" . parseInt("42px") . JSON.stringify([1])', '"2-42[1]"'],
-            ['async () => { $out = await Promise.resolve(5); }', '5'],
-            ['() => { $f = async fn() => 1; $g = async (e) => 2; $h = async e => 3; $k = async function () { return 4; }; $out = [$f(), $g(1), $h(1), $k()]; $out = count($out); }', '4'],
+            ['() => { $f = fn() => 1; $g = (e) => 2; $h = e => 3; $k = function () { return 4; }; $out = [$f(), $g(1), $h(1), $k()]; $out = count($out); }', '4'],
             ['e => $out = e.type', '"click"'],
             ['(e): void => $out = e.target.value', '"typed"'],
             ['($ev) => { $ev = "mine"; $out = $ev; }', '"mine"'],
@@ -395,7 +399,7 @@ final class ClientCompilerTest
             ['(e) => { $el = e.target; $out = "$el->value/$el?->value/{$el->value}"; }', '"typed/typed/typed"'],
             ['() => { $el = document.body; $el->foo = 1; unset($el->foo); $out = $el->foo ?? "gone"; }', '"gone"'],
             ['() => $out = save(id: 1, name: "x")', '{"name":"save","args":{"id":1,"name":"x"}}'],
-            ['() => $out = await save(2)', '{"name":"save","args":[2]}'],
+            ['() => { $run = () => save(2); $out = $run(); }', '{"name":"save","args":[2]}'],
             ['() => { try { save(404); } catch (\Exception $e) { $out = [$e->getMessage(), $e->getCode()]; } }', '["not found",404]'],
             ['() => { navigate("/next", replace: true); $out = $navigated; }', '[["/next",{"replace":true}]]'],
             ['() => { navigate("?tab=2", shallow: true, replace: true, title: "Tab 2"); $out = $navigated[$navigated ? count($navigated) - 1 : 0]; }', '["?tab=2",{"shallow":true,"replace":true,"title":"Tab 2"}]'],

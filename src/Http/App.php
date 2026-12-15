@@ -210,8 +210,31 @@ final class App
         }
 
         $since = isset($query['since']) && is_numeric($query['since']) ? max(0, (int) $query['since']) : 0;
+        if ($since === 0 && isset($headers['last-event-id']) && is_numeric($headers['last-event-id'])) {
+            $since = max(0, (int) $headers['last-event-id']);
+        }
         $data = Live::since($channels, $since);
         $hub = Live::hubConnectionFor($channels);
+
+        // Native SSE response mode (`GET /_lyn/live?stream=1&channels=...` or `Accept: text/event-stream`)
+        $wantsSse = (($query['stream'] ?? '') === '1')
+            || str_contains(strtolower((string) ($headers['accept'] ?? '')), 'text/event-stream');
+        if ($wantsSse) {
+            $sse = "retry: 1500\n";
+            foreach ($data['events'] as $ev) {
+                $sse .= "id: {$ev['id']}\n";
+                $sse .= 'data: ' . json_encode($ev, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n\n";
+            }
+            if ($data['events'] === []) {
+                $sse .= ": cursor {$data['cursor']}\n\n";
+            }
+            return new Response(200, [
+                'Content-Type' => 'text/event-stream; charset=utf-8',
+                'Cache-Control' => 'no-cache, no-store',
+                'X-Accel-Buffering' => 'no',
+            ], $sse);
+        }
+
         $etag = 'W/"live-' . $data['cursor'] . '"';
 
         if ($hub === null && $data['events'] === [] && ($headers['if-none-match'] ?? null) === $etag) {
@@ -223,7 +246,12 @@ final class App
 
         if ($hub !== null) {
             $data['hub'] = $hub['hub'];
-            $data['token'] = $hub['token'];
+            if (isset($hub['token'])) {
+                $data['token'] = $hub['token'];
+            }
+            if (isset($hub['hubUrl'])) {
+                $data['hubUrl'] = $hub['hubUrl'];
+            }
         }
 
         return Response::json($data, 200, ['ETag' => $etag]);

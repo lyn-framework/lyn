@@ -57,12 +57,14 @@
 
   const mounted = new Set();
 
-  function mount(el, fn) {
-    if (el.__lynMounted) return;
-    el.__lynMounted = true;
+  function mount(el, fn, key) {
+    const k = key || 'mount';
+    const seen = el.__lynMounted || (el.__lynMounted = new Set());
+    if (seen.has(k)) return;
+    seen.add(k);
     const keep = (cleanup) => {
       if (typeof cleanup !== 'function') return;
-      el.__lynCleanup = cleanup;
+      (el.__lynCleanups || (el.__lynCleanups = [])).push(cleanup);
       mounted.add(el);
     };
     const result = fn(el);
@@ -77,12 +79,14 @@
       while (n && n !== root) n = n.parentNode;
       if (!n) continue;
       mounted.delete(el);
-      const cleanup = el.__lynCleanup;
-      el.__lynCleanup = null;
-      try {
-        cleanup();
-      } catch (err) {
-        report(err, null, 'onMount cleanup');
+      const cleanups = el.__lynCleanups;
+      el.__lynCleanups = null;
+      for (const cleanup of cleanups) {
+        try {
+          cleanup();
+        } catch (err) {
+          report(err, null, 'onMount cleanup');
+        }
       }
     }
   }
@@ -761,6 +765,10 @@
       const liveMod = need('live', compName);
       if (liveMod) liveMod.bind(state, initial.live, rootEl);
     }
+    const callCtrl = def.calls ? (() => {
+      const callMod = need('call', compName);
+      return callMod ? callMod.bind(state, target, props, def.calls, rootEl, compName) : null;
+    })() : null;
 
     // Elements owned by this island (not by nested islands)
     const elementsById = new Map();
@@ -946,9 +954,12 @@
     if (def.nav && typeof document.addEventListener === 'function') {
       const onNav = () => schedule();
       document.addEventListener('lyn:navigated', onNav);
-      mounts.push([rootEl, () => () => document.removeEventListener('lyn:navigated', onNav)]);
+      mounts.push([rootEl, () => () => document.removeEventListener('lyn:navigated', onNav), 'nav']);
     }
-    for (const [el, fn] of mounts) mount(el, fn);
+    if (callCtrl) {
+      mounts.push([rootEl, () => { callCtrl.start(); return callCtrl.stop; }, 'call']);
+    }
+    for (const [el, fn, key] of mounts) mount(el, fn, key);
   }
 
   function hydrateAll() {

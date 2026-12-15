@@ -72,17 +72,17 @@ function ContactForm(): mixed
     $message = state('');
     $saving = state(false);
 
-    $submit = async (e) => {
+    $submit = (e) => {
         e.preventDefault();
         $saving = true;
         $message = '';
         try {
-            $res = await create_contact($name, $email);
+            $res = create_contact($name, $email);
             $message = 'Saved #' . $res['id'] . ' (' . $res['name'] . ')';
             $name = '';
             $email = '';
-        } catch ($err) {
-            $message = $err['message'] ?? 'Validation failed';
+        } catch (\Throwable $err) {
+            $message = $err->getMessage();
         }
         $saving = false;
     };
@@ -126,14 +126,14 @@ function Login(): mixed
     $password = state('');
     $error = state('');
 
-    $submit = async (e) => {
+    $submit = (e) => {
         e.preventDefault();
         $error = '';
         try {
-            await sign_in($email, $password);
+            sign_in($email, $password);
             navigate('/dashboard', reload: true);
-        } catch ($err) {
-            $error = $err['message'] ?? 'Login failed';
+        } catch (\Throwable $err) {
+            $error = $err->getMessage();
         }
     };
 

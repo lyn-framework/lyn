@@ -64,6 +64,8 @@ final class ComponentAnalyzer
                     markup: $analysis['markup'],
                     pageEffects: $analysis['pageEffects'],
                     returns: $analysis['returns'],
+                    calls: $analysis['calls'],
+                    callTriggers: $analysis['callTriggers'],
                 );
             } else {
                 $functions[strtolower($decl['name'])] = [
@@ -643,6 +645,10 @@ final class ComponentAnalyzer
         $contexts = [];
         /** @var array<string, true> $lives variable => true, for $x = live($channel, ...) */
         $lives = [];
+        /** @var list<array<string, mixed>> $calls reactive call() declarations */
+        $calls = [];
+        /** @var array<string, int> $callTriggers trigger variable name => index in $calls */
+        $callTriggers = [];
 
         $mentioned = [];
         /** @var list<array{var: string, op: string, from: int, to: int, blocks: list<int>, depth: int, p: int}> $assignments */
@@ -764,12 +770,69 @@ final class ComponentAnalyzer
                 continue;
             }
 
+            // Destructured reactive call(): [$data, $status, $error, $loading, $run] = call(...);
+            if ($t === '[' && $scopes === []) {
+                $bracketClose = $this->matchIn($toks, $i, '[', ']');
+                if ($bracketClose < $n
+                    && ($toks[$bracketClose + 1]['t'] ?? null) === '='
+                    && ($toks[$bracketClose + 2]['t'] ?? null) === T_STRING
+                    && strtolower($toks[$bracketClose + 2]['v']) === 'call'
+                    && ($toks[$bracketClose + 3]['t'] ?? null) === '(') {
+                    if ($blockStack !== []) {
+                        throw $err(
+                            'call() can only be used as [$data, $status, $error, $loading, $run] = call(...) at the top level of a component, not inside conditions or loops',
+                            $toks[$bracketClose + 2]['p'],
+                        );
+                    }
+                    [$callSpec, $callClose] = $this->parseCallDecl($body, $bodyOffset, $toks, $i, $bracketClose, $bracketClose + 3, $states, $callTriggers, $err);
+                    $idx = count($calls);
+                    $callSpec['index'] = $idx;
+                    $calls[] = $callSpec;
+                    $initExpr = $callSpec['options']['initial']['expr'] ?? 'null';
+                    $initOffset = $callSpec['options']['initial']['offset'] ?? ($bodyOffset + $toks[$bracketClose + 2]['p']);
+                    if ($callSpec['vars']['data'] !== null) {
+                        $states[$callSpec['vars']['data']] = $initExpr;
+                        $stateOffsets[$callSpec['vars']['data']] = $initOffset;
+                        $mentioned[$callSpec['vars']['data']] = true;
+                    }
+                    if ($callSpec['vars']['status'] !== null) {
+                        $states[$callSpec['vars']['status']] = "'idle'";
+                        $stateOffsets[$callSpec['vars']['status']] = $bodyOffset + $toks[$bracketClose + 2]['p'];
+                        $mentioned[$callSpec['vars']['status']] = true;
+                    }
+                    if ($callSpec['vars']['error'] !== null) {
+                        $states[$callSpec['vars']['error']] = 'null';
+                        $stateOffsets[$callSpec['vars']['error']] = $bodyOffset + $toks[$bracketClose + 2]['p'];
+                        $mentioned[$callSpec['vars']['error']] = true;
+                    }
+                    if ($callSpec['vars']['loading'] !== null) {
+                        $states[$callSpec['vars']['loading']] = 'false';
+                        $stateOffsets[$callSpec['vars']['loading']] = $bodyOffset + $toks[$bracketClose + 2]['p'];
+                        $mentioned[$callSpec['vars']['loading']] = true;
+                    }
+                    if ($callSpec['vars']['progress'] !== null) {
+                        $states[$callSpec['vars']['progress']] = '0';
+                        $stateOffsets[$callSpec['vars']['progress']] = $bodyOffset + $toks[$bracketClose + 2]['p'];
+                        $mentioned[$callSpec['vars']['progress']] = true;
+                    }
+                    if ($callSpec['vars']['run'] !== null) {
+                        $callTriggers[$callSpec['vars']['run']] = $idx;
+                    }
+                    $i = $callClose;
+                    continue;
+                }
+            }
+
             // Declarations ($x = state(...)) are consumed below when their variable is reached, so a state()
             // call seen here is used some other way.
-            if ($t === T_STRING && in_array(strtolower($toks[$i]['v']), ['state', 'usestate', 'context'], true) && ($toks[$i + 1]['t'] ?? null) === '(') {
+            if ($t === T_STRING && in_array(strtolower($toks[$i]['v']), ['state', 'usestate', 'context', 'call'], true) && ($toks[$i + 1]['t'] ?? null) === '(') {
                 $before = $toks[$i - 1]['t'] ?? null;
                 if (!in_array($before, [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_NS_SEPARATOR], true)) {
-                    $fn = strtolower($toks[$i]['v']) === 'context' ? 'context' : 'state';
+                    $low = strtolower($toks[$i]['v']);
+                    if ($low === 'call') {
+                        throw $err('call() can only be used as [$data, $status, $error, $loading, $run] = call(...) at the top level of a component', $toks[$i]['p']);
+                    }
+                    $fn = $low === 'context' ? 'context' : 'state';
                     throw $err("{$fn}() can only be used as \$name = {$fn}(...) at the top level of a component, not inside expressions, conditions or loops", $toks[$i]['p']);
                 }
             }
@@ -915,6 +978,12 @@ final class ComponentAnalyzer
                     $a['p'],
                 );
             }
+            if (isset($callTriggers[$a['var']])) {
+                throw $err(
+                    "\${$a['var']} is a call() trigger and cannot be reassigned",
+                    $a['p'],
+                );
+            }
         }
 
         // The body's statements: if/else chains are followed so that values computed in their branches, and
@@ -1036,7 +1105,7 @@ final class ComponentAnalyzer
 
         $locals = [];
         foreach (array_merge(array_keys($mentioned), $paramNames) as $var) {
-            if (!isset($states[$var]) && !isset($derived[$var]) && !isset($dependents[$var])) {
+            if (!isset($states[$var]) && !isset($derived[$var]) && !isset($dependents[$var]) && !isset($callTriggers[$var])) {
                 $locals[$var] = true;
             }
         }
@@ -1060,7 +1129,207 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'returns' => $returns];
+        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'returns' => $returns, 'calls' => $calls, 'callTriggers' => $callTriggers];
+    }
+
+    /**
+     * Parses `[$data, $status, $error, $loading, $run] = call($target, initial: ..., method: ..., headers: ..., body: ..., credentials: ..., lazy: ...)`.
+     *
+     * @param list<array{t: int|string, v: string, p: int}> $toks
+     * @param array<string, string> $states
+     * @param array<string, int> $callTriggers
+     * @param Closure(string, int): CompileError $err
+     * @return array{0: array<string, mixed>, 1: int}
+     */
+    private function parseCallDecl(
+        string $body,
+        int $bodyOffset,
+        array $toks,
+        int $bracketOpen,
+        int $bracketClose,
+        int $callOpen,
+        array $states,
+        array $callTriggers,
+        Closure $err,
+    ): array {
+        // 1. Parse destructuring slots [0..5]
+        $slotNames = ['data', 'status', 'error', 'loading', 'run', 'progress'];
+        $vars = ['data' => null, 'status' => null, 'error' => null, 'loading' => null, 'run' => null, 'progress' => null];
+        $slot = 0;
+        $seen = [];
+        $cur = [];
+        $flushSlot = static function () use (&$cur, &$slot, &$vars, &$seen, $slotNames, $states, $callTriggers, $err, $toks, $bracketOpen): void {
+            if ($slot >= count($slotNames)) {
+                throw $err('call() returns at most 6 values: [$data, $status, $error, $loading, $run, $progress]', $cur[0]['p'] ?? $toks[$bracketOpen]['p']);
+            }
+            if ($cur !== []) {
+                if (count($cur) !== 1 || $cur[0]['t'] !== T_VARIABLE) {
+                    throw $err('call() destructuring expects variable names: [$data, $status, $error, $loading, $run]', $cur[0]['p']);
+                }
+                $name = substr($cur[0]['v'], 1);
+                if (isset($seen[$name]) || isset($states[$name]) || isset($callTriggers[$name])) {
+                    throw $err("Duplicate variable \${$name} in call() destructuring", $cur[0]['p']);
+                }
+                $seen[$name] = true;
+                $vars[$slotNames[$slot]] = $name;
+            }
+            $slot++;
+            $cur = [];
+        };
+        for ($k = $bracketOpen + 1; $k < $bracketClose; $k++) {
+            if ($toks[$k]['t'] === ',') {
+                $flushSlot();
+                continue;
+            }
+            $cur[] = $toks[$k];
+        }
+        if ($cur !== []) {
+            $flushSlot();
+        }
+        if ($seen === []) {
+            throw $err('call() needs at least one destructured variable, e.g. [$data, $status, $error, $loading, $run] = call(...)', $toks[$bracketOpen]['p']);
+        }
+
+        // 2. Parse call(...) arguments
+        $callClose = $this->matchIn($toks, $callOpen, '(', ')');
+        if ($callClose >= count($toks)) {
+            throw $err('Unclosed call(...)', $toks[$callOpen]['p']);
+        }
+        $argRanges = [];
+        $depth = 0;
+        $start = $callOpen + 1;
+        for ($k = $callOpen + 1; $k < $callClose; $k++) {
+            $kt = $toks[$k]['t'];
+            if ($kt === '(' || $kt === '[' || $kt === '{') {
+                $depth++;
+            } elseif ($kt === ')' || $kt === ']' || $kt === '}') {
+                $depth--;
+            } elseif ($kt === ',' && $depth === 0) {
+                if ($k > $start) {
+                    $argRanges[] = [$start, $k];
+                }
+                $start = $k + 1;
+            }
+        }
+        if ($callClose > $start) {
+            $argRanges[] = [$start, $callClose];
+        }
+        if ($argRanges === []) {
+            throw $err('call() requires a URL or callback as its first argument', $toks[$callOpen]['p']);
+        }
+
+        $sliceRange = static function (int $fromIdx, int $toIdx) use ($body, $bodyOffset, $toks): array {
+            $bStart = $toks[$fromIdx]['p'];
+            $last = $toks[$toIdx - 1];
+            $bEnd = $last['p'] + strlen($last['v']);
+            $raw = substr($body, $bStart, max(0, $bEnd - $bStart));
+            $lead = strlen($raw) - strlen(ltrim($raw));
+            return ['expr' => trim($raw), 'offset' => $bodyOffset + $bStart + $lead];
+        };
+
+        $allowedOpts = ['initial', 'method', 'headers', 'body', 'credentials', 'lazy'];
+        $target = null;
+        $targetFrom = 0;
+        $targetTo = 0;
+        $options = [];
+        foreach ($argRanges as $idx => [$af, $at]) {
+            $isNamed = $af + 1 < $at && $toks[$af]['t'] === T_STRING && $toks[$af + 1]['t'] === ':';
+            if ($idx === 0) {
+                if ($isNamed) {
+                    throw $err('The first argument to call() must be a positional URL or callback', $toks[$af]['p']);
+                }
+                $target = $sliceRange($af, $at);
+                $targetFrom = $af;
+                $targetTo = $at;
+                continue;
+            }
+            if (!$isNamed) {
+                throw $err('Additional arguments to call() must be named options (initial:, method:, headers:, body:, credentials:, lazy:)', $toks[$af]['p']);
+            }
+            $optName = $toks[$af]['v'];
+            if (!in_array($optName, $allowedOpts, true)) {
+                throw $err("call() has no option '{$optName}'; it takes initial:, method:, headers:, body:, credentials:, or lazy:", $toks[$af]['p']);
+            }
+            if ($af + 2 >= $at) {
+                throw $err("Option '{$optName}:' in call() needs a value", $toks[$af]['p']);
+            }
+            $options[$optName] = $sliceRange($af + 2, $at);
+        }
+
+        // 3. Detect callback target and parameter count
+        $firstTok = $toks[$targetFrom];
+        if ($firstTok['t'] === T_STRING && strtolower($firstTok['v']) === 'async') {
+            throw $err(
+                "'async' is not supported in Lyn: server functions run asynchronously automatically, and external browser calls use [\$data, \$status, \$error, \$loading, \$run] = call(...)",
+                $firstTok['p'],
+            );
+        }
+        $isCallback = false;
+        $paramCount = 0;
+        if ($firstTok['t'] === T_FN || $firstTok['t'] === T_FUNCTION) {
+            $isCallback = true;
+            $pOpen = $targetFrom + 1;
+            while ($pOpen < $targetTo && $toks[$pOpen]['t'] !== '(') {
+                $pOpen++;
+            }
+            $paramCount = $pOpen < $targetTo ? $this->countCallbackParams($toks, $pOpen, $targetTo) : 0;
+        } elseif ($firstTok['t'] === '(') {
+            $pClose = $this->matchIn($toks, $targetFrom, '(', ')');
+            if ($pClose < $targetTo) {
+                $after = $pClose + 1;
+                while ($after < $targetTo && $toks[$after]['t'] !== T_DOUBLE_ARROW && $toks[$after]['t'] !== '{') {
+                    $after++;
+                }
+                if ($after < $targetTo && $toks[$after]['t'] === T_DOUBLE_ARROW) {
+                    $isCallback = true;
+                    $paramCount = $this->countCallbackParams($toks, $targetFrom, $pClose + 1);
+                }
+            }
+        } elseif (($firstTok['t'] === T_STRING || $firstTok['t'] === T_VARIABLE) && ($toks[$targetFrom + 1]['t'] ?? null) === T_DOUBLE_ARROW) {
+            $isCallback = true;
+            $paramCount = 1;
+        }
+        if ($isCallback) {
+            foreach (['method', 'headers', 'body', 'credentials'] as $httpOpt) {
+                if (isset($options[$httpOpt])) {
+                    throw $err("Option '{$httpOpt}:' only applies when call() is given a URL string, not a callback", $options[$httpOpt]['offset'] - $bodyOffset);
+                }
+            }
+        }
+
+        return [[
+            'callStart' => $toks[$bracketClose + 2]['p'],
+            'callEnd' => $toks[$callClose]['p'] + 1,
+            'callOffset' => $toks[$bracketClose + 2]['p'],
+            'vars' => $vars,
+            'target' => $target['expr'],
+            'targetOffset' => $target['offset'],
+            'isCallback' => $isCallback,
+            'paramCount' => $paramCount,
+            'options' => $options,
+        ], $callClose];
+    }
+
+    /** @param list<array{t: int|string, v: string, p: int}> $toks */
+    private function countCallbackParams(array $toks, int $openParen, int $limit): int
+    {
+        $close = min($this->matchIn($toks, $openParen, '(', ')'), $limit);
+        if ($openParen + 1 >= $close) {
+            return 0;
+        }
+        $count = 1;
+        $depth = 0;
+        for ($k = $openParen + 1; $k < $close; $k++) {
+            $kt = $toks[$k]['t'];
+            if ($kt === '(' || $kt === '[' || $kt === '{') {
+                $depth++;
+            } elseif ($kt === ')' || $kt === ']' || $kt === '}') {
+                $depth--;
+            } elseif ($kt === ',' && $depth === 0 && $k + 1 < $close) {
+                $count++;
+            }
+        }
+        return $count;
     }
 
     /**

@@ -39,6 +39,7 @@ final class Live
 
     private static ?string $hubUrl = null;
     private static ?string $hubSecret = null;
+    private static ?TransportInterface $transport = null;
 
     private static int $retentionSeconds = 3600;
     private static int $lastAutoPruneAt = 0;
@@ -82,13 +83,59 @@ final class Live
     }
 
     /**
-     * Returns `{hub, token}` for browser SSE upgrade if both hub URL and secret are configured, else `null`.
+     * Installs a custom scale-out realtime transport (e.g. `RedisTransport` or `MercureTransport`).
+     * Pass `null` to restore the default SQL database transport.
+     */
+    public static function useTransport(?TransportInterface $transport): void
+    {
+        self::$transport = $transport;
+    }
+
+    /** Returns the active custom transport, or `null` when using the built-in SQL table transport. */
+    public static function transport(): ?TransportInterface
+    {
+        return self::$transport;
+    }
+
+    /** Configures Lyn `live()` to run on Redis (zero-dependency pure-PHP RESP client). */
+    public static function useRedis(
+        string $dsn = 'redis://127.0.0.1:6379',
+        string $prefix = 'lyn:live',
+        int $maxEventsPerChannel = 500,
+        int $ttlSeconds = 3600,
+    ): RedisTransport {
+        $t = new RedisTransport($dsn, $prefix, $maxEventsPerChannel, $ttlSeconds);
+        self::$transport = $t;
+        return $t;
+    }
+
+    /** Configures Lyn `live()` to publish via a Mercure Hub with scoped HS256 subscriber JWTs. */
+    public static function useMercure(
+        string $hubUrl,
+        string $publisherJwtKey,
+        ?string $subscriberJwtKey = null,
+        string $topicPrefix = 'https://lyn.local/live/',
+        bool $privateUpdates = true,
+    ): MercureTransport {
+        $t = new MercureTransport($hubUrl, $publisherJwtKey, $subscriberJwtKey, $topicPrefix, $privateUpdates);
+        self::$transport = $t;
+        return $t;
+    }
+
+    /**
+     * Returns `{hub, token, hubUrl?}` for browser SSE upgrade if a push hub or transport is configured, else `null`.
      *
      * @param list<string> $channels
-     * @return array{hub: string, token: string}|null
+     * @return array{hub: string, token?: string, hubUrl?: string}|null
      */
     public static function hubConnectionFor(array $channels, int $ttlSeconds = 300): ?array
     {
+        if (self::$transport !== null) {
+            $tHub = self::$transport->hubConnectionFor($channels, $ttlSeconds);
+            if ($tHub !== null) {
+                return $tHub;
+            }
+        }
         if (self::$hubUrl === null || self::$hubSecret === null || self::$hubSecret === '') {
             return null;
         }
@@ -400,6 +447,13 @@ final class Live
         if ($clean === '' || strlen($clean) > 191 || preg_match('/[\x00-\x1F\x7F]/', $clean) === 1) {
             throw new InvalidArgumentException('Live channel must be a non-empty string without control characters (max 191 chars)');
         }
+        if (self::$transport !== null) {
+            $id = self::$transport->publish($clean, $event, $payload, $now);
+            if (self::$hubUrl !== null) {
+                self::notifyHub($id, $clean, $event, $payload);
+            }
+            return $id;
+        }
         $conn = $connection ?? self::$connection;
         self::ensureTable($conn);
 
@@ -443,6 +497,9 @@ final class Live
      */
     public static function latestCursor(?string $connection = null): int
     {
+        if (self::$transport !== null) {
+            return self::$transport->latestCursor();
+        }
         $conn = $connection ?? self::$connection;
         if (self::hasApcu()) {
             $ok = false;
@@ -476,6 +533,9 @@ final class Live
         $after = max(0, $afterId);
         if ($channels === []) {
             return ['cursor' => $after, 'events' => []];
+        }
+        if (self::$transport !== null) {
+            return self::$transport->since($channels, $after, max(1, min(200, $limit)));
         }
 
         // Fast path: if APCu knows the global cursor hasn't moved past $after, skip DB entirely
@@ -527,6 +587,9 @@ final class Live
     /** Deletes live events older than $olderThanSeconds and returns the count removed. */
     public static function prune(int $olderThanSeconds = 3600, ?string $connection = null, ?int $now = null): int
     {
+        if (self::$transport !== null) {
+            return self::$transport->prune($olderThanSeconds, $now);
+        }
         $conn = $connection ?? self::$connection;
         if (!Db::hasConnection($conn) || !Schema::hasTable(self::EVENTS_TABLE, $conn)) {
             return 0;
@@ -548,6 +611,7 @@ final class Live
         self::$ensured = [];
         self::$hubUrl = null;
         self::$hubSecret = null;
+        self::$transport = null;
         self::$retentionSeconds = 3600;
         self::$lastAutoPruneAt = 0;
         self::$suppressNotify = false;

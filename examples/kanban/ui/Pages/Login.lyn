@@ -1,0 +1,78 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Pages;
+
+use Lyn\Page;
+use function Kanban\Ui\Actions\demo_users;
+use function Kanban\Ui\Actions\sign_in_user;
+use function Kanban\Ui\Actions\switch_user;
+
+function Login(): mixed
+{
+    Page::title('Sign In — SprintFlow');
+    $accounts = demo_users();
+    $email = state('maya@sprintflow.io');
+    $password = state('demo1234');
+    $error = state('');
+    $busy = state(false);
+
+    $submit = (e) => {
+        e.preventDefault();
+        $busy = true;
+        $error = '';
+        try {
+            sign_in_user($email, $password);
+            navigate('/', reload: true);
+        } catch (\Throwable $err) {
+            $error = $err->getMessage();
+        }
+        $busy = false;
+    };
+
+    return (
+        <div class="login-card">
+            <div class="brand" style="margin-bottom: 18px">
+                <span class="brand-mark">SF</span>
+                <div>
+                    <div class="brand-name">SprintFlow</div>
+                    <div class="brand-sub">Zero-JS Drag-and-Drop Kanban</div>
+                </div>
+            </div>
+
+            <form class="stack" onSubmit={$submit}>
+                <label class="field">
+                    <span>Email</span>
+                    <input type="email" value={$email} onInput={(e) => $email = e.target.value} required />
+                </label>
+                <label class="field">
+                    <span>Password (demo1234)</span>
+                    <input type="password" value={$password} onInput={(e) => $password = e.target.value} required />
+                </label>
+                {$error !== '' ? <div class="alert alert-danger">{$error}</div> : null}
+                <button type="submit" class="btn btn-primary btn-block" disabled={$busy}>
+                    {$busy ? 'Signing in...' : 'Sign In'}
+                </button>
+            </form>
+
+            <div class="divider">Or instant demo persona</div>
+            <div class="demo-grid">
+                {array_map(fn ($u) => (
+                    <button
+                        key={$u['id']}
+                        type="button"
+                        class="demo-btn"
+                        onClick={() => {
+                            switch_user($u['id']);
+                            navigate('/', reload: true);
+                        }}
+                    >
+                        <strong>{$u['name']}</strong>
+                        <span class="small muted">{strtoupper($u['role'])} · {$u['title']}</span>
+                    </button>
+                ), $accounts)}
+            </div>
+        </div>
+    );
+}

@@ -1,0 +1,147 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Pages;
+
+use Lyn\Page;
+use function Roster\Ui\Actions\current_persona;
+use function Roster\Ui\Actions\demo_accounts;
+use function Roster\Ui\Actions\pending_approvals_count;
+use function Roster\Ui\Actions\sign_out_employee;
+use function Roster\Ui\Actions\switch_persona;
+
+function Layout(mixed $children = null): mixed
+{
+    $user = current_persona();
+    $accounts = demo_accounts();
+
+    $theme = context('theme', 'light');
+    $toast = context('toast', '');
+    $pending = live(pending_approvals_count());
+    $switcherOpen = state(false);
+
+    Page::title('ShiftGrid — Lyn Employee Shift Roster');
+    Page::head('<meta name="viewport" content="width=device-width, initial-scale=1">');
+    Page::head('<link rel="stylesheet" href="/style.css">');
+    // Reactive Page::head(): updates browser theme-color & dark palette automatically with zero JS
+    Page::head('<meta name="theme-color" content="' . ($theme === 'dark' ? '#0f172a' : '#f8fafc') . '">');
+    if ($theme === 'dark') {
+        Page::head('<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}</style>');
+    }
+
+    $curPath = Page::path();
+    $isLogin = $curPath === '/login';
+
+    $toggleTheme = () => {
+        $theme = $theme === 'dark' ? 'light' : 'dark';
+    };
+
+    $doSignOut = () => {
+        sign_out_employee();
+        navigate('/login', reload: true);
+    };
+
+    $toastZ = z_index('toast');
+
+    return (
+        <div class={['app-shell', 'auth-shell' => $isLogin]}>
+            {!$isLogin ? (
+                <aside class="sidebar">
+                <div class="brand">
+                    <span class="brand-mark">SG</span>
+                    <div>
+                        <div class="brand-name">ShiftGrid</div>
+                        <div class="brand-sub">Zero-JS Lyn Roster</div>
+                    </div>
+                </div>
+
+                <nav class="nav-list">
+                    <a href="/" class={['nav-item', 'active' => $curPath === '/']}>
+                        <span class="nav-ic">▦</span>
+                        <span>Weekly Roster</span>
+                    </a>
+                    <a href="/requests" class={['nav-item', 'active' => $curPath === '/requests']}>
+                        <span class="nav-ic">⇄</span>
+                        <span>Swaps &amp; Time Off</span>
+                        {$pending > 0 ? <span class="nav-badge">{$pending}</span> : null}
+                    </a>
+                    <a href="/staff" class={['nav-item', 'active' => $curPath === '/staff']}>
+                        <span class="nav-ic">◎</span>
+                        <span>Staff &amp; Depts</span>
+                    </a>
+                    <a href="/analytics" class={['nav-item', 'active' => $curPath === '/analytics']}>
+                        <span class="nav-ic">◩</span>
+                        <span>Budget &amp; Payroll</span>
+                    </a>
+                </nav>
+
+                <div class="sidebar-spacer"></div>
+
+                <div class="sidebar-tools">
+                    <button type="button" class="btn btn-ghost btn-block" onClick={$toggleTheme}>
+                        {$theme === 'dark' ? '☀ Switch to Light' : '☾ Switch to Dark'}
+                    </button>
+                    <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload>
+                        ⚙ Lyn Studio
+                    </a>
+                </div>
+
+                <div class="persona-box">
+                    {$user !== null ? (
+                        <div>
+                            <div class="persona-row">
+                                <div class="avatar">{strtoupper(substr($user['name'], 0, 2))}</div>
+                                <div class="persona-meta">
+                                    <div class="persona-name">{$user['name']}</div>
+                                    <div class="persona-role">{strtoupper($user['role'])} · {$user['title']}</div>
+                                </div>
+                            </div>
+                            <div class="persona-actions">
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => $switcherOpen = !$switcherOpen}>
+                                    {$switcherOpen ? 'Hide Switcher' : 'Switch Role'}
+                                </button>
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={$doSignOut}>
+                                    Sign Out
+                                </button>
+                            </div>
+                            {$switcherOpen ? (
+                                <div class="persona-list">
+                                    {array_map(fn ($acc) => (
+                                        <button
+                                            key={$acc['id']}
+                                            type="button"
+                                            class={['persona-opt', 'current' => $acc['id'] === $user['id']]}
+                                            onClick={() => {
+                                                switch_persona($acc['id']);
+                                                $switcherOpen = false;
+                                                navigate(Page::path(), reload: true);
+                                            }}
+                                        >
+                                            <span>{$acc['name']}</span>
+                                            <span class="pill pill-subtle">{$acc['role']}</span>
+                                        </button>
+                                    ), array_slice($accounts, 0, 5))}
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : (
+                        <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+                    )}
+                </div>
+            </aside>
+            ) : null}
+
+            <main class={['main-area', 'auth-main' => $isLogin]}>
+                {$children}
+            </main>
+
+            {$toast !== '' ? (
+                <div class="toast" style={['z-index' => $toastZ]}>
+                    <span>{$toast}</span>
+                    <button type="button" class="toast-close" onClick={() => $toast = ''}>×</button>
+                </div>
+            ) : null}
+        </div>
+    );
+}

@@ -132,7 +132,18 @@ final class FileCompiler
         // $var = state(...)  →  $var = $__pe->state('var', ...)
         // $var = context('name', ...)  →  $var = $__pe->context('var', 'name', ...)
         // $var = live($channel, ...)  →  $var = $__pe->live('var', $channel, ...[, $rpcFqn, [$rpcArgs]])
+        $callVars = [];
+        foreach ($comp->calls as $c) {
+            foreach (['data', 'status', 'error', 'loading', 'progress'] as $slot) {
+                if ($c['vars'][$slot] !== null) {
+                    $callVars[$c['vars'][$slot]] = true;
+                }
+            }
+        }
         foreach ($comp->states as $varName => $initExpr) {
+            if (isset($callVars[$varName])) {
+                continue;
+            }
             if (isset($comp->lives[$varName])) {
                 $body = $this->rewriteLiveDeclaration($body, $varName, $initExpr, $comp, $env);
                 continue;
@@ -287,13 +298,58 @@ final class FileCompiler
     private function markReactiveCode(ComponentDefinition $comp, CompileState $state, string $body): string
     {
         $client = $state->client;
-        if ($client === null || ($comp->markup === [] && $comp->root === null && $comp->pageEffects === [])) {
+        if ($client === null || ($comp->markup === [] && $comp->root === null && $comp->pageEffects === [] && $comp->calls === [])) {
             return $body;
         }
-        /** @var list<array{0: int, 1: int, 2: string|null, 3: string}> $edits [from, to, wrap prefix or null, wrap suffix] */
+        /** @var list<array{0: int, 1: int, 2: string|null, 3: string, 4?: bool, 5?: bool}> $edits [from, to, prefix/replacement, suffix, markBlock, replaceWhole] */
         $edits = [];
         foreach ($comp->markup as [$from, $to]) {
             $edits[] = [$from, $to, null, ''];
+        }
+        foreach ($comp->calls as $c) {
+            $client->beginCapture();
+            $entry = [
+                'vars' => array_filter(
+                    [
+                        'data' => $c['vars']['data'],
+                        'status' => $c['vars']['status'],
+                        'error' => $c['vars']['error'],
+                        'loading' => $c['vars']['loading'],
+                        'progress' => $c['vars']['progress'],
+                    ],
+                    static fn (?string $v): bool => $v !== null,
+                ),
+            ];
+            if ($c['isCallback']) {
+                $entry['fn'] = $client->callCallback($c['target'], $c['targetOffset']);
+                $defaultLazy = $c['paramCount'] > 0 ? 'true' : 'false';
+            } else {
+                $entry['url'] = $client->callExpr($c['target'], $c['targetOffset']);
+                foreach (['method', 'headers', 'body', 'credentials'] as $opt) {
+                    if (isset($c['options'][$opt])) {
+                        $entry[$opt] = $client->callExpr($c['options'][$opt]['expr'], $c['options'][$opt]['offset']);
+                    }
+                }
+                if (!isset($c['options']['method'])) {
+                    $defaultLazy = 'false';
+                } elseif (preg_match('/^[\'"]([A-Za-z]+)[\'"]$/', $c['options']['method']['expr'], $mm)) {
+                    $defaultLazy = in_array(strtoupper($mm[1]), ['GET', 'HEAD'], true) ? 'false' : 'true';
+                } else {
+                    $defaultLazy = '(s, p) => !["GET","HEAD"].includes(__pe.php.strval(' . $entry['method'] . ').toUpperCase())';
+                }
+            }
+            if (isset($c['options']['lazy'])) {
+                $entry['lazy'] = '(s, p) => (' . $client->callExpr($c['options']['lazy']['expr'], $c['options']['lazy']['offset']) . ')';
+            } else {
+                $entry['lazy'] = $defaultLazy;
+            }
+            $callCaptures = $client->endCapture();
+            $state->calls[] = $entry;
+
+            $varsPhp = var_export($entry['vars'], true);
+            $initPhp = $c['options']['initial']['expr'] ?? 'null';
+            $capArg = $callCaptures === [] ? '' : preg_replace('/ => (\$\w+)/', ' => $1 ?? null', PhpEmitter::capturesArg($callCaptures));
+            $edits[] = [$c['callStart'], $c['callEnd'], "\$__pe->call({$varsPhp}, ({$initPhp}){$capArg})", '', false, true];
         }
         $pageCaptures = [];
         foreach ($comp->pageEffects as $effect) {
@@ -341,6 +397,10 @@ final class FileCompiler
         usort($edits, static fn (array $a, array $b): int => [$b[0], $b[1]] <=> [$a[0], $a[1]]);
         foreach ($edits as $edit) {
             [$from, $to, $prefix, $suffix] = $edit;
+            if ($edit[5] ?? false) {
+                $body = substr_replace($body, (string) $prefix, $from, $to - $from);
+                continue;
+            }
             $markBlock = $edit[4] ?? true;
             $code = substr($body, $from, $to - $from);
             if ($markBlock) {

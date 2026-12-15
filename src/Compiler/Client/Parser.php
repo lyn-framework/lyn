@@ -651,8 +651,10 @@ final class Parser
                 }
                 return ['k' => 'cast', 'type' => $type, 'x' => $this->parseExpr(self::UNARY_BP), 'p' => $p];
             case $t === T_STRING && strtolower($tok['v']) === 'await' && $this->peek(1) !== null && !in_array($this->peek(1)['t'], [';', ')', ',', T_DOUBLE_ARROW], true):
-                $this->i++;
-                return ['k' => 'await', 'x' => $this->parseExpr(self::UNARY_BP), 'p' => $p];
+                throw $this->errorAt(
+                    "'await' is not supported in Lyn: server functions are awaited automatically, and external browser calls use [\$data, \$status, \$error, \$loading, \$run] = call(...)",
+                    $tok,
+                );
             case $t === T_NEW:
                 return $this->parseNew();
             case $t === T_CLONE:
@@ -775,11 +777,11 @@ final class Parser
             return $this->is(T_FN) ? $this->parseArrowFunction(false, $p) : $this->parseClosure(false, $p);
         }
         if ($t === T_STRING && strtolower($tok['v']) === 'async') {
-            if ($this->is(T_FN) || $this->is('(') && $this->isArrowAfterParen($this->i) || $this->is(T_STRING) && $this->is(T_DOUBLE_ARROW, 1)) {
-                return $this->parseArrowFunction(true, $p);
-            }
-            if ($this->is(T_FUNCTION)) {
-                return $this->parseClosure(true, $p);
+            if ($this->is(T_FN) || $this->is('(') && $this->isArrowAfterParen($this->i) || $this->is(T_STRING) && $this->is(T_DOUBLE_ARROW, 1) || $this->is(T_FUNCTION)) {
+                throw $this->errorAt(
+                    "'async' is not supported in Lyn: server functions run asynchronously automatically, and external browser calls use [\$data, \$status, \$error, \$loading, \$run] = call(...)",
+                    $tok,
+                );
             }
         }
         if ($t === T_STRING && $this->noBareArrow === 0 && $this->is(T_DOUBLE_ARROW)) {

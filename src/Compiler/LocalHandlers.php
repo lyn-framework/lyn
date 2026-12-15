@@ -19,9 +19,9 @@ use Lyn\Compiler\Ast\JsxExprNode;
  *     function increment(): void { $count++; }
  *     return <button onClick={increment}>{$count}</button>;
  *
- * Supports `$var = (...) => ...;`, `$var = async (...) => ...;`, `$var = fn(...) => ...;`,
- * `$var = function (...) { ... };`, and named `[async] function name(...): type { ... }` passed to any `on*`
- * event prop. Pure PHP helper closures called in markup (`{$fmt($count)}`) are left untouched.
+ * Supports `$var = (...) => ...;`, `$var = fn(...) => ...;`, `$var = function (...) { ... };`, and named
+ * `function name(...): type { ... }` passed to any `on*` event prop. Pure PHP helper closures called in
+ * markup (`{$fmt($count)}`) are left untouched.
  */
 final class LocalHandlers
 {
@@ -41,7 +41,7 @@ final class LocalHandlers
             $bodyStart = (int) $decl['bodyStartOffset'];
             $paramNames = $decl['paramNames'] ?? [];
 
-            $candidates = self::findHandlerAssignments($body, $paramNames);
+            $candidates = self::findHandlerAssignments($body, $paramNames, $bodyStart, $toSource);
             if ($candidates === []) {
                 continue;
             }
@@ -54,11 +54,12 @@ final class LocalHandlers
                 }
             }
 
-            // Determine which candidate variables/functions are referenced as event handlers (`on*={$var}` or `on*={fnName}`)
+            // Determine which candidate variables/functions are referenced by event handlers
+            // (either bare `on*={$var}` / `on*={fnName}` OR called inside inline arrows `on*={() => $var(...)}`)
             $usedInEvent = [];
             foreach (array_keys($rootIds) as $id) {
                 if (isset($nodes[$id])) {
-                    self::collectEventVars($nodes[$id], $usedInEvent);
+                    self::collectEventVars($nodes[$id], $candidates, $usedInEvent);
                 }
             }
 
@@ -119,7 +120,7 @@ final class LocalHandlers
             // Rewrite JSX trees referenced by this component
             foreach (array_keys($rootIds) as $id) {
                 if (isset($nodes[$id])) {
-                    $nodes[$id] = self::rewriteNode($nodes[$id], $replacements);
+                    $nodes[$id] = self::rewriteNode($nodes[$id], $replacements, $toInline, $depsOf);
                 }
             }
 
@@ -146,7 +147,7 @@ final class LocalHandlers
      * @param list<string> $paramNames
      * @return array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}>
      */
-    private static function findHandlerAssignments(string $body, array $paramNames): array
+    private static function findHandlerAssignments(string $body, array $paramNames, int $bodyStart, Closure $toSource): array
     {
         $rawTokens = token_get_all("<?php\n" . $body);
         $toks = [];
@@ -166,7 +167,7 @@ final class LocalHandlers
         $depth = 0;
         for ($i = 0; $i < $n; $i++) {
             $t = $toks[$i]['t'];
-            if ($t === '{' || $t === '(' || $t === '[') {
+            if ($t === '{' || $t === T_CURLY_OPEN || $t === T_DOLLAR_OPEN_CURLY_BRACES || $t === '(' || $t === '[') {
                 $depth++;
                 continue;
             }
@@ -182,11 +183,15 @@ final class LocalHandlers
                 continue;
             }
 
-            // Form A: [async] function name(params)[: returnType] { ... }
-            $isAsyncNamed = ($t === T_STRING && strtolower($toks[$i]['v']) === 'async' && ($toks[$i + 1]['t'] ?? null) === T_FUNCTION);
-            if ($t === T_FUNCTION || $isAsyncNamed) {
-                $fnIdx = $isAsyncNamed ? $i + 1 : $i;
-                $parsedFn = self::matchNamedFunction($body, $toks, $fnIdx, $isAsyncNamed);
+            // Form A: function name(params)[: returnType] { ... }
+            if ($t === T_STRING && strtolower($toks[$i]['v']) === 'async' && ($toks[$i + 1]['t'] ?? null) === T_FUNCTION) {
+                throw new CompileError(
+                    "'async' is not supported in Lyn: server functions run asynchronously automatically, and external browser calls use [\$data, \$status, \$error, \$loading, \$run] = call(...)",
+                    $toSource($bodyStart + $toks[$i]['p']),
+                );
+            }
+            if ($t === T_FUNCTION) {
+                $parsedFn = self::matchNamedFunction($body, $toks, $i);
                 if ($parsedFn !== null) {
                     $out[$parsedFn['name']] = [
                         'stmtStart' => $toks[$i]['p'],
@@ -216,7 +221,7 @@ final class LocalHandlers
                 continue;
             }
 
-            $parsed = self::matchHandlerRhs($body, $toks, $rhsIdx);
+            $parsed = self::matchHandlerRhs($body, $toks, $rhsIdx, $bodyStart, $toSource);
             if ($parsed === null) {
                 continue;
             }
@@ -241,7 +246,7 @@ final class LocalHandlers
      * @param list<array{t: int|string, v: string, p: int, e: int}> $toks
      * @return array{name: string, expr: string, stmtEnd: int, endTok: int}|null
      */
-    private static function matchNamedFunction(string $body, array $toks, int $fnIdx, bool $isAsync): ?array
+    private static function matchNamedFunction(string $body, array $toks, int $fnIdx): ?array
     {
         $n = count($toks);
         $nameTok = $toks[$fnIdx + 1] ?? null;
@@ -269,31 +274,31 @@ final class LocalHandlers
             return null;
         }
         $blockSrc = substr($body, $toks[$scan]['p'], $toks[$closeBrace]['e'] - $toks[$scan]['p']);
-        $prefix = $isAsync ? 'async ' : '';
         return [
             'name' => $nameTok['v'],
-            'expr' => $prefix . $paramsSrc . ' => ' . $blockSrc,
+            'expr' => $paramsSrc . ' => ' . $blockSrc,
             'stmtEnd' => $toks[$closeBrace]['e'],
             'endTok' => $closeBrace,
         ];
     }
 
     /**
-     * Matches `(...) => ...;`, `async (...) => ...;`, `fn(...) => ...;`, or `function (...) [use (...)] { ... };`.
+     * Matches `(...) => ...;`, `fn(...) => ...;`, or `function (...) [use (...)] { ... };`.
      *
      * @param list<array{t: int|string, v: string, p: int, e: int}> $toks
      * @return array{expr: string, stmtEnd: int, endTok: int, isJsArrow: bool}|null
      */
-    private static function matchHandlerRhs(string $body, array $toks, int $rhsIdx): ?array
+    private static function matchHandlerRhs(string $body, array $toks, int $rhsIdx, int $bodyStart, Closure $toSource): ?array
     {
         $n = count($toks);
         $cur = $rhsIdx;
-        $isAsync = false;
         if ($toks[$cur]['t'] === T_STRING && strtolower($toks[$cur]['v']) === 'async') {
-            $isAsync = true;
-            $cur++;
-            if ($cur >= $n) {
-                return null;
+            $nextT = $toks[$cur + 1]['t'] ?? null;
+            if ($nextT === '(' || $nextT === T_FN || $nextT === T_FUNCTION || ($nextT === T_STRING && ($toks[$cur + 2]['t'] ?? null) === T_DOUBLE_ARROW)) {
+                throw new CompileError(
+                    "'async' is not supported in Lyn: server functions run asynchronously automatically, and external browser calls use [\$data, \$status, \$error, \$loading, \$run] = call(...)",
+                    $toSource($bodyStart + $toks[$cur]['p']),
+                );
             }
         }
 
@@ -358,8 +363,7 @@ final class LocalHandlers
                 return null;
             }
             $blockSrc = substr($body, $toks[$scan]['p'], $toks[$closeBrace]['e'] - $toks[$scan]['p']);
-            $prefix = $isAsync ? 'async ' : '';
-            $expr = $prefix . $paramsSrc . ' => ' . $blockSrc;
+            $expr = $paramsSrc . ' => ' . $blockSrc;
             return ['expr' => $expr, 'stmtEnd' => $toks[$closeBrace + 1]['e'], 'endTok' => $closeBrace + 1, 'isJsArrow' => false];
         }
 
@@ -373,7 +377,7 @@ final class LocalHandlers
         $depth = 0;
         for ($i = $openIdx; $i < $n; $i++) {
             $t = $toks[$i]['t'];
-            if ($t === $open) {
+            if ($t === $open || ($open === '{' && ($t === T_CURLY_OPEN || $t === T_DOLLAR_OPEN_CURLY_BRACES))) {
                 $depth++;
             } elseif ($t === $close) {
                 $depth--;
@@ -392,7 +396,7 @@ final class LocalHandlers
         $depth = 0;
         for ($i = $startIdx; $i < $n; $i++) {
             $t = $toks[$i]['t'];
-            if ($t === '{' || $t === '(' || $t === '[') {
+            if ($t === '{' || $t === T_CURLY_OPEN || $t === T_DOLLAR_OPEN_CURLY_BRACES || $t === '(' || $t === '[') {
                 $depth++;
             } elseif ($t === '}' || $t === ')' || $t === ']') {
                 $depth--;
@@ -443,7 +447,51 @@ final class LocalHandlers
             return $expr;
         }
 
-        // Rewrite bare calls `fnName(` -> `$fnName(` for any named local function dependencies
+        return self::prependHandlerDeps($expr, $ordered, $all) ?? $expr;
+    }
+
+    /**
+     * Prepends any local helper handlers transitively referenced by an inline arrow handler expression.
+     *
+     * @param array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}> $all
+     * @param array<string, array<string, true>> $depsOf
+     */
+    private static function injectInlineDeps(string $expr, array $all, array $depsOf): ?string
+    {
+        $roots = [];
+        foreach ($all as $key => $info) {
+            if (self::handlerReferences($expr, $key, $info['isNamedFn'])) {
+                $roots[] = $key;
+            }
+        }
+        if ($roots === []) {
+            return null;
+        }
+        $ordered = [];
+        $visited = [];
+        $visit = static function (string $k) use (&$visit, &$visited, &$ordered, $depsOf): void {
+            if (isset($visited[$k])) {
+                return;
+            }
+            $visited[$k] = true;
+            foreach (array_keys($depsOf[$k] ?? []) as $dep) {
+                $visit($dep);
+            }
+            $ordered[] = $k;
+        };
+        foreach ($roots as $r) {
+            $visit($r);
+        }
+
+        return self::prependHandlerDeps($expr, $ordered, $all);
+    }
+
+    /**
+     * @param list<string> $ordered
+     * @param array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}> $all
+     */
+    private static function prependHandlerDeps(string $expr, array $ordered, array $all): ?string
+    {
         $rewriteNamedCalls = static function (string $code) use ($ordered, $all): string {
             foreach ($ordered as $depKey) {
                 if ($all[$depKey]['isNamedFn']) {
@@ -467,7 +515,7 @@ final class LocalHandlers
         $expr = $rewriteNamedCalls($expr);
         $arrowPos = strpos($expr, '=>');
         if ($arrowPos === false) {
-            return $expr;
+            return null;
         }
         $head = substr($expr, 0, $arrowPos + 2);
         $rhs = ltrim(substr($expr, $arrowPos + 2));
@@ -485,35 +533,48 @@ final class LocalHandlers
         return preg_match($pattern, $before) === 1 || preg_match($pattern, $after) === 1;
     }
 
-    /** @param array<string, true> $used */
-    private static function collectEventVars(JsxElementNode $node, array &$used): void
+    /**
+     * @param array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}> $candidates
+     * @param array<string, true> $used
+     */
+    private static function collectEventVars(JsxElementNode $node, array $candidates, array &$used): void
     {
         foreach ($node->attributes as $attr) {
             if ($attr->isEventHandler() && $attr->expr !== null) {
                 $trimmed = trim($attr->expr->templateExpr);
                 if (preg_match('/^(\$?[A-Za-z_][A-Za-z0-9_]*)$/', $trimmed, $m) === 1) {
                     $used[$m[1]] = true;
+                } else {
+                    foreach ($candidates as $key => $info) {
+                        if (self::handlerReferences($trimmed, $key, $info['isNamedFn'])) {
+                            $used[$key] = true;
+                        }
+                    }
                 }
             }
             if ($attr->expr !== null) {
                 foreach ($attr->expr->nestedJsx as $nested) {
-                    self::collectEventVars($nested, $used);
+                    self::collectEventVars($nested, $candidates, $used);
                 }
             }
         }
         foreach ($node->children as $child) {
             if ($child instanceof JsxElementNode) {
-                self::collectEventVars($child, $used);
+                self::collectEventVars($child, $candidates, $used);
             } elseif ($child instanceof JsxExprNode) {
                 foreach ($child->nestedJsx as $nested) {
-                    self::collectEventVars($nested, $used);
+                    self::collectEventVars($nested, $candidates, $used);
                 }
             }
         }
     }
 
-    /** @param array<string, JsxExprNode> $replacements */
-    private static function rewriteNode(JsxElementNode $node, array $replacements): JsxElementNode
+    /**
+     * @param array<string, JsxExprNode> $replacements
+     * @param array<string, array{stmtStart: int, stmtEnd: int, rhsStart: int, expr: string, isJsArrow: bool, isNamedFn: bool}> $toInline
+     * @param array<string, array<string, true>> $depsOf
+     */
+    private static function rewriteNode(JsxElementNode $node, array $replacements, array $toInline, array $depsOf): JsxElementNode
     {
         $newAttrs = [];
         foreach ($node->attributes as $attr) {
@@ -529,11 +590,28 @@ final class LocalHandlers
                     );
                     continue;
                 }
+                $injected = self::injectInlineDeps($trimmed, $toInline, $depsOf);
+                if ($injected !== null) {
+                    $newAttrs[] = new JsxAttributeNode(
+                        name: $attr->name,
+                        kind: $attr->kind,
+                        value: $attr->value,
+                        expr: new JsxExprNode(
+                            templateExpr: $injected,
+                            rawExpr: $injected,
+                            nestedJsx: $attr->expr->nestedJsx,
+                            offset: $attr->expr->offset,
+                            placeholders: [],
+                        ),
+                        offset: $attr->offset,
+                    );
+                    continue;
+                }
             }
             if ($attr->expr !== null && $attr->expr->nestedJsx !== []) {
                 $newNested = [];
                 foreach ($attr->expr->nestedJsx as $k => $nested) {
-                    $newNested[$k] = self::rewriteNode($nested, $replacements);
+                    $newNested[$k] = self::rewriteNode($nested, $replacements, $toInline, $depsOf);
                 }
                 $newAttrs[] = new JsxAttributeNode(
                     name: $attr->name,
@@ -556,11 +634,11 @@ final class LocalHandlers
         $newChildren = [];
         foreach ($node->children as $child) {
             if ($child instanceof JsxElementNode) {
-                $newChildren[] = self::rewriteNode($child, $replacements);
+                $newChildren[] = self::rewriteNode($child, $replacements, $toInline, $depsOf);
             } elseif ($child instanceof JsxExprNode && $child->nestedJsx !== []) {
                 $newNested = [];
                 foreach ($child->nestedJsx as $k => $nested) {
-                    $newNested[$k] = self::rewriteNode($nested, $replacements);
+                    $newNested[$k] = self::rewriteNode($nested, $replacements, $toInline, $depsOf);
                 }
                 $newChildren[] = new JsxExprNode(
                     $child->templateExpr,

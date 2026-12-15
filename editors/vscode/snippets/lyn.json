@@ -102,38 +102,61 @@
     "prefix": "phandler",
     "body": [
       "\\$${1:handleClick} = (${2:\\$e}) => {",
-      "\t${0:// update state or call a server function}",
+      "\t${0:// update state or call a server function directly (no async/await needed)}",
       "};"
     ],
     "description": "Declare a local event handler variable inside a component"
-  },
-  "Lyn Async Local Event Handler": {
-    "prefix": "pahandler",
-    "body": [
-      "\\$${1:handleSubmit} = async (${2:\\$e}) => {",
-      "\t${0:\\$res = await saveData();}",
-      "};"
-    ],
-    "description": "Declare an async local event handler variable inside a component"
   },
   "Lyn Named Local Handler Function": {
     "prefix": "pfhandler",
     "body": [
       "function ${1:handle_click}(${2}): ${3:void}",
       "{",
-      "\t${0:// update state or call a server function}",
+      "\t${0:// update state or call a server function directly}",
       "}"
     ],
     "description": "Declare a named local event handler function inside a component (used as onClick={handle_click})"
   },
-  "Lyn Async Named Local Handler Function": {
-    "prefix": "pafhandler",
+  "Lyn Reactive Call Wrapper": {
+    "prefix": "pcall",
     "body": [
-      "async function ${1:handle_submit}(${2:\\$e}): ${3:void}",
-      "{",
-      "\t${0:\\$res = await saveData();}",
-      "}"
+      "[\\$${1:data}, \\$${2:status}, \\$${3:error}, \\$${4:loading}, \\$${5:run}] = call('${6:/api/items}', initial: ${0:[]});"
     ],
-    "description": "Declare an async named local event handler function inside a component"
+    "description": "Reactive external API / fetch / callback call() with automatic loading, error, and race protection"
+  },
+  "Lyn Reactive Upload Call": {
+    "prefix": "pupload",
+    "body": [
+      "[\\$${1:uploaded}, \\$${2:status}, \\$${3:error}, \\$${4:loading}, \\$${5:upload}, \\$${6:progress}] = call('${7:/api/upload}', method: 'POST', lazy: true);"
+    ],
+    "description": "Reactive file upload via call() with live 0-100 $progress percentage"
+  },
+  "Lyn Live Subscription": {
+    "prefix": "plive",
+    "body": [
+      "\\$${1:items} = live(${0:list_items()});"
+    ],
+    "description": "Subscribe component state to realtime DB or channel updates"
+  },
+  "Lyn Reactive Page Title": {
+    "prefix": "ptitle",
+    "body": [
+      "Page::title(${0:'Dashboard — My App'});"
+    ],
+    "description": "Set SSR + reactive browser document.title"
+  },
+  "Lyn Shallow URL Navigation": {
+    "prefix": "pshallow",
+    "body": [
+      "navigate(${1:'/?tab=' . urlencode(\\$tab)}, shallow: true, replace: true);"
+    ],
+    "description": "Update browser URL & query string without refetching HTML"
+  },
+  "Lyn Z-Index Layer": {
+    "prefix": "pzindex",
+    "body": [
+      "\\$${1:modalZ} = state(z_index('${2|modal,drawer,popover,toast,tooltip,dropdown,overlay|}'));"
+    ],
+    "description": "Manage stacked z-index layers via Lyn's Z-Index manager"
   }
 }

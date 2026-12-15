@@ -39,6 +39,9 @@ final class CompileState
     /** @var list<array{kind: string, js: string}> reactive Page::title / Page::head / Page::redirect effects */
     public array $page = [];
 
+    /** @var list<array<string, mixed>> compiled call() declarations for runtime/call.js */
+    public array $calls = [];
+
     /** Whether this component reads Page::path() in browser code (re-renders on lyn:navigated). */
     public bool $usesPagePath = false;
 
@@ -64,7 +67,7 @@ final class CompileState
     /** Whether the expression reads state, or values computed from state, and so must update in the browser. */
     public function isReactiveExpression(JsxExprNode|string $expr): bool
     {
-        $reactive = array_flip($this->component?->reactiveNames() ?? []);
+        $reactive = array_flip(array_merge($this->component?->reactiveNames() ?? [], array_keys($this->component?->callTriggers ?? [])));
         $hasStates = $this->component !== null && $this->component->states !== [];
         if ($reactive === [] && !$hasStates) {
             return false;
@@ -155,6 +158,7 @@ final class CompileState
             || $this->blocks !== []
             || $this->handlers !== []
             || $this->page !== []
+            || $this->calls !== []
             || $this->usesPagePath;
     }
 }

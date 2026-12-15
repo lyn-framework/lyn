@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Components;
+
+function JobProgressBar(int $jobId, string $label = 'Background Job'): mixed
+{
+    $job = live("job:{$jobId}", job_progress($jobId));
+    $status = (string) ($job['status'] ?? 'queued');
+    $pct = (int) ($job['progress'] ?? 0);
+    $step = (string) ($job['message'] ?? 'Waiting for worker...');
+    $err = (string) ($job['error'] ?? '');
+    $summary = (string) ($job['result']['summary'] ?? '');
+    $downloadUrl = (string) ($job['result']['downloadUrl'] ?? '');
+
+    return (
+        <div class={['job-box', 'job-' . $status]}>
+            <div class="row-between">
+                <strong>{$label} · #{$jobId}</strong>
+                <span class={['pill', 'pill-' . $status]}>{strtoupper($status)} · {$pct}%</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" style={['width' => $pct . '%']}></div>
+            </div>
+            <div class="small muted">{$step}</div>
+            {$summary !== '' ? <div class="small ok-text">{$summary}</div> : null}
+            {$err !== '' ? <div class="alert alert-danger">{$err}</div> : null}
+            {$downloadUrl !== '' && $status === 'completed' ? (
+                <a class="btn btn-primary btn-sm" href={$downloadUrl} data-reload>⤓ Download Export CSV</a>
+            ) : null}
+        </div>
+    );
+}

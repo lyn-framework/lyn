@@ -1,0 +1,916 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Actions;
+
+use DateInterval;
+use DateTimeImmutable;
+use Lyn\Auth;
+use Lyn\Db\Db;
+use Lyn\Queue\Queue;
+use Roster\App\Department;
+use Roster\App\Employee;
+use Roster\App\Scheduler;
+use RuntimeException;
+
+function current_persona(): ?array
+{
+    $u = Auth::user();
+    return is_array($u) ? $u : null;
+}
+
+function demo_accounts(): array
+{
+    return array_map(
+        static fn (Employee $e): array => $e->toArray(),
+        Employee::where('active', 1)->orderBy('id', 'asc')->get(),
+    );
+}
+
+function switch_persona(int $employeeId): array
+{
+    $emp = Db::table('employees')->where('id', $employeeId)->first();
+    if ($emp === null) {
+        throw new RuntimeException('Employee account not found.');
+    }
+    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
+        @session_start();
+    }
+    $_SESSION['roster_uid'] = (int) $emp['id'];
+    $_SESSION['lyn_auth_id'] = (int) $emp['id'];
+    unset($_SESSION['roster_signed_out']);
+    Auth::clearCache();
+    unset($emp['password_hash']);
+    return $emp;
+}
+
+function sign_in_employee(string $email, string $password): array
+{
+    $clean = validate(
+        ['email' => trim($email), 'password' => $password],
+        ['email' => 'required|email', 'password' => 'required|min:4'],
+    );
+    $emp = Db::table('employees')->where('email', strtolower($clean['email']))->first();
+    if ($emp === null || !Auth::verify($clean['password'], (string) $emp['password_hash'])) {
+        throw new RuntimeException('Invalid email or password (demo password is demo1234).');
+    }
+    return switch_persona((int) $emp['id']);
+}
+
+function sign_out_employee(): bool
+{
+    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
+        @session_start();
+    }
+    unset($_SESSION['roster_uid'], $_SESSION['lyn_auth_id']);
+    $_SESSION['roster_signed_out'] = true;
+    Auth::clearCache();
+    return true;
+}
+
+function pending_approvals_count(): int
+{
+    return Db::table('swap_requests')->where('status', 'pending')->count()
+        + Db::table('time_off')->where('status', 'pending')->count();
+}
+
+function require_manager(): array
+{
+    $u = current_persona();
+    if ($u === null) {
+        throw new RuntimeException('Please sign in first.');
+    }
+    if (!Auth::can('manage_roster')) {
+        throw new RuntimeException('Manager or Lead role required for this action.');
+    }
+    return $u;
+}
+
+/**
+ * Loads the full weekly shift matrix, employee weekly hours & overtime, approved time-off markers,
+ * open shifts, and daily coverage vs staffing targets.
+ */
+function list_week_roster(string $week = ''): array
+{
+    $monday = Scheduler::mondayOf($week);
+    $sunday = (new DateTimeImmutable($monday))->add(new DateInterval('P6D'))->format('Y-m-d');
+    $days = Scheduler::weekDays($monday);
+
+    $departments = array_map(
+        static fn (Department $d): array => $d->toArray(),
+        Department::query()->orderBy('id', 'asc')->get(),
+    );
+    $deptById = [];
+    foreach ($departments as $d) {
+        $deptById[$d['id']] = $d;
+    }
+
+    $employees = array_map(
+        static fn (Employee $e): array => $e->toArray(),
+        Employee::where('active', 1)->orderBy('department_id', 'asc')->orderBy('name', 'asc')->get(),
+    );
+
+    $shifts = Db::table('shifts')
+        ->where('work_date', '>=', $monday)
+        ->where('work_date', '<=', $sunday)
+        ->orderBy('work_date', 'asc')
+        ->orderBy('start_time', 'asc')
+        ->get();
+
+    $approvedOff = Db::table('time_off')
+        ->where('status', 'approved')
+        ->where('start_date', '<=', $sunday)
+        ->where('end_date', '>=', $monday)
+        ->get();
+
+    $offByEmpDate = [];
+    foreach ($approvedOff as $off) {
+        $eid = (int) $off['employee_id'];
+        foreach ($days as $d) {
+            if ($d['date'] >= $off['start_date'] && $d['date'] <= $off['end_date']) {
+                $offByEmpDate[$eid][$d['date']] = strtoupper((string) $off['type']);
+            }
+        }
+    }
+
+    $empShifts = [];
+    $openByDate = [];
+    foreach ($days as $d) {
+        $openByDate[$d['date']] = [];
+    }
+
+    $dailyAssigned = [];
+    $dailyOpen = [];
+    $totalAssigned = 0;
+    $totalOpen = 0;
+    $totalDraft = 0;
+    $totalPublished = 0;
+
+    foreach ($shifts as $s) {
+        $deptId = (int) $s['department_id'];
+        $dept = $deptById[$deptId] ?? ['code' => 'GEN', 'name' => 'General', 'color' => '#64748b'];
+        $hours = Scheduler::paidHours((string) $s['start_time'], (string) $s['end_time'], (int) $s['break_mins']);
+        $item = [
+            'id' => (int) $s['id'],
+            'employee_id' => $s['employee_id'] !== null ? (int) $s['employee_id'] : 0,
+            'department_id' => $deptId,
+            'dept_code' => (string) $dept['code'],
+            'dept_name' => (string) $dept['name'],
+            'dept_color' => (string) $dept['color'],
+            'work_date' => (string) $s['work_date'],
+            'start_time' => (string) $s['start_time'],
+            'end_time' => (string) $s['end_time'],
+            'break_mins' => (int) $s['break_mins'],
+            'hours' => $hours,
+            'shift_type' => (string) $s['shift_type'],
+            'status' => (string) $s['status'],
+            'notes' => (string) $s['notes'],
+        ];
+
+        if ($s['status'] === 'draft') {
+            $totalDraft++;
+        } elseif ($s['status'] === 'published') {
+            $totalPublished++;
+        }
+
+        if ($s['employee_id'] === null) {
+            $totalOpen++;
+            $wd = $item['work_date'];
+            $openByDate[$wd][] = $item;
+            $dailyOpen[$wd] = ($dailyOpen[$wd] ?? 0) + 1;
+        } else {
+            $totalAssigned++;
+            $eid = (int) $s['employee_id'];
+            $wd = $item['work_date'];
+            $empShifts[$eid][$wd][] = $item;
+            $dailyAssigned[$wd] = ($dailyAssigned[$wd] ?? 0) + 1;
+        }
+    }
+
+    $totalHours = 0.0;
+    $totalOvertime = 0.0;
+    $totalCost = 0.0;
+    $empRows = [];
+
+    foreach ($employees as $e) {
+        $eid = (int) $e['id'];
+        $dept = $deptById[(int) $e['department_id']] ?? ['code' => 'GEN', 'name' => 'General', 'color' => '#64748b'];
+        $hrs = 0.0;
+        $byDate = [];
+        foreach ($days as $d) {
+            $list = $empShifts[$eid][$d['date']] ?? [];
+            $byDate[$d['date']] = $list;
+            foreach ($list as $sh) {
+                $hrs += $sh['hours'];
+            }
+        }
+        $hrs = round($hrs, 1);
+        $cap = (float) $e['max_hours_week'];
+        $reg = min($hrs, $cap);
+        $ot = max(0.0, round($hrs - $cap, 1));
+        $rate = (float) $e['hourly_rate'];
+        $cost = round(($reg * $rate) + ($ot * $rate * Scheduler::OVERTIME_MULTIPLIER), 2);
+        $totalHours += $hrs;
+        $totalOvertime += $ot;
+        $totalCost += $cost;
+
+        $empRows[] = [
+            'id' => $eid,
+            'name' => $e['name'],
+            'email' => $e['email'],
+            'role' => $e['role'],
+            'title' => $e['title'],
+            'department_id' => (int) $e['department_id'],
+            'dept_code' => (string) $dept['code'],
+            'dept_name' => (string) $dept['name'],
+            'dept_color' => (string) $dept['color'],
+            'hourly_rate' => $rate,
+            'max_hours_week' => (int) $e['max_hours_week'],
+            'skills' => $e['skills'],
+            'week_hours' => $hrs,
+            'overtime_hours' => $ot,
+            'week_cost' => $cost,
+            'util_pct' => $cap > 0 ? (int) round(($hrs / $cap) * 100) : 0,
+            'shifts' => $byDate,
+            'off' => $offByEmpDate[$eid] ?? [],
+        ];
+    }
+
+    $targetPerDay = 0;
+    foreach ($departments as $d) {
+        $targetPerDay += (int) $d['min_daily_staff'];
+    }
+    $coverage = [];
+    foreach ($days as $d) {
+        $a = $dailyAssigned[$d['date']] ?? 0;
+        $o = $dailyOpen[$d['date']] ?? 0;
+        $coverage[] = [
+            'date' => $d['date'],
+            'assigned' => $a,
+            'open' => $o,
+            'target' => $targetPerDay,
+            'shortfall' => max(0, $targetPerDay - $a),
+        ];
+    }
+
+    return [
+        'week' => $monday,
+        'year' => (int) substr($monday, 0, 4),
+        'prevWeek' => Scheduler::shiftWeek($monday, -1),
+        'nextWeek' => Scheduler::shiftWeek($monday, 1),
+        'weekLabel' => Scheduler::weekRangeLabel($monday),
+        'days' => $days,
+        'departments' => $departments,
+        'employees' => $empRows,
+        'openShifts' => $openByDate,
+        'coverage' => $coverage,
+        'summary' => [
+            'assigned' => $totalAssigned,
+            'open' => $totalOpen,
+            'draft' => $totalDraft,
+            'published' => $totalPublished,
+            'hours' => round($totalHours, 1),
+            'overtime' => round($totalOvertime, 1),
+            'cost' => round($totalCost, 2),
+        ],
+    ];
+}
+
+function preview_shift_conflicts(
+    int $employeeId,
+    string $workDate,
+    string $startTime,
+    string $endTime,
+    int $breakMins = 30,
+    int $ignoreShiftId = 0,
+): array {
+    if ($employeeId <= 0 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $workDate)) {
+        return ['hard' => [], 'warnings' => [], 'hours' => Scheduler::paidHours($startTime, $endTime, $breakMins)];
+    }
+    $res = Scheduler::checkConflicts(
+        $employeeId,
+        $workDate,
+        $startTime,
+        $endTime,
+        $breakMins,
+        $ignoreShiftId > 0 ? $ignoreShiftId : null,
+    );
+    $res['hours'] = Scheduler::paidHours($startTime, $endTime, $breakMins);
+    return $res;
+}
+
+function save_shift(
+    int $id,
+    int $employeeId,
+    int $departmentId,
+    string $workDate,
+    string $startTime,
+    string $endTime,
+    int $breakMins,
+    string $shiftType,
+    string $status,
+    string $notes,
+): array {
+    $actor = require_manager();
+    $clean = validate(
+        [
+            'department_id' => $departmentId,
+            'work_date' => trim($workDate),
+            'start_time' => trim($startTime),
+            'end_time' => trim($endTime),
+            'break_mins' => $breakMins,
+            'shift_type' => $shiftType,
+            'status' => $status,
+        ],
+        [
+            'department_id' => 'required|integer|min:1',
+            'work_date' => 'required|regex:/^\d{4}-\d{2}-\d{2}$/',
+            'start_time' => 'required|regex:/^\d{2}:\d{2}$/',
+            'end_time' => 'required|regex:/^\d{2}:\d{2}$/',
+            'break_mins' => 'integer|min:0|max:180',
+            'shift_type' => 'required|in:morning,afternoon,night,on_call',
+            'status' => 'required|in:draft,published,open,completed',
+        ],
+    );
+
+    $assignedEmpId = $employeeId > 0 ? $employeeId : null;
+    $effectiveStatus = $assignedEmpId === null ? 'open' : ($clean['status'] === 'open' ? 'draft' : $clean['status']);
+    $warnings = [];
+
+    if ($assignedEmpId !== null) {
+        $check = Scheduler::checkConflicts(
+            $assignedEmpId,
+            $clean['work_date'],
+            $clean['start_time'],
+            $clean['end_time'],
+            (int) $clean['break_mins'],
+            $id > 0 ? $id : null,
+        );
+        if ($check['hard'] !== []) {
+            throw new RuntimeException(implode(' ', $check['hard']));
+        }
+        $warnings = $check['warnings'];
+    }
+
+    $payload = [
+        'employee_id' => $assignedEmpId,
+        'department_id' => (int) $clean['department_id'],
+        'work_date' => $clean['work_date'],
+        'start_time' => $clean['start_time'],
+        'end_time' => $clean['end_time'],
+        'break_mins' => (int) $clean['break_mins'],
+        'shift_type' => $clean['shift_type'],
+        'status' => $effectiveStatus,
+        'notes' => trim($notes),
+    ];
+
+    $savedId = Db::transaction(static function () use ($id, $payload): int {
+        if ($id > 0) {
+            Db::table('shifts')->where('id', $id)->update($payload);
+            return $id;
+        }
+        return (int) Db::table('shifts')->insertGetId($payload);
+    });
+
+    $empName = $assignedEmpId !== null
+        ? (string) (Db::table('employees')->where('id', $assignedEmpId)->value('name') ?? 'Staff')
+        : 'Open Shift';
+    Scheduler::audit(
+        (string) $actor['name'],
+        $id > 0 ? 'update_shift' : 'create_shift',
+        ($id > 0 ? 'Updated' : 'Created') . " {$clean['work_date']} {$clean['start_time']}–{$clean['end_time']} ({$empName})",
+    );
+
+    return ['id' => $savedId, 'warnings' => $warnings];
+}
+
+function delete_shift(int $id): bool
+{
+    $actor = require_manager();
+    $shift = Db::table('shifts')->where('id', $id)->first();
+    if ($shift === null) {
+        throw new RuntimeException('Shift not found.');
+    }
+    Db::transaction(static function () use ($id): void {
+        Db::table('swap_requests')->where('shift_id', $id)->delete();
+        Db::table('shifts')->where('id', $id)->delete();
+    });
+    Scheduler::audit((string) $actor['name'], 'delete_shift', "Deleted shift #{$id} on {$shift['work_date']} ({$shift['start_time']}–{$shift['end_time']})");
+    return true;
+}
+
+function claim_open_shift(int $shiftId): array
+{
+    $user = current_persona();
+    if ($user === null) {
+        throw new RuntimeException('Sign in to claim open shifts.');
+    }
+    $shift = Db::table('shifts')->where('id', $shiftId)->first();
+    if ($shift === null || $shift['employee_id'] !== null) {
+        throw new RuntimeException('This open shift is no longer available.');
+    }
+    $check = Scheduler::checkConflicts(
+        (int) $user['id'],
+        (string) $shift['work_date'],
+        (string) $shift['start_time'],
+        (string) $shift['end_time'],
+        (int) $shift['break_mins'],
+    );
+    if ($check['hard'] !== []) {
+        throw new RuntimeException(implode(' ', $check['hard']));
+    }
+    Db::table('shifts')->where('id', $shiftId)->update([
+        'employee_id' => (int) $user['id'],
+        'status' => 'published',
+        'notes' => trim(((string) $shift['notes']) . ' [Claimed by ' . $user['name'] . ']'),
+    ]);
+    Scheduler::audit((string) $user['name'], 'claim_shift', "Claimed open shift on {$shift['work_date']} ({$shift['start_time']}–{$shift['end_time']})");
+    return ['claimed' => true, 'warnings' => $check['warnings']];
+}
+
+function publish_week(string $week): int
+{
+    $actor = require_manager();
+    $monday = Scheduler::mondayOf($week);
+    $sunday = (new DateTimeImmutable($monday))->add(new DateInterval('P6D'))->format('Y-m-d');
+    $count = Db::table('shifts')
+        ->where('work_date', '>=', $monday)
+        ->where('work_date', '<=', $sunday)
+        ->where('status', 'draft')
+        ->whereNotNull('employee_id')
+        ->update(['status' => 'published']);
+    Scheduler::audit((string) $actor['name'], 'publish_week', "Published {$count} draft shift(s) for week of {$monday}");
+    return $count;
+}
+
+function copy_previous_week(string $targetWeek): array
+{
+    $actor = require_manager();
+    $monday = Scheduler::mondayOf($targetWeek);
+    $prevMon = Scheduler::shiftWeek($monday, -1);
+    $prevSun = (new DateTimeImmutable($prevMon))->add(new DateInterval('P6D'))->format('Y-m-d');
+
+    $prevShifts = Db::table('shifts')
+        ->where('work_date', '>=', $prevMon)
+        ->where('work_date', '<=', $prevSun)
+        ->get();
+
+    $copied = 0;
+    $skipped = 0;
+    Db::transaction(static function () use ($prevShifts, &$copied, &$skipped): void {
+        foreach ($prevShifts as $s) {
+            $newDate = (new DateTimeImmutable((string) $s['work_date']))->add(new DateInterval('P7D'))->format('Y-m-d');
+            $empId = $s['employee_id'] !== null ? (int) $s['employee_id'] : null;
+            if ($empId !== null) {
+                $check = Scheduler::checkConflicts($empId, $newDate, (string) $s['start_time'], (string) $s['end_time'], (int) $s['break_mins']);
+                if ($check['hard'] !== []) {
+                    $skipped++;
+                    continue;
+                }
+            }
+            Db::table('shifts')->insert([
+                'employee_id' => $empId,
+                'department_id' => (int) $s['department_id'],
+                'work_date' => $newDate,
+                'start_time' => (string) $s['start_time'],
+                'end_time' => (string) $s['end_time'],
+                'break_mins' => (int) $s['break_mins'],
+                'shift_type' => (string) $s['shift_type'],
+                'status' => $empId === null ? 'open' : 'draft',
+                'notes' => (string) $s['notes'],
+            ]);
+            $copied++;
+        }
+    });
+
+    Scheduler::audit((string) $actor['name'], 'copy_week', "Copied {$copied} shift(s) from {$prevMon} to {$monday} ({$skipped} skipped due to conflicts)");
+    return ['copied' => $copied, 'skipped' => $skipped];
+}
+
+function list_requests(): array
+{
+    $emps = [];
+    foreach (Db::table('employees')->orderBy('name', 'asc')->get() as $e) {
+        unset($e['password_hash']);
+        $emps[(int) $e['id']] = $e;
+    }
+    $depts = [];
+    foreach (Db::table('departments')->get() as $d) {
+        $depts[(int) $d['id']] = $d;
+    }
+
+    $swapsRaw = Db::table('swap_requests')->orderBy('created_at', 'desc')->limit(40)->get();
+    $swaps = [];
+    foreach ($swapsRaw as $r) {
+        $shift = Db::table('shifts')->where('id', (int) $r['shift_id'])->first();
+        $req = $emps[(int) $r['requester_id']] ?? ['name' => 'Unknown'];
+        $tgt = $r['target_employee_id'] !== null ? ($emps[(int) $r['target_employee_id']] ?? ['name' => 'Unknown']) : null;
+        $dept = $shift !== null ? ($depts[(int) $shift['department_id']] ?? ['code' => 'GEN', 'color' => '#64748b']) : ['code' => 'GEN', 'color' => '#64748b'];
+        $swaps[] = [
+            'id' => (int) $r['id'],
+            'shift_id' => (int) $r['shift_id'],
+            'shift_date' => $shift !== null ? (string) $shift['work_date'] : '—',
+            'shift_time' => $shift !== null ? "{$shift['start_time']}–{$shift['end_time']}" : '—',
+            'dept_code' => (string) $dept['code'],
+            'dept_color' => (string) $dept['color'],
+            'requester_name' => (string) $req['name'],
+            'target_name' => $tgt !== null ? (string) $tgt['name'] : 'Open to Anyone',
+            'reason' => (string) $r['reason'],
+            'status' => (string) $r['status'],
+            'reviewed_by' => $r['reviewed_by'],
+        ];
+    }
+
+    $offRaw = Db::table('time_off')->orderBy('created_at', 'desc')->limit(40)->get();
+    $timeOff = [];
+    foreach ($offRaw as $o) {
+        $emp = $emps[(int) $o['employee_id']] ?? ['name' => 'Unknown', 'title' => ''];
+        $timeOff[] = [
+            'id' => (int) $o['id'],
+            'employee_id' => (int) $o['employee_id'],
+            'employee_name' => (string) $emp['name'],
+            'start_date' => (string) $o['start_date'],
+            'end_date' => (string) $o['end_date'],
+            'type' => (string) $o['type'],
+            'reason' => (string) $o['reason'],
+            'status' => (string) $o['status'],
+            'reviewed_by' => $o['reviewed_by'],
+        ];
+    }
+
+    $user = current_persona();
+    $myShifts = [];
+    if ($user !== null) {
+        $today = (new DateTimeImmutable('today'))->format('Y-m-d');
+        $rows = Db::table('shifts')
+            ->where('employee_id', (int) $user['id'])
+            ->where('work_date', '>=', $today)
+            ->orderBy('work_date', 'asc')
+            ->limit(20)
+            ->get();
+        foreach ($rows as $s) {
+            $myShifts[] = [
+                'id' => (int) $s['id'],
+                'label' => "{$s['work_date']} ({$s['start_time']}–{$s['end_time']})",
+            ];
+        }
+    }
+
+    $pendingSwaps = count(array_filter($swaps, static fn (array $s): bool => $s['status'] === 'pending'));
+    $pendingOff = count(array_filter($timeOff, static fn (array $o): bool => $o['status'] === 'pending'));
+
+    return [
+        'swaps' => $swaps,
+        'timeOff' => $timeOff,
+        'myShifts' => $myShifts,
+        'employees' => array_values($emps),
+        'pendingCount' => $pendingSwaps + $pendingOff,
+    ];
+}
+
+function create_swap_request(int $shiftId, int $targetEmployeeId, string $reason): int
+{
+    $user = current_persona();
+    if ($user === null) {
+        throw new RuntimeException('Sign in to request a swap.');
+    }
+    $clean = validate(
+        ['shift_id' => $shiftId, 'reason' => trim($reason)],
+        ['shift_id' => 'required|integer|min:1', 'reason' => 'required|min:3|max:240'],
+    );
+    $shift = Db::table('shifts')->where('id', (int) $clean['shift_id'])->first();
+    if ($shift === null) {
+        throw new RuntimeException('Selected shift does not exist.');
+    }
+    $id = (int) Db::table('swap_requests')->insertGetId([
+        'shift_id' => (int) $clean['shift_id'],
+        'requester_id' => (int) $user['id'],
+        'target_employee_id' => $targetEmployeeId > 0 ? $targetEmployeeId : null,
+        'reason' => $clean['reason'],
+        'status' => 'pending',
+        'reviewed_by' => null,
+        'created_at' => time(),
+    ]);
+    Scheduler::audit((string) $user['name'], 'request_swap', "Requested swap for shift on {$shift['work_date']} ({$shift['start_time']}–{$shift['end_time']})");
+    return $id;
+}
+
+function create_time_off(string $startDate, string $endDate, string $type, string $reason): int
+{
+    $user = current_persona();
+    if ($user === null) {
+        throw new RuntimeException('Sign in to submit time-off.');
+    }
+    $clean = validate(
+        ['start_date' => trim($startDate), 'end_date' => trim($endDate), 'type' => $type, 'reason' => trim($reason)],
+        [
+            'start_date' => 'required|regex:/^\d{4}-\d{2}-\d{2}$/',
+            'end_date' => 'required|regex:/^\d{4}-\d{2}-\d{2}$/',
+            'type' => 'required|in:pto,sick,unpaid',
+            'reason' => 'required|min:3|max:240',
+        ],
+    );
+    if ($clean['end_date'] < $clean['start_date']) {
+        throw new RuntimeException('End date must be on or after start date.');
+    }
+    $id = (int) Db::table('time_off')->insertGetId([
+        'employee_id' => (int) $user['id'],
+        'start_date' => $clean['start_date'],
+        'end_date' => $clean['end_date'],
+        'type' => $clean['type'],
+        'reason' => $clean['reason'],
+        'status' => 'pending',
+        'reviewed_by' => null,
+        'created_at' => time(),
+    ]);
+    Scheduler::audit((string) $user['name'], 'request_time_off', "Requested " . strtoupper($clean['type']) . " ({$clean['start_date']} to {$clean['end_date']})");
+    return $id;
+}
+
+function review_swap(int $id, string $decision): bool
+{
+    $actor = require_manager();
+    if (!in_array($decision, ['approved', 'rejected'], true)) {
+        throw new RuntimeException('Invalid decision.');
+    }
+    $req = Db::table('swap_requests')->where('id', $id)->first();
+    if ($req === null || $req['status'] !== 'pending') {
+        throw new RuntimeException('Swap request is no longer pending.');
+    }
+    $shift = Db::table('shifts')->where('id', (int) $req['shift_id'])->first();
+    if ($decision === 'approved' && $shift !== null) {
+        $targetId = $req['target_employee_id'] !== null ? (int) $req['target_employee_id'] : null;
+        if ($targetId !== null) {
+            $check = Scheduler::checkConflicts($targetId, (string) $shift['work_date'], (string) $shift['start_time'], (string) $shift['end_time'], (int) $shift['break_mins'], (int) $shift['id']);
+            if ($check['hard'] !== []) {
+                throw new RuntimeException('Cannot approve swap: ' . implode(' ', $check['hard']));
+            }
+        }
+        Db::transaction(static function () use ($id, $shift, $targetId, $actor): void {
+            Db::table('shifts')->where('id', (int) $shift['id'])->update([
+                'employee_id' => $targetId,
+                'status' => $targetId === null ? 'open' : 'published',
+                'notes' => trim(((string) $shift['notes']) . ' [Swapped]'),
+            ]);
+            Db::table('swap_requests')->where('id', $id)->update([
+                'status' => 'approved',
+                'reviewed_by' => (string) $actor['name'],
+            ]);
+        });
+    } else {
+        Db::table('swap_requests')->where('id', $id)->update([
+            'status' => 'rejected',
+            'reviewed_by' => (string) $actor['name'],
+        ]);
+    }
+    Scheduler::audit((string) $actor['name'], 'review_swap', ucfirst($decision) . " swap request #{$id}");
+    return true;
+}
+
+function review_time_off(int $id, string $decision): bool
+{
+    $actor = require_manager();
+    if (!in_array($decision, ['approved', 'rejected'], true)) {
+        throw new RuntimeException('Invalid decision.');
+    }
+    $off = Db::table('time_off')->where('id', $id)->first();
+    if ($off === null || $off['status'] !== 'pending') {
+        throw new RuntimeException('Time-off request is no longer pending.');
+    }
+    Db::table('time_off')->where('id', $id)->update([
+        'status' => $decision,
+        'reviewed_by' => (string) $actor['name'],
+    ]);
+    Scheduler::audit((string) $actor['name'], 'review_time_off', ucfirst($decision) . " time-off #{$id} ({$off['start_date']} to {$off['end_date']})");
+    return true;
+}
+
+function list_staff_directory(): array
+{
+    $monday = Scheduler::mondayOf();
+    $sunday = (new DateTimeImmutable($monday))->add(new DateInterval('P6D'))->format('Y-m-d');
+    $departments = array_map(
+        static fn (Department $d): array => $d->toArray(),
+        Department::query()->orderBy('id', 'asc')->get(),
+    );
+    $deptById = [];
+    foreach ($departments as $d) {
+        $deptById[$d['id']] = $d;
+    }
+
+    $shifts = Db::table('shifts')
+        ->where('work_date', '>=', $monday)
+        ->where('work_date', '<=', $sunday)
+        ->whereNotNull('employee_id')
+        ->get();
+    $hoursByEmp = [];
+    foreach ($shifts as $s) {
+        $eid = (int) $s['employee_id'];
+        $hoursByEmp[$eid] = ($hoursByEmp[$eid] ?? 0.0) + Scheduler::paidHours((string) $s['start_time'], (string) $s['end_time'], (int) $s['break_mins']);
+    }
+
+    $employees = [];
+    foreach (Employee::query()->orderBy('active', 'desc')->orderBy('department_id', 'asc')->orderBy('name', 'asc')->get() as $m) {
+        $e = $m->toArray();
+        $dept = $deptById[(int) $e['department_id']] ?? ['code' => 'GEN', 'name' => 'General', 'color' => '#64748b'];
+        $hrs = round($hoursByEmp[(int) $e['id']] ?? 0.0, 1);
+        $cap = max(1, (int) $e['max_hours_week']);
+        $e['dept_code'] = $dept['code'];
+        $e['dept_name'] = $dept['name'];
+        $e['dept_color'] = $dept['color'];
+        $e['week_hours'] = $hrs;
+        $e['util_pct'] = (int) round(($hrs / $cap) * 100);
+        $e['skill_list'] = array_values(array_filter(array_map('trim', explode(',', (string) $e['skills']))));
+        $employees[] = $e;
+    }
+
+    return [
+        'weekLabel' => Scheduler::weekRangeLabel($monday),
+        'departments' => $departments,
+        'employees' => $employees,
+    ];
+}
+
+function save_employee(
+    int $id,
+    string $name,
+    string $email,
+    int $departmentId,
+    string $role,
+    string $title,
+    float $hourlyRate,
+    int $maxHoursWeek,
+    string $skills,
+): int {
+    $actor = require_manager();
+    $clean = validate(
+        [
+            'name' => trim($name),
+            'email' => strtolower(trim($email)),
+            'department_id' => $departmentId,
+            'role' => $role,
+            'title' => trim($title),
+            'hourly_rate' => $hourlyRate,
+            'max_hours_week' => $maxHoursWeek,
+        ],
+        [
+            'name' => 'required|min:2|max:80',
+            'email' => 'required|email',
+            'department_id' => 'required|integer|min:1',
+            'role' => 'required|in:manager,lead,staff',
+            'title' => 'required|min:2|max:80',
+            'hourly_rate' => 'required|numeric|min:10|max:500',
+            'max_hours_week' => 'required|integer|min:8|max:72',
+        ],
+    );
+
+    $existing = Db::table('employees')->where('email', $clean['email'])->first();
+    if ($existing !== null && (int) $existing['id'] !== $id) {
+        throw new RuntimeException("Email {$clean['email']} is already assigned to another employee.");
+    }
+
+    $data = [
+        'name' => $clean['name'],
+        'email' => $clean['email'],
+        'department_id' => (int) $clean['department_id'],
+        'role' => $clean['role'],
+        'title' => $clean['title'],
+        'hourly_rate' => (float) $clean['hourly_rate'],
+        'max_hours_week' => (int) $clean['max_hours_week'],
+        'skills' => trim($skills),
+    ];
+
+    if ($id > 0) {
+        Db::table('employees')->where('id', $id)->update($data);
+        Scheduler::audit((string) $actor['name'], 'update_employee', "Updated profile for {$clean['name']}");
+        return $id;
+    }
+
+    $data['password_hash'] = Auth::hash('demo1234');
+    $data['active'] = 1;
+    $newId = (int) Db::table('employees')->insertGetId($data);
+    Scheduler::audit((string) $actor['name'], 'create_employee', "Added {$clean['name']} ({$clean['title']})");
+    return $newId;
+}
+
+function toggle_employee_active(int $id): bool
+{
+    $actor = require_manager();
+    $emp = Db::table('employees')->where('id', $id)->first();
+    if ($emp === null) {
+        throw new RuntimeException('Employee not found.');
+    }
+    $next = (int) $emp['active'] === 1 ? 0 : 1;
+    Db::table('employees')->where('id', $id)->update(['active' => $next]);
+    Scheduler::audit((string) $actor['name'], 'toggle_employee', ($next === 1 ? 'Reactivated ' : 'Deactivated ') . $emp['name']);
+    return $next === 1;
+}
+
+function get_analytics(string $week = ''): array
+{
+    $roster = list_week_roster($week);
+    $deptStats = [];
+    foreach ($roster['departments'] as $d) {
+        $deptStats[$d['id']] = [
+            'id' => $d['id'],
+            'code' => $d['code'],
+            'name' => $d['name'],
+            'color' => $d['color'],
+            'budget' => (float) $d['weekly_budget'],
+            'cost' => 0.0,
+            'hours' => 0.0,
+            'overtime' => 0.0,
+            'staffCount' => 0,
+        ];
+    }
+
+    $overtimeList = [];
+    foreach ($roster['employees'] as $e) {
+        $did = $e['department_id'];
+        if (isset($deptStats[$did])) {
+            $deptStats[$did]['cost'] += $e['week_cost'];
+            $deptStats[$did]['hours'] += $e['week_hours'];
+            $deptStats[$did]['overtime'] += $e['overtime_hours'];
+            $deptStats[$did]['staffCount']++;
+        }
+        if ($e['overtime_hours'] > 0) {
+            $overtimeList[] = [
+                'name' => $e['name'],
+                'dept_code' => $e['dept_code'],
+                'hours' => $e['week_hours'],
+                'cap' => $e['max_hours_week'],
+                'overtime' => $e['overtime_hours'],
+                'cost' => $e['week_cost'],
+            ];
+        }
+    }
+
+    foreach ($deptStats as &$ds) {
+        $ds['cost'] = round($ds['cost'], 2);
+        $ds['hours'] = round($ds['hours'], 1);
+        $ds['overtime'] = round($ds['overtime'], 1);
+        $ds['pct'] = $ds['budget'] > 0 ? (int) round(($ds['cost'] / $ds['budget']) * 100) : 0;
+    }
+    unset($ds);
+
+    $audit = [];
+    foreach (Db::table('audit_logs')->orderBy('created_at', 'desc')->orderBy('id', 'desc')->limit(15)->get() as $a) {
+        $audit[] = [
+            'id' => (int) $a['id'],
+            'actor' => (string) $a['actor_name'],
+            'action' => (string) $a['action'],
+            'summary' => (string) $a['summary'],
+            'time' => date('M j, H:i', (int) $a['created_at']),
+        ];
+    }
+
+    $jobs = Queue::recentProgress(8);
+
+    return [
+        'week' => $roster['week'],
+        'prevWeek' => $roster['prevWeek'],
+        'nextWeek' => $roster['nextWeek'],
+        'weekLabel' => $roster['weekLabel'],
+        'summary' => $roster['summary'],
+        'departments' => array_values($deptStats),
+        'overtimeList' => $overtimeList,
+        'audit' => $audit,
+        'jobs' => $jobs,
+    ];
+}
+
+function dispatch_auto_schedule(string $week): array
+{
+    $actor = require_manager();
+    $monday = Scheduler::mondayOf($week);
+    $jobId = dispatch('auto_schedule_week', [
+        'week' => $monday,
+        'actor' => (string) $actor['name'],
+    ], queue: 'default');
+    return ['jobId' => $jobId, 'week' => $monday];
+}
+
+function dispatch_payroll_export(string $week): array
+{
+    $actor = require_manager();
+    $monday = Scheduler::mondayOf($week);
+    $jobId = dispatch('export_payroll_csv', [
+        'week' => $monday,
+        'actor' => (string) $actor['name'],
+    ], queue: 'default');
+    return ['jobId' => $jobId, 'week' => $monday];
+}
+
+/**
+ * Processes pending jobs on the durable queue (allows instant execution under `lyn serve`
+ * without needing a second worker terminal, while remaining 100% atomic with `lyn queue:work`).
+ */
+function process_queued_jobs(int $max = 5): array
+{
+    $processed = 0;
+    while ($processed < $max && Queue::workNext('default')) {
+        $processed++;
+    }
+    return ['processed' => $processed, 'recent' => Queue::recentProgress(5)];
+}

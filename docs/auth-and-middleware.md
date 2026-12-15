@@ -227,3 +227,45 @@ When `validate($data, $rules)` fails inside a JSON endpoint or server function, 
   }
 }
 ```
+
+## OAuth 2.0 / Social Login (PKCE S256)
+
+`Lyn\Auth\OAuth` provides zero-dependency OAuth 2.0 Authorization Code + PKCE (S256) with stateless HMAC-signed `state` CSRF cookies and built-in presets for **GitHub**, **Google**, **Discord**, and **Microsoft** (plus `OAuth::registerProvider()` for any custom OIDC/OAuth2 provider).
+
+```php
+// bootstrap.php
+use Lyn\Auth\OAuth;
+
+OAuth::configure(
+    provider: 'github',
+    clientId: env('GITHUB_CLIENT_ID'),
+    clientSecret: env('GITHUB_CLIENT_SECRET'),
+    redirectUri: 'https://myapp.com/auth/github/callback',
+);
+```
+
+```php
+// ui/Api/SocialAuth.lyn
+use Lyn\Auth;
+use Lyn\Auth\OAuth;
+use Lyn\Db\Db;
+use Lyn\Http\Request;
+use Lyn\Http\Response;
+use Lyn\Route;
+
+#[Route('/auth/{provider}')]
+function oauth_start(string $provider): Response
+{
+    return OAuth::redirect($provider);
+}
+
+#[Route('/auth/{provider}/callback')]
+function oauth_callback(string $provider, Request $req): Response
+{
+    $profile = OAuth::handleCallback($provider, $req);
+    $user = Db::table('users')->where('email', $profile->email)->first();
+    // upsert user & sign in:
+    Auth::login((int) $user['id']);
+    return Response::redirect('/');
+}
+```

@@ -97,6 +97,31 @@ if (!function_exists('z_index_release')) {
     }
 }
 
+if (!function_exists('call')) {
+    /**
+     * Declares a reactive external/async client call inside a Lyn component:
+     *   `[$data, $status, $error, $loading, $run] = call('https://api.example.com/items', initial: []);`
+     *   `[$saved, $status, $error, $loading, $save] = call(($text) => save_note($text));`
+     *
+     * Returns `[data, status ('idle'|'loading'|'success'|'error'), error (?string), loading (bool), trigger (Closure)]`.
+     *
+     * @param string|callable $target URL string or callback function executed in the browser
+     * @param array<string, string> $headers
+     * @return array{0: mixed, 1: string, 2: ?string, 3: bool, 4: \Closure}
+     */
+    function call(
+        string|callable $target,
+        mixed $initial = null,
+        string $method = 'GET',
+        array $headers = [],
+        mixed $body = null,
+        ?string $credentials = null,
+        ?bool $lazy = null,
+    ): array {
+        return [$initial, 'idle', null, false, static fn (mixed ...$args): mixed => null, 0];
+    }
+}
+
 if (!function_exists('live')) {
     /**
      * Subscribes a component state variable to live updates:

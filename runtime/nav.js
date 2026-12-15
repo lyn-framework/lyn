@@ -247,14 +247,15 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       ++nav.seq;
       if (nav.controller) nav.controller.abort();
       document.documentElement.removeAttribute('data-lyn-loading');
-      if (!opts.replace) saveScroll();
+      const sameUrl = url.href === global.location.href;
+      if (!opts.replace && !sameUrl) saveScroll();
       const state = Object.assign({}, global.history.state || {}, {
         lyn: true,
         shallow: true,
         scrollX: global.scrollX || 0,
         scrollY: global.scrollY || 0,
       });
-      if (opts.replace) global.history.replaceState(state, '', url.href);
+      if (opts.replace || sameUrl) global.history.replaceState(state, '', url.href);
       else global.history.pushState(state, '', url.href);
       if (opts.title != null) document.title = String(opts.title);
       nav.current = pageKey(url);

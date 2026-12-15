@@ -728,7 +728,35 @@ function activate(context) {
     }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] })
   );
 
-  // Completion provider for JSX components & event handlers
+  // Document outline symbols (components, server functions, #[Route] endpoints)
+  context.subscriptions.push(
+    vscode.languages.registerDocumentSymbolProvider('lyn', {
+      provideDocumentSymbols(doc) {
+        const text = doc.getText();
+        const symbols = [];
+        const re = /(?:#\[Route\(([^)]+)\)\]\s*)?\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          const name = m[2];
+          const isComp = /^[A-Z]/.test(name);
+          const start = doc.positionAt(m.index);
+          const nameStart = doc.positionAt(m.index + m[0].indexOf(name));
+          const nameEnd = nameStart.translate(0, name.length);
+          const detail = m[1] ? `Route(${m[1].trim()})` : `(${m[3].trim()})`;
+          symbols.push(new vscode.DocumentSymbol(
+            name,
+            detail,
+            isComp ? vscode.SymbolKind.Class : vscode.SymbolKind.Function,
+            new vscode.Range(start, nameEnd),
+            new vscode.Range(nameStart, nameEnd),
+          ));
+        }
+        return symbols;
+      }
+    })
+  );
+
+  // Completion provider for JSX components, Page::*, Lyn reactive helpers, & event handlers
   context.subscriptions.push(
     vscode.languages.registerCompletionItemProvider(
       'lyn',
@@ -736,6 +764,22 @@ function activate(context) {
         provideCompletionItems(doc, position) {
           const linePrefix = doc.lineAt(position).text.slice(0, position.character);
           const items = [];
+
+          // Suggest Page:: static reactive methods
+          if (/\bPage::[A-Za-z_]*$/.test(linePrefix)) {
+            for (const [name, snip, detail] of [
+              ['title', "title('${1:Title}')", 'Set SSR + reactive browser document.title'],
+              ['head', "head('<meta name=\"${1:description}\" content=\"${2}\">')", 'Set SSR + reactive <head> tags'],
+              ['path', 'path()', 'Reactive current URL pathname'],
+              ['redirect', "redirect('${1:/login}')", 'SSR or reactive browser redirect'],
+            ]) {
+              const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Method);
+              item.detail = detail;
+              item.insertText = new vscode.SnippetString(snip);
+              items.push(item);
+            }
+            return items;
+          }
 
           // Suggest capitalized components after '<'
           if (/<[A-Za-z0-9_]*$/.test(linePrefix)) {
@@ -750,7 +794,7 @@ function activate(context) {
 
           // Suggest reactive event props inside tags
           if (/\s+on[A-Za-z]*$/.test(linePrefix)) {
-            for (const ev of ['onClick', 'onInput', 'onChange', 'onSubmit', 'onKeyDown', 'onFocus', 'onBlur']) {
+            for (const ev of ['onClick', 'onInput', 'onChange', 'onSubmit', 'onKeyDown', 'onKeyUp', 'onFocus', 'onBlur', 'onMount']) {
               const item = new vscode.CompletionItem(ev, vscode.CompletionItemKind.Event);
               item.insertText = new vscode.SnippetString(`${ev}={(e) => $0}`);
               items.push(item);
@@ -761,7 +805,8 @@ function activate(context) {
         }
       },
       '<',
-      'o'
+      'o',
+      ':'
     )
   );
 }

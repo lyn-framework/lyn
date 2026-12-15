@@ -96,7 +96,7 @@ final class PhpEmitter
                 $propsPairs[] = "{$key} => new \\Lyn\\Runtime\\Handler('', -1)";
                 continue;
             }
-            if ($attr->isEventHandler() && $attr->expr !== null && !self::isBareVariable($attr->expr)) {
+            if ($attr->isEventHandler() && $attr->expr !== null && !self::isForwardedHandlerVar($attr->expr, $state)) {
                 $propsPairs[] = "{$key} => " . $this->handlerProp($node, $attr, $state, $insideReactiveBlock);
                 continue;
             }
@@ -150,9 +150,12 @@ final class PhpEmitter
         return "\$__pe->handler({$id}" . self::capturesArg($captures) . ')';
     }
 
-    private static function isBareVariable(JsxExprNode $expr): bool
+    private static function isForwardedHandlerVar(JsxExprNode $expr, CompileState $state): bool
     {
-        return (bool) preg_match('/^\s*\$[A-Za-z_][A-Za-z0-9_]*\s*$/', $expr->rawExpr);
+        if (!preg_match('/^\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*$/', $expr->rawExpr, $m)) {
+            return false;
+        }
+        return !isset($state->component?->callTriggers[$m[1]]);
     }
 
     /** Finds the component a tag refers to and checks the props given to it against its parameters. */
@@ -254,7 +257,7 @@ final class PhpEmitter
 
         $forwarded = [];
         foreach ($node->attributes as $i => $attr) {
-            if ($attr->isEventHandler() && $attr->expr !== null && self::isBareVariable($attr->expr)) {
+            if ($attr->isEventHandler() && $attr->expr !== null && self::isForwardedHandlerVar($attr->expr, $state)) {
                 // A handler received as a prop: the component that wrote it attaches it in the browser. Never
                 // inside markup that re-renders in the browser: the browser compiler rejects it there first.
                 $forwarded[] = '[' . trim($attr->expr->templateExpr) . ', ' . var_export($attr->eventName(), true) . ', ' . var_export($attr->name, true) . ']';

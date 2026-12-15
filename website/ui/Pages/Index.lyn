@@ -35,7 +35,7 @@ PHP;
                 <div>
                     <h1>Full-Stack PHP 8.2+.<br />Zero Dependencies.</h1>
                     <p class="lead">
-                        Write reactive <code>.lyn</code> UI components, <code>live()</code> realtime DB subscriptions, durable job queues, ActiveRecord ORM models, Auth, Middleware, and Microservices in pure PHP — with a built-in Developer Studio and no Node.js build step.
+                        Write reactive <code>.lyn</code> UI components with zero <code>async</code>/<code>await</code>, <code>call()</code> with live upload progress, <code>live()</code> realtime DB/Redis/Mercure subscriptions, durable queues, cron schedules, S3/R2 storage, Mailer, OAuth 2.0, ActiveRecord ORM, and built-in LSP + E2E testing — in pure PHP with no Node.js.
                     </p>
                     <div class="install-box">
                         <span class="prompt">$</span>
@@ -64,12 +64,12 @@ PHP;
                         <p>Components render complete HTML on the server. Static pages ship <strong>0 bytes of JavaScript</strong>; interactive components compile only the ~80 familiar PHP functions they actually use into a lean client runtime.</p>
                     </div>
                     <div>
-                        <h3 style="margin:0 0 6px;font-size:15px">2. One Language, No API Glue</h3>
-                        <p>Write UI markup, reactive <code>state()</code> / <code>live()</code> bindings, and server functions side by side in typed PHP. Calling a server function from an <code>onClick</code> handler automatically runs over secure, type-checked RPC.</p>
+                        <h3 style="margin:0 0 6px;font-size:15px">2. One Language, Zero <code>async</code>/<code>await</code></h3>
+                        <p>Write UI markup, reactive <code>state()</code> / <code>live()</code> / <code>call()</code> bindings, HTML5 drag-and-drop, and server functions side by side in typed PHP. Event handlers await server RPCs automatically over secure, type-checked HTTP.</p>
                     </div>
                     <div>
-                        <h3 style="margin:0 0 6px;font-size:15px">3. Full Stack Included</h3>
-                        <p>Ships with multi-engine SQL (SQLite, MySQL, PostgreSQL, SQL Server), ActiveRecord ORM, durable queues, <code>--split</code> microservices, hot reload, and <strong>Lyn Studio</strong> — standalone or inside Laravel.</p>
+                        <h3 style="margin:0 0 6px;font-size:15px">3. Complete Production Stack</h3>
+                        <p>Ships with multi-engine SQL + ActiveRecord ORM, Redis/Mercure <code>live()</code>, durable queues, cron scheduler, multipart S3/R2 uploads, SMTP/API Mailer, OAuth 2.0 PKCE, <code>lyn lsp</code>, E2E browser testing, and <strong>Lyn Studio</strong>.</p>
                     </div>
                 </div>
             </section>
@@ -96,28 +96,28 @@ PHP;
             <h2 class="sec-title">Everything You Need in One Cohesive PHP Stack</h2>
             <section class="grid-3">
                 <div class="card">
-                    <h3>Reactive .lyn Components &amp; <code>live()</code></h3>
-                    <p>Author UI in typed PHP with JSX-like syntax, local handler functions, shared <code>context()</code>, and scalable <code>live()</code> DB/job subscriptions — shipping zero JS on static pages.</p>
+                    <h3>Reactive .lyn, <code>call()</code> &amp; <code>live()</code></h3>
+                    <p>Author UI in typed PHP with zero <code>async</code>/<code>await</code>, HTML5 drag-and-drop, reactive <code>call()</code> (with 0–100% upload <code>$progress</code>), and scale-out <code>live()</code> over APCu, SSE, Redis, or Mercure.</p>
                 </div>
                 <div class="card">
-                    <h3>Native ORM, Migrations &amp; Queues</h3>
-                    <p>Fluent Query Builder, ActiveRecord Models, Schema Builder, lazy <code>Db::register()</code>, plus a durable job queue with <code>$job->progress()</code>, retries, and dead-letter recovery.</p>
+                    <h3>ORM, Queues &amp; Cron Scheduler</h3>
+                    <p>Fluent Query Builder, ActiveRecord Models, lazy <code>Db::register()</code>, durable job queues with live <code>$job-&gt;progress()</code> in UI, and <code>Schedule</code> cron tasks (<code>lyn schedule:run|work</code>).</p>
                 </div>
                 <div class="card">
-                    <h3>Auth, Sessions &amp; Attributes</h3>
-                    <p>Built-in password hashing, encrypted sessions, CSRF protection, rate limiting, and declarative <code>#[Auth]</code>, <code>#[Middleware]</code>, and <code>#[RateLimit]</code> attributes.</p>
+                    <h3>Uploads, S3/R2 Storage &amp; Mailer</h3>
+                    <p>Typed <code>UploadedFile</code> validation, local signed URLs &amp; pure-PHP AWS SigV4 <code>S3Disk</code> (S3/R2/MinIO), plus <code>Mailer</code> over SMTP/Resend/Postmark/Mailgun with queued <code>.lyn</code> HTML templates.</p>
                 </div>
                 <div class="card">
-                    <h3>Lyn Studio (<code>/_lyn/studio</code>)</h3>
-                    <p>Built-in developer UI with live Request &amp; SQL Profiler, Queue &amp; Jobs Monitor, Account Impersonation, Route &amp; RPC Playground, Database Browser, and Online Component Explorer.</p>
+                    <h3>Auth, OAuth 2.0 PKCE &amp; Microservices</h3>
+                    <p>Encrypted sessions, CSRF, <code>#[Auth]</code>, <code>#[RateLimit]</code>, zero-dep OAuth 2.0 (GitHub, Google, Discord, Microsoft, OIDC), and <code>#[Service]</code> <code>--split</code> microservice workers.</p>
                 </div>
                 <div class="card">
-                    <h3>Z-Index Manager &amp; UI Registry</h3>
-                    <p>Built-in semantic stacking layers (<code>z_index()</code>, <code>z_index_next()</code>, <code>z_index_release()</code>) with SSR + client parity, plus community components from <code>lyn-framework/components</code>.</p>
+                    <h3>Built-in LSP 3.17 &amp; VS Code Ext</h3>
+                    <p>First-class language server (<code>lyn lsp</code>) for Neovim, Zed, Helix, PhpStorm, and VS Code (<code>lyn-framework.lyn-vscode</code>) with live diagnostics, hover, completions, outline, and jump-to-definition.</p>
                 </div>
                 <div class="card">
-                    <h3>Starter Presets &amp; VS Code Ext</h3>
-                    <p>Scaffold apps with <code>lyn new</code> (<code>--minimal</code>, <code>--api</code>, <code>--saas</code>), distribute RPC via <code>#[Service]</code> mesh, and code with the official <code>lyn-framework.lyn-vscode</code> extension.</p>
+                    <h3>Lyn Studio &amp; Browser E2E Testing</h3>
+                    <p>Inspect SQL, RPC, queues, and auth in <code>/_lyn/studio</code>, and ship with confidence using built-in <code>AppTester</code> HTTP assertions and headless Chrome <code>BrowserSession</code> E2E tests.</p>
                 </div>
             </section>
 

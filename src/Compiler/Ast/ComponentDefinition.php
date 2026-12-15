@@ -47,6 +47,8 @@ final readonly class ComponentDefinition
         public bool $browser = false,
         public array $pageEffects = [],
         public array $returns = [],
+        public array $calls = [],
+        public array $callTriggers = [],
     ) {
     }
 

@@ -1,0 +1,269 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roster\Ui\Pages;
+
+use Lyn\Page;
+use function Roster\Ui\Actions\create_swap_request;
+use function Roster\Ui\Actions\create_time_off;
+use function Roster\Ui\Actions\current_persona;
+use function Roster\Ui\Actions\list_requests;
+use function Roster\Ui\Actions\review_swap;
+use function Roster\Ui\Actions\review_time_off;
+
+function Requests(string $tab = 'pending'): mixed
+{
+    $user = current_persona();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isManager = in_array((string) ($user['role'] ?? ''), ['manager', 'lead'], true);
+
+    $data = live(list_requests());
+    $toast = context('toast', '');
+    $activeTab = state(in_array($tab, ['pending', 'all', 'swaps', 'timeoff'], true) ? $tab : 'pending');
+
+    $pendingCount = (int) ($data['pendingCount'] ?? 0);
+    Page::title(($pendingCount > 0 ? "({$pendingCount}) " : '') . 'Swaps & Time Off — ShiftGrid');
+
+    // Submit Swap Form
+    $swapShiftId = state((int) ($data['myShifts'][0]['id'] ?? 0));
+    $swapTargetId = state(0);
+    $swapReason = state('');
+    $swapErr = state('');
+
+    // Submit Time-Off Form
+    $offStart = state(date('Y-m-d', strtotime('+3 days')));
+    $offEnd = state(date('Y-m-d', strtotime('+4 days')));
+    $offType = state('pto');
+    $offReason = state('');
+    $offErr = state('');
+
+    $visibleSwaps = array_values(array_filter(
+        $data['swaps'],
+        fn ($s) => $activeTab === 'all' || $activeTab === 'swaps' || ($activeTab === 'pending' && $s['status'] === 'pending'),
+    ));
+
+    $visibleOff = array_values(array_filter(
+        $data['timeOff'],
+        fn ($o) => $activeTab === 'all' || $activeTab === 'timeoff' || ($activeTab === 'pending' && $o['status'] === 'pending'),
+    ));
+
+    $setTab = (string $t) => {
+        $activeTab = $t;
+        navigate('/requests?tab=' . urlencode($t), shallow: true);
+    };
+
+    $submitSwap = (e) => {
+        e.preventDefault();
+        $swapErr = '';
+        try {
+            create_swap_request($swapShiftId, $swapTargetId, $swapReason);
+            $swapReason = '';
+            $data = list_requests();
+            $toast = 'Shift swap request submitted.';
+        } catch (\Throwable $err) {
+            $swapErr = $err->getMessage();
+        }
+    };
+
+    $submitOff = (e) => {
+        e.preventDefault();
+        $offErr = '';
+        try {
+            create_time_off($offStart, $offEnd, $offType, $offReason);
+            $offReason = '';
+            $data = list_requests();
+            $toast = 'Time-off request submitted.';
+        } catch (\Throwable $err) {
+            $offErr = $err->getMessage();
+        }
+    };
+
+    $decideSwap = (int $id, string $decision) => {
+        try {
+            review_swap($id, $decision);
+            $data = list_requests();
+            $toast = 'Swap request ' . $decision . '.';
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $decideOff = (int $id, string $decision) => {
+        try {
+            review_time_off($id, $decision);
+            $data = list_requests();
+            $toast = 'Time-off request ' . $decision . '.';
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    return (
+        <div
+            class="page"
+            onMount={() => {
+                $onPop = (e) => {
+                    if (e.detail.pathname !== '/requests') return;
+                    e.preventDefault();
+                    $activeTab = e.detail.query['tab'] ?? 'pending';
+                };
+                document.addEventListener('lyn:popstate', $onPop);
+                return fn () => document.removeEventListener('lyn:popstate', $onPop);
+            }}
+        >
+            <header class="page-head">
+                <div>
+                    <h1>Shift Swaps &amp; Time Off</h1>
+                    <p class="muted">
+                        {$pendingCount} pending item(s) · Real-time approval queue powered by <code>live()</code>
+                    </p>
+                </div>
+                <div class="seg">
+                    <button type="button" class={['seg-btn', 'active' => $activeTab === 'pending']} onClick={() => $setTab('pending')}>Pending ({$pendingCount})</button>
+                    <button type="button" class={['seg-btn', 'active' => $activeTab === 'swaps']} onClick={() => $setTab('swaps')}>Swaps</button>
+                    <button type="button" class={['seg-btn', 'active' => $activeTab === 'timeoff']} onClick={() => $setTab('timeoff')}>Time Off</button>
+                    <button type="button" class={['seg-btn', 'active' => $activeTab === 'all']} onClick={() => $setTab('all')}>All</button>
+                </div>
+            </header>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Shift Swap Requests ({count($visibleSwaps)})</h2>
+                    {count($visibleSwaps) === 0 ? (
+                        <p class="muted">No swap requests match this filter.</p>
+                    ) : (
+                        <div class="req-list">
+                            {array_map(fn ($s) => (
+                                <div key={$s['id']} class="req-card">
+                                    <div class="row-between">
+                                        <div>
+                                            <span class="dot" style={['background' => $s['dept_color']]}></span>
+                                            <strong>{$s['requester_name']}</strong> → <strong>{$s['target_name']}</strong>
+                                        </div>
+                                        <span class={['pill', 'pill-' . $s['status']]}>{strtoupper($s['status'])}</span>
+                                    </div>
+                                    <div class="small muted">
+                                        {$s['dept_code']} · {$s['shift_date']} ({$s['shift_time']})
+                                    </div>
+                                    <p class="req-reason">{$s['reason']}</p>
+                                    {$s['status'] === 'pending' && $isManager ? (
+                                        <div class="row-gap">
+                                            <button type="button" class="btn btn-sm btn-primary" onClick={() => $decideSwap($s['id'], 'approved')}>
+                                                Approve &amp; Reassign
+                                            </button>
+                                            <button type="button" class="btn btn-sm btn-danger" onClick={() => $decideSwap($s['id'], 'rejected')}>
+                                                Reject
+                                            </button>
+                                        </div>
+                                    ) : ($s['reviewed_by'] !== null ? (
+                                        <div class="small muted">Reviewed by {$s['reviewed_by']}</div>
+                                    ) : null)}
+                                </div>
+                            ), $visibleSwaps)}
+                        </div>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Time-Off Requests ({count($visibleOff)})</h2>
+                    {count($visibleOff) === 0 ? (
+                        <p class="muted">No time-off requests match this filter.</p>
+                    ) : (
+                        <div class="req-list">
+                            {array_map(fn ($o) => (
+                                <div key={$o['id']} class="req-card">
+                                    <div class="row-between">
+                                        <strong>{$o['employee_name']} · {strtoupper($o['type'])}</strong>
+                                        <span class={['pill', 'pill-' . $o['status']]}>{strtoupper($o['status'])}</span>
+                                    </div>
+                                    <div class="small muted">{$o['start_date']} → {$o['end_date']}</div>
+                                    <p class="req-reason">{$o['reason']}</p>
+                                    {$o['status'] === 'pending' && $isManager ? (
+                                        <div class="row-gap">
+                                            <button type="button" class="btn btn-sm btn-primary" onClick={() => $decideOff($o['id'], 'approved')}>
+                                                Approve
+                                            </button>
+                                            <button type="button" class="btn btn-sm btn-danger" onClick={() => $decideOff($o['id'], 'rejected')}>
+                                                Reject
+                                            </button>
+                                        </div>
+                                    ) : ($o['reviewed_by'] !== null ? (
+                                        <div class="small muted">Reviewed by {$o['reviewed_by']}</div>
+                                    ) : null)}
+                                </div>
+                            ), $visibleOff)}
+                        </div>
+                    )}
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Request a Shift Swap</h2>
+                    {count($data['myShifts']) === 0 ? (
+                        <p class="muted">You have no upcoming assigned shifts to swap.</p>
+                    ) : (
+                        <form onSubmit={$submitSwap} class="stack">
+                            <label class="field">
+                                <span>Your Upcoming Shift</span>
+                                <select value={$swapShiftId} onChange={(e) => $swapShiftId = (int) e.target.value}>
+                                    {array_map(fn ($sh) => (
+                                        <option key={$sh['id']} value={$sh['id']}>{$sh['label']}</option>
+                                    ), $data['myShifts'])}
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>Proposed Replacement</span>
+                                <select value={$swapTargetId} onChange={(e) => $swapTargetId = (int) e.target.value}>
+                                    <option value="0">— Open Swap (Release to Pool) —</option>
+                                    {array_map(fn ($e) => (
+                                        <option key={$e['id']} value={$e['id']}>{$e['name']} ({$e['title']})</option>
+                                    ), $data['employees'])}
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>Reason</span>
+                                <input type="text" value={$swapReason} onInput={(e) => $swapReason = e.target.value} placeholder="e.g. Medical appointment" required />
+                            </label>
+                            {$swapErr !== '' ? <div class="alert alert-danger">{$swapErr}</div> : null}
+                            <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+                        </form>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Request Time Off</h2>
+                    <form onSubmit={$submitOff} class="stack">
+                        <div class="form-grid">
+                            <label class="field">
+                                <span>Start Date</span>
+                                <input type="date" value={$offStart} onInput={(e) => $offStart = e.target.value} required />
+                            </label>
+                            <label class="field">
+                                <span>End Date</span>
+                                <input type="date" value={$offEnd} onInput={(e) => $offEnd = e.target.value} required />
+                            </label>
+                        </div>
+                        <label class="field">
+                            <span>Leave Type</span>
+                            <select value={$offType} onChange={(e) => $offType = e.target.value}>
+                                <option value="pto">Paid Time Off (PTO)</option>
+                                <option value="sick">Sick Leave</option>
+                                <option value="unpaid">Unpaid Leave</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>Reason</span>
+                            <input type="text" value={$offReason} onInput={(e) => $offReason = e.target.value} placeholder="e.g. Family trip" required />
+                        </label>
+                        {$offErr !== '' ? <div class="alert alert-danger">{$offErr}</div> : null}
+                        <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
+                    </form>
+                </section>
+            </div>
+        </div>
+    );
+}

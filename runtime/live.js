@@ -112,10 +112,11 @@ __lyn.extend('live', ({ lyn, report }) => {
     }
   }
 
-  function connectHub(hub, token) {
+  function connectHub(hub, token, hubUrl) {
     if (typeof EventSource !== 'function' || eventSource) return;
     try {
-      const es = new EventSource(hub + '/subscribe?token=' + encodeURIComponent(token));
+      const target = hubUrl || (hub + '/subscribe?token=' + encodeURIComponent(token || ''));
+      const es = new EventSource(target);
       eventSource = es;
       if (timer !== null) {
         clearTimeout(timer);
@@ -170,8 +171,8 @@ __lyn.extend('live', ({ lyn, report }) => {
       if (data && typeof data.cursor === 'number' && data.cursor > cursor) {
         cursor = data.cursor;
       }
-      if (data && data.hub && data.token) {
-        connectHub(String(data.hub), String(data.token));
+      if (data && (data.hubUrl || (data.hub && data.token))) {
+        connectHub(String(data.hub || ''), String(data.token || ''), data.hubUrl ? String(data.hubUrl) : '');
       }
       const events = (data && Array.isArray(data.events)) ? data.events : [];
       if (events.length > 0) {

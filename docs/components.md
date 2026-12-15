@@ -7,7 +7,8 @@
 - **`state()` makes a value reactive.** `$count = state(0)` renders `0` on the server; event handlers change it in
   the browser and everything that reads it updates.
 - **The component body runs on the server.** You can call any PHP function, database query, or ORM model directly at the top of a component to render HTML or seed `state()` / `live()`. Functions called only during server rendering stay private and are never exposed over HTTP.
-- **Event handlers run in the browser — and automatically call PHP on the server when needed.** State updates (`$count++`) run locally in the browser; calling a `.lyn` PHP function (like `saveNote($text)`) from `onClick` / `onSubmit` automatically sends its arguments to PHP over typed RPC and awaits the result — no API route or keyword needed.
+- **Event handlers run in the browser — and automatically call PHP on the server when needed.** State updates (`$count++`) run locally in the browser; calling a `.lyn` PHP function (like `saveNote($text)`) from `onClick` / `onSubmit` automatically sends its arguments to PHP over typed RPC and waits for the result — no `async`, no `await`, and no API route needed.
+- **`call()` wraps external client calls & file uploads with reactive state.** `[$data, $status, $error, $loading, $run, $progress] = call('https://api.example.com/items', initial: [])` handles external HTTP requests, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions with automatic loading/error/status tracking, race protection, and abort-on-unmount — zero `async`/`await`.
 - **A function markup calls runs in the browser when it can, on the server when it can't.** `{pluralize($n,
   'item')}` is compiled to JavaScript; `{priceOf($qty)}`, which reads the database, runs on the server, and the
   browser asks for its value when `$qty` changes.
@@ -301,7 +302,7 @@ function Counter(int $step = 1): mixed
 }
 ```
 
-Async local handlers work the same way (`async function save(): void { ... }` or `$save = async (e) => { ... };`).
+Local handlers that call server functions (or call other local handlers that call server functions) automatically wait for the server response in the browser — write plain PHP without `async` or `await`.
 
 ---
 
@@ -386,16 +387,16 @@ function ProfileForm(): mixed
     $error = state('');
     $notice = state('');
 
-    $submit = async (e) => {
+    $submit = (e) => {
         e.preventDefault();
         $saving = true;
         $error = '';
         $notice = '';
         try {
-            $res = await save_profile($name, $role, $newsletter);
+            $res = save_profile($name, $role, $newsletter);
             $notice = 'Saved profile for ' . $res['name'];
-        } catch ($err) {
-            $error = $err['message'] ?? 'Could not save profile';
+        } catch (\Throwable $err) {
+            $error = $err->getMessage();
         }
         $saving = false;
     };
@@ -530,7 +531,7 @@ function TabsAndModal(): mixed
                 : <p>Recent audit trail entries.</p>}
 
             {$open ? (
-                <div style={"position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:" . $modalZ}>
+                <div style={['position' => 'fixed', 'inset' => '0', 'background' => 'rgba(0,0,0,.5)', 'z-index' => $modalZ]}>
                     <div class="dialog">
                         <h3>Confirm?</h3>
                         <button onClick={$closeModal}>Close</button>
@@ -541,3 +542,200 @@ function TabsAndModal(): mixed
     );
 }
 ```
+
+---
+
+## External & Client Async Calls: `call()`
+
+Lyn eliminates `async` and `await` from `.lyn` files completely:
+- **Server functions** in `.lyn` files are awaited automatically when called inside event handlers.
+- **External HTTP APIs, browser Promise APIs, or server functions needing automatic loading/error state** use `call()` destructured at the top level of a component:
+
+```php
+[$data, $status, $error, $loading, $run, $progress] = call($target, initial: null, method: 'GET', headers: [], body: null, credentials: null, lazy: null);
+```
+
+| Slot | Variable | Initial (SSR) | Runtime values |
+| --- | --- | --- | --- |
+| `0` | `$data` | `initial:` (`null`) | Parsed JSON, text, or resolved callback value |
+| `1` | `$status` | `'idle'` | `'idle'`, `'loading'`, `'success'`, or `'error'` |
+| `2` | `$error` | `null` | `null` or error message string |
+| `3` | `$loading` | `false` | `true` while request is in flight, `false` otherwise |
+| `4` | `$run` | no-op on SSR | Callable trigger for event handlers (`onClick={$run}` or `onClick={() => $run($payload)}`) |
+| `5` | `$progress` | `0` | Upload progress integer `0`–`100` (populated automatically via `XMLHttpRequest` when uploading a `File`, `Blob`, or `FormData`) |
+
+### Fetching an External REST API
+
+`GET` URLs auto-run on mount (never blocking SSR) and cancel in-flight requests automatically on re-run or SPA unmount:
+
+```php
+function GitHubUsers(): mixed
+{
+    [$users, $status, $error, $loading, $reload] = call(
+        'https://api.github.com/users?per_page=5',
+        initial: [],
+    );
+
+    return (
+        <section>
+            <button onClick={$reload} disabled={$loading}>
+                {$loading ? 'Loading...' : 'Refresh'}
+            </button>
+            {$error !== null ? <p class="error">{$error}</p> : null}
+            <ul>
+                {array_map(fn ($u) => <li key={$u['id']}>{$u['login']}</li>, $users)}
+            </ul>
+        </section>
+    );
+}
+```
+
+### Sending External `POST` Requests (`lazy` by Default)
+
+Non-`GET` URLs (`POST`, `PUT`, `PATCH`, `DELETE`) are `lazy: true` by default so they only fire when you call the trigger. Pass a payload array to send JSON automatically (or pass `($url, $body)` to override both):
+
+```php
+function ExternalContact(string $apiToken): mixed
+{
+    $title = state('');
+    [$created, $status, $error, $loading, $submit] = call(
+        'https://api.example.com/tickets',
+        method: 'POST',
+        headers: ['Authorization' => 'Bearer ' . $apiToken],
+    );
+
+    return (
+        <form onSubmit={(e) => { e.preventDefault(); $submit(['title' => $title]); }}>
+            <input value={$title} onInput={(e) => $title = e.target.value} />
+            <button type="submit" disabled={$loading}>
+                {$loading ? 'Sending...' : 'Create Ticket'}
+            </button>
+            {$status === 'success' ? <p>Created #{$created['id']}</p> : null}
+            {$error !== null ? <p class="error">{$error}</p> : null}
+        </form>
+    );
+}
+```
+
+### Wrapping Browser Promise APIs or Server Functions
+
+`call()` also accepts a callback — `Response` objects from `fetch()` are automatically checked and JSON/text unwrapped, and 1+-parameter callbacks are `lazy: true` by default:
+
+```php
+function QuickNotes(): mixed
+{
+    $draft = state('');
+
+    // Browser Promise API (clipboard)
+    [$pasted, , $clipErr, $reading, $paste] = call(
+        () => navigator.clipboard.readText(),
+        lazy: true,
+    );
+
+    // Lyn server function with automatic $saved / $status / $error / $saving tracking
+    [$saved, $status, $error, $saving, $save] = call(
+        ($text) => saveNote($text),
+    );
+
+    return (
+        <section>
+            <input value={$draft} onInput={(e) => $draft = e.target.value} />
+            <button onClick={$paste} disabled={$reading}>Paste</button>
+            <button onClick={() => $save($draft)} disabled={$saving}>
+                {$saving ? 'Saving...' : 'Save'}
+            </button>
+            {$pasted !== null ? <p>Clipboard: {$pasted}</p> : null}
+            {$status === 'success' ? <p>{$saved}</p> : null}
+            {$error !== null ? <p class="error">{$error}</p> : null}
+            {$clipErr !== null ? <p class="error">{$clipErr}</p> : null}
+        </section>
+    );
+}
+```
+
+### File Uploads with Live `$progress`
+
+Pass a `File` or `Blob` (from `e.target.files[0]`) or a `FormData` object into `$run(...)`. Lyn automatically wraps raw `File`/`Blob` arguments in `FormData`, streams the upload over `XMLHttpRequest`, and updates the 6th `$progress` slot from `0` to `100`:
+
+```php
+function AvatarUpload(): mixed
+{
+    [$uploaded, $status, $error, $uploading, $upload, $progress] = call(
+        '/api/avatar',
+        method: 'POST',
+    );
+
+    return (
+        <div>
+            <input
+                type="file"
+                disabled={$uploading}
+                onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                        $upload(e.target.files[0]);
+                    }
+                }}
+            />
+            {$uploading ? <progress max="100" value={$progress}>{$progress}%</progress> : null}
+            {$status === 'success' ? <p>Uploaded: {$uploaded['url']}</p> : null}
+            {$error !== null ? <p class="error">{$error}</p> : null}
+        </div>
+    );
+}
+```
+
+See [Multipart File Uploads & Storage](uploads-and-storage.md) for server-side `UploadedFile` validation and Local / S3 / R2 storage.
+
+---
+
+## HTML5 Drag and Drop
+
+All standard HTML5 Drag-and-Drop events (`onDragStart`, `onDragOver`, `onDragEnter`, `onDragLeave`, `onDrop`, `onDragEnd`) work directly in `.lyn` markup without writing any JavaScript:
+
+```php
+function MiniBoard(): mixed
+{
+    $dragging = state(0);
+    $overCol = state('');
+    $items = state([
+        ['id' => 1, 'title' => 'Ship v0.8', 'col' => 'todo'],
+        ['id' => 2, 'title' => 'Write docs', 'col' => 'done'],
+    ]);
+
+    return (
+        <div class="board">
+            {array_map(fn ($col) => (
+                <section
+                    key={$col}
+                    class={$overCol === $col ? 'col drop-active' : 'col'}
+                    onDragOver={(e) => { e.preventDefault(); if ($overCol !== $col) $overCol = $col; }}
+                    onDrop={(e) => {
+                        e.preventDefault();
+                        $overCol = '';
+                        if ($dragging > 0) {
+                            $items = array_map(
+                                fn ($it) => $it['id'] === $dragging ? [...$it, 'col' => $col] : $it,
+                                $items,
+                            );
+                            $dragging = 0;
+                        }
+                    }}
+                >
+                    {array_map(fn ($it) => (
+                        <article
+                            key={$it['id']}
+                            draggable="true"
+                            onDragStart={() => $dragging = $it['id']}
+                            onDragEnd={() => { $dragging = 0; $overCol = ''; }}
+                        >
+                            {$it['title']}
+                        </article>
+                    ), array_values(array_filter($items, fn ($it) => $it['col'] === $col)))}
+                </section>
+            ), ['todo', 'done'])}
+        </div>
+    );
+}
+```
+
+Pages that don't use `call()` ship **0 bytes** of the `call` runtime module.

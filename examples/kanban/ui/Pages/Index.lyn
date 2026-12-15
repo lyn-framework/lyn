@@ -1,0 +1,898 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Pages;
+
+use Lyn\Page;
+use function Kanban\Ui\Actions\add_checklist_item;
+use function Kanban\Ui\Actions\add_task_comment;
+use function Kanban\Ui\Actions\current_user;
+use function Kanban\Ui\Actions\delete_kanban_task;
+use function Kanban\Ui\Actions\get_task_detail;
+use function Kanban\Ui\Actions\load_kanban_board;
+use function Kanban\Ui\Actions\move_kanban_task;
+use function Kanban\Ui\Actions\quick_create_task;
+use function Kanban\Ui\Actions\save_board_column;
+use function Kanban\Ui\Actions\save_task_detail;
+use function Kanban\Ui\Actions\toggle_checklist_item;
+
+/** Pure helper compiled to JS so the browser can filter tasks per column cleanly. */
+function tasks_for_column(array $tasks, int $colId): array
+{
+    $out = [];
+    foreach ($tasks as $t) {
+        if ((int) ($t['column_id'] ?? 0) === $colId) {
+            $out[] = $t;
+        }
+    }
+    return $out;
+}
+
+function Index(string $project = 'SFL', string $priority = 'ALL', string $sprint = 'ALL', string $assignee = '0', string $q = ''): mixed
+{
+    $user = current_user();
+    if ($user === null) {
+        Page::redirect('/login');
+    }
+    $isLead = in_array((string) ($user['role'] ?? ''), ['admin', 'lead'], true);
+
+    // 1. Live DB subscription (auto-tracks projects, columns, sprints, tasks, task_comments, task_attachments)
+    $board = live(load_kanban_board($project));
+    $toast = context('toast', '');
+
+    $proj = $board['project'];
+    $projId = (int) ($proj['id'] ?? 1);
+    $projCode = (string) ($proj['code'] ?? 'SFL');
+    $projName = (string) ($proj['name'] ?? 'SprintFlow');
+    $columns = $board['columns'];
+    $sprints = $board['sprints'];
+    $users = $board['users'];
+    $activeSprintId = (int) ($board['activeSprintId'] ?? 0);
+
+    // 2. Reactive multi-facet filters (synced to browser history via shallow SPA navigation!)
+    $priorityFilter = state(strtolower($priority) !== 'all' && $priority !== '' ? strtolower($priority) : 'ALL');
+    $sprintFilter = state($sprint !== '' ? $sprint : 'ALL');
+    $assigneeFilter = state((int) $assignee);
+    $search = state($q);
+
+    // Reactive Page::title()
+    $prioTag = $priorityFilter !== 'ALL' ? ' · ' . strtoupper($priorityFilter) : '';
+    Page::title("{$projCode} Board{$prioTag} — SprintFlow");
+
+    // 3. Reactive call() for board metrics KPI strip (zero async/await!)
+    [$metrics, $mStatus, $mErr, $mLoad, $reloadMetrics] = call(
+        '/api/projects/metrics?project=' . urlencode($projCode),
+        initial: [],
+    );
+
+    // 4. Drag-and-Drop reactive state (100% pure PHP -> compiled to fine-grained DOM classes!)
+    $dragId = state(0);
+    $dropColId = state(0);
+    $dropBeforeId = state(0);
+
+    // Inline Quick-Add Card per column
+    $quickColId = state(0);
+    $quickTitle = state('');
+
+    // Slide-over Task Detail Drawer state + Z-Index Layer Manager
+    $drawerOpen = state(false);
+    $drawerZ = state(z_index('modal'));
+    $detailId = state(0);
+    $detailCode = state('');
+    $detailTitle = state('');
+    $detailDesc = state('');
+    $detailColId = state(0);
+    $detailSprintId = state(0);
+    $detailPriority = state('medium');
+    $detailType = state('feature');
+    $detailPts = state(3);
+    $detailAssigneeId = state(0);
+    $detailDue = state('');
+    $detailLabels = state('');
+    $detailChecklist = state([]);
+    $detailComments = state([]);
+    $detailAttachments = state([]);
+    $newCheckText = state('');
+    $newCommentText = state('');
+    $detailSaving = state(false);
+    $detailErr = state('');
+
+    // 5. First-class Multipart File Attachment Upload with LIVE 0–100% $progress (call() 6th slot!)
+    [$uploadedAtt, $upStatus, $upErr, $upLoad, $uploadAttachment, $upProgress] = call(
+        '/api/tasks/' . $detailId . '/attachments',
+        method: 'POST',
+        lazy: true,
+    );
+
+    // Column Editor Modal state
+    $colModalOpen = state(false);
+    $colModalZ = state(z_index('modal'));
+    $colEditId = state(0);
+    $colEditName = state('');
+    $colEditColor = state('#6366f1');
+    $colEditWip = state(0);
+    $colErr = state('');
+
+    // Derived filtered tasks
+    $needle = strtolower(trim($search));
+    $visibleTasks = array_values(array_filter(
+        $board['tasks'],
+        fn ($t) => ($priorityFilter === 'ALL' || $t['priority'] === $priorityFilter)
+            && ($sprintFilter === 'ALL'
+                || ($sprintFilter === 'backlog' && (int) $t['sprint_id'] === 0)
+                || ($sprintFilter === 'active' && (int) $t['sprint_id'] === $activeSprintId)
+                || ((int) $sprintFilter > 0 && (int) $t['sprint_id'] === (int) $sprintFilter))
+            && ($assigneeFilter === 0 || (int) $t['assignee_id'] === $assigneeFilter)
+            && ($needle === '' || str_contains(strtolower($t['code'] . ' ' . $t['title'] . ' ' . $t['labels_csv'] . ' ' . $t['assignee_name']), $needle)),
+    ));
+
+    // Client-side shallow URL sync (pushes history for discrete filters, replaces for search typing!)
+    $syncUrl = (string $pr, string $sp, int $asg, string $sq, bool $replace = false) => {
+        $url = '/?project=' . urlencode($projCode);
+        if ($pr !== 'ALL') {
+            $url = $url . '&priority=' . urlencode($pr);
+        }
+        if ($sp !== 'ALL') {
+            $url = $url . '&sprint=' . urlencode($sp);
+        }
+        if ($asg > 0) {
+            $url = $url . '&assignee=' . $asg;
+        }
+        if (trim($sq) !== '') {
+            $url = $url . '&q=' . urlencode(trim($sq));
+        }
+        if ($replace) {
+            navigate($url, shallow: true, replace: true);
+        } else {
+            navigate($url, shallow: true);
+        }
+    };
+
+    $executeMove = (int $taskId, int $targetColId, int $beforeTaskId) => {
+        if ($taskId <= 0 || $targetColId <= 0) {
+            return;
+        }
+        $dragId = 0;
+        $dropColId = 0;
+        $dropBeforeId = 0;
+        try {
+            $res = move_kanban_task($taskId, $targetColId, $beforeTaskId);
+            $board = load_kanban_board($projCode);
+            $reloadMetrics();
+            if ($res['wipExceeded']) {
+                $toast = "Moved to {$res['columnName']} — WIP limit exceeded ({$res['columnCount']}/{$res['wipLimit']})!";
+            } else {
+                $toast = "Updated card in {$res['columnName']}.";
+            }
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $openDrawer = (int $taskId) => {
+        try {
+            $d = get_task_detail($taskId);
+            $detailId = (int) $d['id'];
+            $detailCode = (string) $d['code'];
+            $detailTitle = (string) $d['title'];
+            $detailDesc = (string) $d['description'];
+            $detailColId = (int) $d['column_id'];
+            $detailSprintId = (int) $d['sprint_id'];
+            $detailPriority = (string) $d['priority'];
+            $detailType = (string) $d['type'];
+            $detailPts = (int) $d['story_points'];
+            $detailAssigneeId = (int) $d['assignee_id'];
+            $detailDue = (string) $d['due_date'];
+            $detailLabels = (string) $d['labels'];
+            $detailChecklist = $d['checklist'];
+            $detailComments = $d['comments'];
+            $detailAttachments = $d['attachments'];
+            $newCheckText = '';
+            $newCommentText = '';
+            $detailErr = '';
+            $drawerZ = z_index_next('modal');
+            $drawerOpen = true;
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $closeDrawer = () => {
+        z_index_release('modal', $drawerZ);
+        $drawerOpen = false;
+        $detailErr = '';
+    };
+
+    $submitQuickAdd = (e) => {
+        e.preventDefault();
+        if (trim($quickTitle) === '' || $quickColId <= 0) {
+            return;
+        }
+        try {
+            $created = quick_create_task($projId, $quickColId, $quickTitle, $activeSprintId);
+            $quickTitle = '';
+            $quickColId = 0;
+            $board = load_kanban_board($projCode);
+            $reloadMetrics();
+            $toast = "Created {$created['code']}.";
+        } catch (\Throwable $err) {
+            $toast = $err->getMessage();
+        }
+    };
+
+    $submitDetail = (e) => {
+        e.preventDefault();
+        $detailSaving = true;
+        $detailErr = '';
+        try {
+            save_task_detail(
+                $detailId,
+                $detailTitle,
+                $detailDesc,
+                $detailColId,
+                $detailSprintId,
+                $detailPriority,
+                $detailType,
+                $detailPts,
+                $detailAssigneeId,
+                $detailDue,
+                $detailLabels,
+            );
+            $board = load_kanban_board($projCode);
+            $reloadMetrics();
+            $toast = "Saved {$detailCode}.";
+            $closeDrawer();
+        } catch (\Throwable $err) {
+            $detailErr = $err->getMessage();
+        }
+        $detailSaving = false;
+    };
+
+    $removeTask = () => {
+        if ($detailId <= 0) {
+            return;
+        }
+        try {
+            delete_kanban_task($detailId);
+            $board = load_kanban_board($projCode);
+            $reloadMetrics();
+            $toast = "Deleted {$detailCode}.";
+            $closeDrawer();
+        } catch (\Throwable $err) {
+            $detailErr = $err->getMessage();
+        }
+    };
+
+    $submitChecklist = (e) => {
+        e.preventDefault();
+        if (trim($newCheckText) === '') {
+            return;
+        }
+        try {
+            $detailChecklist = add_checklist_item($detailId, $newCheckText);
+            $newCheckText = '';
+            $board = load_kanban_board($projCode);
+        } catch (\Throwable $err) {
+            $detailErr = $err->getMessage();
+        }
+    };
+
+    $toggleCheck = (int $idx) => {
+        try {
+            $detailChecklist = toggle_checklist_item($detailId, $idx);
+            $board = load_kanban_board($projCode);
+        } catch (\Throwable $err) {
+            $detailErr = $err->getMessage();
+        }
+    };
+
+    $submitComment = (e) => {
+        e.preventDefault();
+        if (trim($newCommentText) === '') {
+            return;
+        }
+        try {
+            $detailComments = add_task_comment($detailId, $newCommentText);
+            $newCommentText = '';
+            $board = load_kanban_board($projCode);
+        } catch (\Throwable $err) {
+            $detailErr = $err->getMessage();
+        }
+    };
+
+    $onPickAttachment = (e) => {
+        if (!e.target.files || !e.target.files[0]) {
+            return;
+        }
+        $uploadAttachment('/api/tasks/' . $detailId . '/attachments', e.target.files[0]);
+        e.target.value = '';
+    };
+
+    $refreshAttachments = () => {
+        if ($detailId <= 0) {
+            return;
+        }
+        $d = get_task_detail($detailId);
+        $detailAttachments = $d['attachments'];
+        $board = load_kanban_board($projCode);
+    };
+
+    $openColModal = (int $cid, string $name, string $color, int $wip) => {
+        $colEditId = $cid;
+        $colEditName = $name;
+        $colEditColor = $color;
+        $colEditWip = $wip;
+        $colErr = '';
+        $colModalZ = z_index_next('modal');
+        $colModalOpen = true;
+    };
+
+    $closeColModal = () => {
+        z_index_release('modal', $colModalZ);
+        $colModalOpen = false;
+    };
+
+    $submitColumn = (e) => {
+        e.preventDefault();
+        $colErr = '';
+        try {
+            save_board_column($projId, $colEditId, $colEditName, $colEditColor, $colEditWip);
+            $board = load_kanban_board($projCode);
+            $reloadMetrics();
+            $toast = $colEditId > 0 ? 'Column updated.' : 'Column added to board.';
+            $closeColModal();
+        } catch (\Throwable $err) {
+            $colErr = $err->getMessage();
+        }
+    };
+
+    return (
+        <div
+            class="page"
+            onMount={() => {
+                $onPop = (e) => {
+                    if (e.detail.pathname !== '/') return;
+                    if (strtoupper(e.detail.query['project'] ?? $projCode) !== $projCode) return;
+                    e.preventDefault();
+                    $priorityFilter = strtolower(e.detail.query['priority'] ?? 'ALL') !== 'all' && (e.detail.query['priority'] ?? '') !== ''
+                        ? strtolower(e.detail.query['priority'])
+                        : 'ALL';
+                    $sprintFilter = e.detail.query['sprint'] ?? 'ALL';
+                    $assigneeFilter = (int) (e.detail.query['assignee'] ?? 0);
+                    $search = e.detail.query['q'] ?? '';
+                };
+                document.addEventListener('lyn:popstate', $onPop);
+                return fn () => document.removeEventListener('lyn:popstate', $onPop);
+            }}
+        >
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={['background' => $proj['color'] ?? '#6366f1']}>{$projCode}</span>
+                        <h1>{$projName}</h1>
+                    </div>
+                    <p class="muted">
+                        Drag cards across columns or drop onto any card to reorder · Zero JavaScript written
+                    </p>
+                </div>
+
+                <div class="head-actions">
+                    {$isLead ? (
+                        <button type="button" class="btn btn-ghost" onClick={() => $openColModal(0, '', '#6366f1', 0)}>
+                            + Add Column
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        class="btn btn-primary"
+                        onClick={() => {
+                            $quickColId = (int) ($columns[1]['id'] ?? $columns[0]['id'] ?? 0);
+                            $quickTitle = '';
+                        }}
+                    >
+                        + New Task
+                    </button>
+                </div>
+            </header>
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Open Tasks</div>
+                    <div class="kpi-val">{$metrics['openTasks'] ?? count($visibleTasks)}</div>
+                    <div class="kpi-sub">{$metrics['doneTasks'] ?? 0} completed · {$metrics['totalTasks'] ?? count($board['tasks'])} total</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Sprint Completion{$mLoad ? <span class="muted"> · syncing…</span> : null}</div>
+                    <div class="kpi-val">{$metrics['completionPct'] ?? 0}%</div>
+                    <div class="kpi-sub">{$metrics['donePoints'] ?? 0} / {$metrics['totalPoints'] ?? 0} story points</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unassigned</div>
+                    <div class={['kpi-val', 'text-warn' => ($metrics['unassignedTasks'] ?? 0) > 0]}>{$metrics['unassignedTasks'] ?? 0}</div>
+                    <div class="kpi-sub">Balance on Sprints page</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Alerts (WIP / Overdue)</div>
+                    <div class={['kpi-val', 'text-danger' => (($metrics['wipAlerts'] ?? 0) + ($metrics['overdueTasks'] ?? 0)) > 0]}>
+                        {($metrics['wipAlerts'] ?? 0) + ($metrics['overdueTasks'] ?? 0)}
+                    </div>
+                    <div class="kpi-sub">{$metrics['wipAlerts'] ?? 0} WIP · {$metrics['overdueTasks'] ?? 0} overdue</div>
+                </div>
+            </section>
+
+            <section class="toolbar">
+                <div class="filter-group">
+                    <button
+                        type="button"
+                        class={['chip', 'active' => $priorityFilter === 'ALL']}
+                        onClick={() => { $priorityFilter = 'ALL'; $syncUrl('ALL', $sprintFilter, $assigneeFilter, $search, false); }}
+                    >
+                        All Priorities
+                    </button>
+                    {array_map(fn ($p) => (
+                        <button
+                            key={$p}
+                            type="button"
+                            class={['chip', 'prio-' . $p, 'active' => $priorityFilter === $p]}
+                            onClick={() => { $priorityFilter = $p; $syncUrl($p, $sprintFilter, $assigneeFilter, $search, false); }}
+                        >
+                            {ucfirst($p)}
+                        </button>
+                    ), ['urgent', 'high', 'medium', 'low'])}
+                </div>
+
+                <div class="toolbar-right">
+                    <select
+                        class="compact-select"
+                        value={$sprintFilter}
+                        onChange={(e) => {
+                            $sprintFilter = e.target.value;
+                            $syncUrl($priorityFilter, $sprintFilter, $assigneeFilter, $search, false);
+                        }}
+                    >
+                        <option value="ALL">All Sprints &amp; Backlog</option>
+                        <option value="active">Active Sprint Only</option>
+                        <option value="backlog">Backlog Only</option>
+                        {array_map(fn ($s) => (
+                            <option key={$s['id']} value={(string) $s['id']}>{$s['name']}</option>
+                        ), $sprints)}
+                    </select>
+
+                    <select
+                        class="compact-select"
+                        value={(string) $assigneeFilter}
+                        onChange={(e) => {
+                            $assigneeFilter = (int) e.target.value;
+                            $syncUrl($priorityFilter, $sprintFilter, $assigneeFilter, $search, false);
+                        }}
+                    >
+                        <option value="0">All Assignees</option>
+                        {array_map(fn ($u) => (
+                            <option key={$u['id']} value={(string) $u['id']}>{$u['name']}</option>
+                        ), $users)}
+                    </select>
+
+                    <input
+                        type="search"
+                        class="search-input"
+                        placeholder="Search code, title, label..."
+                        value={$search}
+                        onInput={(e) => { $search = e.target.value; $syncUrl($priorityFilter, $sprintFilter, $assigneeFilter, $search, true); }}
+                    />
+                </div>
+            </section>
+
+            <section class="kanban-board">
+                {array_map(fn ($col) => (
+                    <div
+                        key={$col['id']}
+                        data-col-id={$col['id']}
+                        class={[
+                            'kanban-col',
+                            'drop-target' => $dropColId === $col['id'] && $dragId > 0,
+                            'wip-exceeded' => $col['wip_limit'] > 0 && count(tasks_for_column($visibleTasks, $col['id'])) > $col['wip_limit'],
+                        ]}
+                        onDragOver={(e) => {
+                            e.preventDefault();
+                            if ($dropColId !== $col['id']) {
+                                $dropColId = $col['id'];
+                            }
+                            if ($dropBeforeId !== 0) {
+                                $dropBeforeId = 0;
+                            }
+                        }}
+                        onDrop={(e) => {
+                            e.preventDefault();
+                            $tid = $dragId > 0 ? $dragId : (int) (e.dataTransfer ? e.dataTransfer.getData('text/plain') : 0);
+                            $executeMove($tid, $col['id'], 0);
+                        }}
+                    >
+                        <div class="col-head">
+                            <div class="row-gap">
+                                <span class="dot" style={['background' => $col['color']]}></span>
+                                <h2 class="col-title">{$col['name']}</h2>
+                                <span class={['col-count', 'wip-warn' => $col['wip_limit'] > 0 && count(tasks_for_column($visibleTasks, $col['id'])) > $col['wip_limit']]}>
+                                    {count(tasks_for_column($visibleTasks, $col['id']))}{$col['wip_limit'] > 0 ? '/' . $col['wip_limit'] : ''}
+                                </span>
+                            </div>
+                            <div class="row-gap">
+                                {$isLead ? (
+                                    <button
+                                        type="button"
+                                        class="icon-btn"
+                                        title="Edit column & WIP limit"
+                                        onClick={() => $openColModal($col['id'], $col['name'], $col['color'], $col['wip_limit'])}
+                                    >
+                                        ✎
+                                    </button>
+                                ) : null}
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    title="Quick-add task"
+                                    onClick={() => { $quickColId = $col['id']; $quickTitle = ''; }}
+                                >
+                                    +
+                                </button>
+                            </div>
+                        </div>
+
+                        {$quickColId === $col['id'] ? (
+                            <form class="quick-form" onSubmit={$submitQuickAdd}>
+                                <input
+                                    type="text"
+                                    class="quick-input"
+                                    placeholder="Task title (Enter to add)..."
+                                    value={$quickTitle}
+                                    onInput={(e) => $quickTitle = e.target.value}
+                                    required
+                                />
+                                <div class="row-gap">
+                                    <button type="submit" class="btn btn-sm btn-primary">Add</button>
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => $quickColId = 0}>Cancel</button>
+                                </div>
+                            </form>
+                        ) : null}
+
+                        <div class="col-cards">
+                            {count(tasks_for_column($visibleTasks, $col['id'])) === 0 ? (
+                                <div class="empty-col">Drop task here</div>
+                            ) : null}
+
+                            {array_map(fn ($task) => (
+                                <article
+                                    key={$task['id']}
+                                    data-task-id={$task['id']}
+                                    draggable="true"
+                                    class={[
+                                        'task-card',
+                                        'prio-border-' . $task['priority'],
+                                        'dragging' => $dragId === $task['id'],
+                                        'drop-before' => $dropBeforeId === $task['id'] && $dragId !== $task['id'],
+                                    ]}
+                                    onDragStart={(e) => {
+                                        $dragId = $task['id'];
+                                        if (e.dataTransfer) {
+                                            e.dataTransfer.effectAllowed = 'move';
+                                            e.dataTransfer.setData('text/plain', (string) $task['id']);
+                                        }
+                                    }}
+                                    onDragOver={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        if ($dropColId !== $col['id']) {
+                                            $dropColId = $col['id'];
+                                        }
+                                        if ($dropBeforeId !== $task['id']) {
+                                            $dropBeforeId = $task['id'];
+                                        }
+                                    }}
+                                    onDrop={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        $tid = $dragId > 0 ? $dragId : (int) (e.dataTransfer ? e.dataTransfer.getData('text/plain') : 0);
+                                        $executeMove($tid, $col['id'], $task['id']);
+                                    }}
+                                    onDragEnd={() => {
+                                        $dragId = 0;
+                                        $dropColId = 0;
+                                        $dropBeforeId = 0;
+                                    }}
+                                    onClick={() => $openDrawer($task['id'])}
+                                >
+                                    <div class="card-top">
+                                        <span class="task-code">{$task['code']}</span>
+                                        <div class="row-gap">
+                                            <span class={['type-pill', 'type-' . $task['type']]}>{strtoupper($task['type'])}</span>
+                                            <span class="pts-pill">{$task['story_points']}pt</span>
+                                        </div>
+                                    </div>
+
+                                    <h3 class="card-title">{$task['title']}</h3>
+
+                                    {count($task['labels']) > 0 ? (
+                                        <div class="label-row">
+                                            {array_map(fn ($lb) => (
+                                                <span key={$lb} class="label-chip">{$lb}</span>
+                                            ), array_slice($task['labels'], 0, 3))}
+                                        </div>
+                                    ) : null}
+
+                                    <div class="card-foot">
+                                        <div class="card-meta">
+                                            <span class={['prio-dot', 'prio-' . $task['priority']]} title={$task['priority']}></span>
+                                            {$task['check_total'] > 0 ? (
+                                                <span class={['meta-tag', 'meta-done' => $task['check_done'] === $task['check_total']]}>
+                                                    ☑ {$task['check_done']}/{$task['check_total']}
+                                                </span>
+                                            ) : null}
+                                            {$task['comments_count'] > 0 ? <span class="meta-tag">💬 {$task['comments_count']}</span> : null}
+                                            {$task['attachments_count'] > 0 ? <span class="meta-tag">📎 {$task['attachments_count']}</span> : null}
+                                            {$task['due_date'] !== '' ? (
+                                                <span class={['meta-tag', 'meta-overdue' => $task['is_overdue'] && !$col['is_done']]}>
+                                                    📅 {substr($task['due_date'], 5)}
+                                                </span>
+                                            ) : null}
+                                        </div>
+
+                                        <div class="card-controls">
+                                            {$col['prev_col_id'] > 0 ? (
+                                                <button
+                                                    type="button"
+                                                    class="move-btn"
+                                                    title="Move to previous column"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        $executeMove($task['id'], $col['prev_col_id'], 0);
+                                                    }}
+                                                >
+                                                    ←
+                                                </button>
+                                            ) : null}
+                                            {$col['next_col_id'] > 0 ? (
+                                                <button
+                                                    type="button"
+                                                    class="move-btn"
+                                                    title="Move to next column"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        $executeMove($task['id'], $col['next_col_id'], 0);
+                                                    }}
+                                                >
+                                                    →
+                                                </button>
+                                            ) : null}
+                                            <span class="mini-avatar" style={['background' => $task['assignee_color']]} title={$task['assignee_name']}>
+                                                {$task['assignee_initials']}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </article>
+                            ), tasks_for_column($visibleTasks, $col['id']))}
+                        </div>
+                    </div>
+                ), $columns)}
+            </section>
+
+            {$drawerOpen ? (
+                <div
+                    class="drawer-backdrop"
+                    style={['z-index' => $drawerZ]}
+                    onClick={$closeDrawer}
+                    onKeyDown={(e) => { if (e.key === 'Escape') { $closeDrawer(); } }}
+                >
+                    <div class="drawer-panel" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="drawer-head">
+                            <div class="row-gap">
+                                <span class="proj-key-badge" style={['background' => $proj['color'] ?? '#6366f1']}>{$detailCode}</span>
+                                <h2>Edit Task</h2>
+                            </div>
+                            <button type="button" class="icon-btn" onClick={$closeDrawer}>×</button>
+                        </div>
+
+                        <div class="drawer-body">
+                            <form class="stack" onSubmit={$submitDetail}>
+                                <label class="field">
+                                    <span>Title</span>
+                                    <input type="text" value={$detailTitle} onInput={(e) => $detailTitle = e.target.value} required />
+                                </label>
+
+                                <label class="field">
+                                    <span>Description</span>
+                                    <textarea rows="3" value={$detailDesc} onInput={(e) => $detailDesc = e.target.value}></textarea>
+                                </label>
+
+                                <div class="form-grid-2">
+                                    <label class="field">
+                                        <span>Column</span>
+                                        <select value={(string) $detailColId} onChange={(e) => $detailColId = (int) e.target.value}>
+                                            {array_map(fn ($c) => <option key={$c['id']} value={(string) $c['id']}>{$c['name']}</option>, $columns)}
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Sprint</span>
+                                        <select value={(string) $detailSprintId} onChange={(e) => $detailSprintId = (int) e.target.value}>
+                                            <option value="0">Backlog (Unscheduled)</option>
+                                            {array_map(fn ($s) => <option key={$s['id']} value={(string) $s['id']}>{$s['name']}</option>, $sprints)}
+                                        </select>
+                                    </label>
+                                </div>
+
+                                <div class="form-grid-3">
+                                    <label class="field">
+                                        <span>Priority</span>
+                                        <select value={$detailPriority} onChange={(e) => $detailPriority = e.target.value}>
+                                            <option value="urgent">Urgent</option>
+                                            <option value="high">High</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="low">Low</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Type</span>
+                                        <select value={$detailType} onChange={(e) => $detailType = e.target.value}>
+                                            <option value="feature">Feature</option>
+                                            <option value="bug">Bug</option>
+                                            <option value="chore">Chore</option>
+                                            <option value="spike">Spike</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Points</span>
+                                        <input type="number" min="0" max="40" value={(string) $detailPts} onInput={(e) => $detailPts = (int) e.target.value} />
+                                    </label>
+                                </div>
+
+                                <div class="form-grid-2">
+                                    <label class="field">
+                                        <span>Assignee</span>
+                                        <select value={(string) $detailAssigneeId} onChange={(e) => $detailAssigneeId = (int) e.target.value}>
+                                            <option value="0">Unassigned</option>
+                                            {array_map(fn ($u) => <option key={$u['id']} value={(string) $u['id']}>{$u['name']}</option>, $users)}
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Due Date</span>
+                                        <input type="date" value={$detailDue} onInput={(e) => $detailDue = e.target.value} />
+                                    </label>
+                                </div>
+
+                                <label class="field">
+                                    <span>Labels (comma-separated)</span>
+                                    <input type="text" value={$detailLabels} onInput={(e) => $detailLabels = e.target.value} placeholder="kanban, backend, ux" />
+                                </label>
+
+                                {$detailErr !== '' ? <div class="alert alert-danger">{$detailErr}</div> : null}
+
+                                <div class="row-between">
+                                    {$isLead ? (
+                                        <button type="button" class="btn btn-sm btn-danger" onClick={$removeTask}>Delete Task</button>
+                                    ) : <span></span>}
+                                    <button type="submit" class="btn btn-primary" disabled={$detailSaving}>
+                                        {$detailSaving ? 'Saving...' : 'Save Changes'}
+                                    </button>
+                                </div>
+                            </form>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <h3>Subtask Checklist ({count($detailChecklist)})</h3>
+                                <div class="checklist">
+                                    {array_map(fn ($item, $idx) => (
+                                        <label key={$idx} class={['check-row', 'done' => !empty($item['done'])]}>
+                                            <input type="checkbox" checked={!empty($item['done'])} onChange={() => $toggleCheck($idx)} />
+                                            <span>{$item['text']}</span>
+                                        </label>
+                                    ), $detailChecklist, array_keys($detailChecklist))}
+                                </div>
+                                <form class="inline-form" onSubmit={$submitChecklist}>
+                                    <input
+                                        type="text"
+                                        placeholder="Add subtask..."
+                                        value={$newCheckText}
+                                        onInput={(e) => $newCheckText = e.target.value}
+                                    />
+                                    <button type="submit" class="btn btn-sm btn-ghost">Add</button>
+                                </form>
+                            </section>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <div class="row-between">
+                                    <h3>Attachments ({count($detailAttachments)})</h3>
+                                    <span class="small muted">Multipart upload + live $progress</span>
+                                </div>
+                                <div class="upload-box">
+                                    <input type="file" onChange={$onPickAttachment} disabled={$upLoad} />
+                                    {$upLoad ? (
+                                        <div class="progress-track">
+                                            <div class="progress-fill" style={['width' => $upProgress . '%']}></div>
+                                        </div>
+                                    ) : null}
+                                    {$upStatus === 'success' && $uploadedAtt !== null ? (
+                                        <div class="row-between small ok-text">
+                                            <span>Uploaded {$uploadedAtt['file_name']} (100%)</span>
+                                            <button type="button" class="btn btn-sm btn-ghost" onClick={$refreshAttachments}>↻ Refresh List</button>
+                                        </div>
+                                    ) : null}
+                                    {$upErr !== null ? <div class="alert alert-danger">{$upErr}</div> : null}
+                                </div>
+                                {count($detailAttachments) > 0 ? (
+                                    <div class="att-list">
+                                        {array_map(fn ($a) => (
+                                            <a key={$a['id']} href={$a['download_url']} class="att-item" data-reload>
+                                                <span>📎 {$a['file_name']}</span>
+                                                <span class="small muted">{$a['size_kb']} KB</span>
+                                            </a>
+                                        ), $detailAttachments)}
+                                    </div>
+                                ) : <div class="small muted">No files attached yet.</div>}
+                            </section>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <h3>Discussion ({count($detailComments)})</h3>
+                                <div class="comment-list">
+                                    {array_map(fn ($c) => (
+                                        <div key={$c['id']} class="comment-card">
+                                            <div class="row-between small">
+                                                <strong>{$c['author']}</strong>
+                                                <span class="muted">{$c['at']}</span>
+                                            </div>
+                                            <p>{$c['body']}</p>
+                                        </div>
+                                    ), $detailComments)}
+                                </div>
+                                <form class="inline-form" onSubmit={$submitComment}>
+                                    <input
+                                        type="text"
+                                        placeholder="Write a comment..."
+                                        value={$newCommentText}
+                                        onInput={(e) => $newCommentText = e.target.value}
+                                    />
+                                    <button type="submit" class="btn btn-sm btn-primary">Post</button>
+                                </form>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+
+            {$colModalOpen ? (
+                <div class="modal-backdrop" style={['z-index' => $colModalZ]} onClick={$closeColModal}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>{$colEditId > 0 ? 'Edit Column' : 'Add Board Column'}</h2>
+                            <button type="button" class="icon-btn" onClick={$closeColModal}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={$submitColumn}>
+                            <label class="field">
+                                <span>Column Name</span>
+                                <input type="text" value={$colEditName} onInput={(e) => $colEditName = e.target.value} placeholder="e.g. QA Testing" required />
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span>Accent Color</span>
+                                    <input type="color" value={$colEditColor} onInput={(e) => $colEditColor = e.target.value} />
+                                </label>
+                                <label class="field">
+                                    <span>WIP Limit (0 = unlimited)</span>
+                                    <input type="number" min="0" max="50" value={(string) $colEditWip} onInput={(e) => $colEditWip = (int) e.target.value} />
+                                </label>
+                            </div>
+                            {$colErr !== '' ? <div class="alert alert-danger">{$colErr}</div> : null}
+                            <div class="row-between">
+                                <button type="button" class="btn btn-ghost" onClick={$closeColModal}>Cancel</button>
+                                <button type="submit" class="btn btn-primary">{$colEditId > 0 ? 'Save Column' : 'Create Column'}</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}
