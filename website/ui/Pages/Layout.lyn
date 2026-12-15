@@ -168,6 +168,7 @@ HEAD);
                         <a class="nav-link" href="/">Home</a>
                         <a class="nav-link" href="/docs">Docs</a>
                         <a class="nav-link" href="/components">Components</a>
+                        <a class="nav-link" href="https://lynjsx.com" target="_blank" rel="noopener noreferrer">LynJSX ↗</a>
                         <a class="nav-link" href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist ↗</a>
                         <a class="nav-link" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
                     </nav>
@@ -188,6 +189,7 @@ HEAD);
                         <strong>lynphp.com</strong> — Powered by <a href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Lyn Framework</a> on PHP {PHP_VERSION} (zero external Composer dependencies).
                     </div>
                     <div style="display:flex;gap:16px">
+                        <a href="https://lynjsx.com" target="_blank" rel="noopener noreferrer">LynJSX Ecosystem</a>
                         <a href="/docs">Documentation</a>
                         <a href="/components">Components</a>
                         <a href="https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode" target="_blank" rel="noopener noreferrer">VS Code Ext</a>

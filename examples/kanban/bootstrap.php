@@ -104,7 +104,7 @@ Auth::defineGate('admin_workspace', static fn (?array $u): bool => $u !== null &
 
 // Authorize Realtime Live Channels (auto-watches matching SQLite tables)
 $authed = static fn (?array $u): bool => $u !== null;
-foreach (['projects', 'columns', 'sprints', 'tasks', 'task_comments', 'task_attachments', 'activities'] as $ch) {
+foreach (['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities'] as $ch) {
     Live::channel($ch, $authed);
 }
 Live::channel('job:{id}', static fn (?array $u, string $id): bool => $u !== null);
