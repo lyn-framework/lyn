@@ -62,6 +62,8 @@ final class ComponentAnalyzer
                     locals: $analysis['locals'],
                     root: $analysis['root'],
                     markup: $analysis['markup'],
+                    pageEffects: $analysis['pageEffects'],
+                    returns: $analysis['returns'],
                 );
             } else {
                 $functions[strtolower($decl['name'])] = [
@@ -922,10 +924,26 @@ final class ComponentAnalyzer
 
         // Fixpoint: which variables depend on state, directly or through if/loop conditions
         $reactive = $states;
+        $hasStates = $states !== [];
         // A closure's own $n is not the state $n: a closure with a local named like a state doesn't depend on it
         $refs = function (int $from, int $to) use ($toks, &$reactive, $closureLocal): bool {
             for ($k = $from; $k < $to; $k++) {
                 if ($toks[$k]['t'] === T_VARIABLE && !isset($closureLocal[$k]) && isset($reactive[substr($toks[$k]['v'], 1)])) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        $hasPagePath = function (int $from, int $to) use ($toks, $hasStates): bool {
+            if (!$hasStates) {
+                return false;
+            }
+            for ($k = $from; $k + 3 < $to; $k++) {
+                if (in_array($toks[$k]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE], true)
+                    && $toks[$k + 1]['t'] === T_DOUBLE_COLON
+                    && $toks[$k + 2]['t'] === T_STRING
+                    && strtolower($toks[$k + 2]['v']) === 'path'
+                    && $toks[$k + 3]['t'] === '(') {
                     return true;
                 }
             }
@@ -941,12 +959,13 @@ final class ComponentAnalyzer
             $changed = false;
             $tainted = [];
             foreach ($blocks as $b => $block) {
-                $tainted[$b] = $refs($block['from'], $block['to']) || ($block['prev'] !== null && ($tainted[$block['prev']] ?? false));
+                $tainted[$b] = $refs($block['from'], $block['to']) || $hasPagePath($block['from'], $block['to'])
+                    || ($block['prev'] !== null && ($tainted[$block['prev']] ?? false));
             }
             $taintedRanges = [];
             foreach ($guards as $g) {
                 foreach ($g['conds'] as [$cf, $ct]) {
-                    if ($refs($cf, $ct)) {
+                    if ($refs($cf, $ct) || $hasPagePath($cf, $ct)) {
                         $taintedRanges[] = [$g['from'], $g['to']];
                         break;
                     }
@@ -956,7 +975,7 @@ final class ComponentAnalyzer
                 if (isset($dependent[$a['var']])) {
                     continue;
                 }
-                $dep = $refs($a['from'], $a['to']);
+                $dep = $refs($a['from'], $a['to']) || $hasPagePath($a['from'], $a['to']);
                 foreach ($a['blocks'] as $b) {
                     if ($tainted[$b] ?? false) {
                         $dep = true;
@@ -1023,6 +1042,14 @@ final class ComponentAnalyzer
         }
 
         $root = $this->returnTree($stmts, $toks, $returnToks, $refs, $span, $bodyOffset, $byVar, $locals, $err, $browser);
+        $pageEffects = $browser ? [] : $this->pageEffects($stmts, $toks, $refs, $hasPagePath, $span, $bodyOffset);
+
+        $returns = [];
+        foreach (array_keys($returnToks) as $k) {
+            $semi = $this->exprEnd($toks, $k + 1, $n);
+            $from = $toks[$k]['p'] + strlen($toks[$k]['v']);
+            $returns[] = [$from, $semi < $n ? $toks[$semi]['p'] : $from];
+        }
 
         // Markup in the expressions the browser recomputes is rendered there too: the server renders it without
         // the markers of markup that stays put (template offsets of the code, relative to the body)
@@ -1033,7 +1060,157 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets];
+        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'returns' => $returns];
+    }
+
+    /**
+     * Collects reactive Page::title(), Page::head(), and Page::redirect() statements in the component body.
+     *
+     * @param list<array<string, mixed>> $stmts
+     * @param list<array{t: int|string, v: string, p: int}> $toks
+     * @param Closure(int, int): bool $refs
+     * @param Closure(int, int): bool $hasPagePath
+     * @param Closure(int, int): array{expr: string, offset: int} $span
+     * @return list<array{kind: string, class: string, tree: array<string, mixed>, at: int}>
+     */
+    private function pageEffects(array $stmts, array $toks, Closure $refs, Closure $hasPagePath, Closure $span, int $bodyOffset): array
+    {
+        $effects = [];
+
+        // 1. Page::title(): accumulate last-write-wins through top-level and if/elseif/else chains
+        $titleClass = null;
+        $titleAt = 0;
+        $titleReactive = false;
+        $nullLeaf = ['expr' => 'null', 'offset' => $bodyOffset];
+        $walkTitle = function (array $list, array $cur, bool $condReactive) use (&$walkTitle, &$titleClass, &$titleAt, &$titleReactive, $toks, $refs, $hasPagePath, $span): array {
+            foreach ($list as $s) {
+                if ($s['k'] === 'block') {
+                    $cur = $walkTitle($s['body'], $cur, $condReactive);
+                } elseif ($s['k'] === 'if') {
+                    $values = [];
+                    $changed = false;
+                    $branchCondReactive = $condReactive;
+                    foreach ($s['branches'] as $b) {
+                        if ($b['cond'] !== null && ($refs($b['cond'][0], $b['cond'][1]) || $hasPagePath($b['cond'][0], $b['cond'][1]))) {
+                            $branchCondReactive = true;
+                        }
+                        $val = $walkTitle($b['body'], $cur, $branchCondReactive);
+                        $values[] = $val;
+                        $changed = $changed || $val !== $cur;
+                    }
+                    if ($changed) {
+                        $cur = $this->chain($s['branches'], $values, $cur, $span);
+                    }
+                } elseif ($s['k'] === 'other') {
+                    $call = $this->matchPageCall($toks, $s['from'], $s['to']);
+                    if ($call !== null && $call['method'] === 'title') {
+                        $titleClass = $call['class'];
+                        $titleAt = $toks[$s['from']]['p'];
+                        if ($condReactive || $refs($call['argFrom'], $call['argTo']) || $hasPagePath($call['argFrom'], $call['argTo'])) {
+                            $titleReactive = true;
+                        }
+                        $cur = $span($call['argFrom'] - 1, $call['argTo']);
+                    }
+                }
+            }
+            return $cur;
+        };
+        $titleTree = $walkTitle($stmts, $nullLeaf, false);
+        if ($titleClass !== null && $titleReactive) {
+            $effects[] = ['kind' => 'title', 'class' => $titleClass, 'tree' => $titleTree, 'at' => $titleAt];
+        }
+
+        // 2. Page::head() and Page::redirect(): each reactive call becomes its own guarded effect
+        $collect = function (array $list, array $conds) use (&$collect, &$effects, $toks, $refs, $hasPagePath, $span, $bodyOffset): void {
+            foreach ($list as $s) {
+                if ($s['k'] === 'block') {
+                    $collect($s['body'], $conds);
+                } elseif ($s['k'] === 'if') {
+                    $prior = [];
+                    foreach ($s['branches'] as $b) {
+                        $branchConds = array_merge($conds, $prior);
+                        if ($b['cond'] !== null) {
+                            $cSpan = $span($b['cond'][0] - 1, $b['cond'][1]);
+                            $cReactive = $refs($b['cond'][0], $b['cond'][1]) || $hasPagePath($b['cond'][0], $b['cond'][1]);
+                            $branchConds[] = ['span' => $cSpan, 'neg' => false, 'reactive' => $cReactive];
+                            $prior[] = ['span' => $cSpan, 'neg' => true, 'reactive' => $cReactive];
+                        }
+                        $collect($b['body'], $branchConds);
+                    }
+                } elseif ($s['k'] === 'other') {
+                    $call = $this->matchPageCall($toks, $s['from'], $s['to']);
+                    if ($call === null || ($call['method'] !== 'head' && $call['method'] !== 'redirect')) {
+                        continue;
+                    }
+                    $isReactive = $refs($call['argFrom'], $call['argTo']) || $hasPagePath($call['argFrom'], $call['argTo']);
+                    foreach ($conds as $c) {
+                        if ($c['reactive']) {
+                            $isReactive = true;
+                            break;
+                        }
+                    }
+                    if (!$isReactive) {
+                        continue;
+                    }
+                    $tree = $span($call['argFrom'] - 1, $call['argTo']);
+                    $empty = ['expr' => 'null', 'offset' => $bodyOffset + $toks[$s['from']]['p']];
+                    for ($c = count($conds) - 1; $c >= 0; $c--) {
+                        $tree = $conds[$c]['neg']
+                            ? ['cond' => $conds[$c]['span'], 'then' => $empty, 'else' => $tree]
+                            : ['cond' => $conds[$c]['span'], 'then' => $tree, 'else' => $empty];
+                    }
+                    $effects[] = ['kind' => $call['method'], 'class' => $call['class'], 'tree' => $tree, 'at' => $toks[$s['from']]['p']];
+                }
+            }
+        };
+        $collect($stmts, []);
+
+        return $effects;
+    }
+
+    /**
+     * Matches a standalone `Class::title($x);`, `Class::head($x);`, or `Class::redirect($url[, $status]);` statement.
+     *
+     * @param list<array{t: int|string, v: string, p: int}> $toks
+     * @return array{class: string, method: string, argFrom: int, argTo: int}|null
+     */
+    private function matchPageCall(array $toks, int $from, int $to): ?array
+    {
+        if ($from + 4 >= $to) {
+            return null;
+        }
+        if (!in_array($toks[$from]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE], true)) {
+            return null;
+        }
+        if ($toks[$from + 1]['t'] !== T_DOUBLE_COLON || $toks[$from + 2]['t'] !== T_STRING || $toks[$from + 3]['t'] !== '(') {
+            return null;
+        }
+        $method = strtolower($toks[$from + 2]['v']);
+        if (!in_array($method, ['title', 'head', 'redirect'], true)) {
+            return null;
+        }
+        $close = $this->matchIn($toks, $from + 3, '(', ')');
+        if ($close >= $to || ($close + 1 < $to && $toks[$close + 1]['t'] !== ';')) {
+            return null;
+        }
+        $argFrom = $from + 4;
+        if ($argFrom >= $close) {
+            return null;
+        }
+        $argTo = $close;
+        $depth = 0;
+        for ($k = $argFrom; $k < $close; $k++) {
+            $kt = $toks[$k]['t'];
+            if ($kt === '(' || $kt === '[' || $kt === '{') {
+                $depth++;
+            } elseif ($kt === ')' || $kt === ']' || $kt === '}') {
+                $depth--;
+            } elseif ($kt === ',' && $depth === 0) {
+                $argTo = $k;
+                break;
+            }
+        }
+        return ['class' => $toks[$from]['v'], 'method' => $method, 'argFrom' => $argFrom, 'argTo' => $argTo];
     }
 
     /**

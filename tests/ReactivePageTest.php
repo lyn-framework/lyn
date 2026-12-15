@@ -1,0 +1,450 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Tests;
+
+use Lyn\Http\App;
+use Lyn\Lyn;
+use Lyn\Project;
+use Lyn\Runtime\BrowserRuntime;
+use Lyn\Runtime\Loader;
+
+/**
+ * Reactive Page::title(), Page::head(), Page::redirect(), and Page::path() across SSR,
+ * compiler diagnostics, class-import resolution, and live browser execution.
+ */
+final class ReactivePageTest
+{
+    /** @var list<string> */
+    private array $dirs = [];
+
+    public function run(): void
+    {
+        try {
+            $this->testCompilerAndImports();
+            $this->testCompileErrors();
+            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            if ($node !== '') {
+                $this->testBrowserReactivity($node);
+            }
+        } finally {
+            Loader::use(null);
+            foreach ($this->dirs as $dir) {
+                self::rmdir($dir);
+            }
+        }
+    }
+
+    private function testCompilerAndImports(): void
+    {
+        // Alias `use Lyn\Page as P;` + qualified `use Lyn; Lyn\Page::...` + FQN `\Lyn\Page::...`
+        $aliased = Lyn::compileSource(<<<'PHP'
+            <?php
+            namespace Demo\Ui;
+            use Lyn\Page as P;
+            use Lyn;
+            function Demo(string $label): mixed
+            {
+                $n = state(1);
+                $isDocs = P::path() === '/docs';
+                P::title($label . ' ' . $n);
+                Lyn\Page::head('<meta name="theme-color" content="' . ($n > 1 ? '#000' : '#fff') . '">');
+                if ($n > 5) {
+                    \Lyn\Page::redirect('/done', 302);
+                }
+                return <button onClick={() => { $n++; P::title('Set ' . $n); }}>{$isDocs ? 'docs' : P::path()}</button>;
+            }
+            PHP);
+        Assert::contains('kind: "title"', $aliased->jsCode);
+        Assert::contains('kind: "head"', $aliased->jsCode);
+        Assert::contains('kind: "redirect"', $aliased->jsCode);
+        Assert::contains('nav: true', $aliased->jsCode);
+        Assert::contains('location.pathname', $aliased->jsCode);
+        Assert::contains('document.title =', $aliased->jsCode);
+        Assert::contains('pageCaptures', $aliased->phpCode);
+
+        // Non-Lyn Page class and non-matching standalone statements are ignored by matchPageCall
+        $otherPage = Lyn::compileSource(<<<'PHP'
+            <?php
+            namespace Demo\Ui;
+            use App\Model\Page;
+            function Other(): mixed
+            {
+                $n = state(0);
+                Page::title("ignored {$n}");
+                noop(1, 2, 3);
+                \Lyn\Page::status(200);
+                \Lyn\Page::title('a') . 'b';
+                \Lyn\Page::title();
+                return <button onClick={() => $n++}>{$n}</button>;
+            }
+            PHP);
+        Assert::true(!str_contains($otherPage->jsCode, 'page:'), 'App\\Model\\Page and non-matching calls are ignored');
+
+        // Static component with Page::path() and static Page::title() ships zero JS
+        $static = Lyn::compileSource(<<<'PHP'
+            <?php
+            namespace Demo\Ui;
+            use Lyn\Page;
+            function PureStatic(): mixed
+            {
+                Page::title('Static');
+                Page::head('<meta name="author" content="Lyn">');
+                return <p>{Page::path()}</p>;
+            }
+            PHP);
+        Assert::same('', $static->jsCode, 'static Page::* calls ship zero JS');
+
+        // Block-scoped and multi-branch Page::title / Page::head / reactive return root with captures
+        $branched = Lyn::compileSource(<<<'PHP'
+            <?php
+            namespace Demo\Ui;
+            use Lyn\Page;
+            function Branched(string $site): mixed
+            {
+                $tab = state('a');
+                {
+                    if ($tab === 'a') {
+                        Page::title($site . ' A');
+                        Page::head('<meta name="robots" content="index">');
+                    } elseif ($tab === 'b') {
+                        Page::title($site . ' B');
+                        Page::head('<meta name="robots" content="noindex">');
+                    } else {
+                        Page::head('<meta name="robots" content="nofollow">');
+                    }
+                }
+                if ($tab === 'a') {
+                    return <p onClick={() => $tab = 'b'}>A</p>;
+                }
+                return <p onClick={() => $tab = 'c'}>Other</p>;
+            }
+            PHP);
+        Assert::contains('kind: "title"', $branched->jsCode);
+        Assert::contains('kind: "head"', $branched->jsCode);
+        Assert::contains('p.site', $branched->jsCode);
+    }
+
+    private function testCompileErrors(): void
+    {
+        $cases = [
+            "use Lyn\\Page;\nfunction E(): mixed { \$n = state(0); return <p>{Page::path(\$n)}</p>; }"
+                => 'Page::path() takes no arguments',
+            "use Lyn\\Page;\nfunction E(): mixed { \$n = state(0); return <p>{Page::title(\$n)}</p>; }"
+                => 'Page::title() changes the document title',
+            "use Lyn\\Page;\nfunction E(): mixed { return <button onClick={() => Page::title()}>x</button>; }"
+                => 'Page::title() takes one argument',
+            "use Lyn\\Page;\nfunction E(): mixed { \$n = state(0); return <p>{Page::head(\$n)}</p>; }"
+                => 'Page::head() changes the document <head>',
+            "use Lyn\\Page;\nfunction E(): mixed { return <button onClick={() => Page::head()}>x</button>; }"
+                => 'Page::head() takes one argument',
+            "use Lyn\\Page;\nfunction E(): mixed { \$n = state(0); return <p>{Page::redirect('/' . \$n)}</p>; }"
+                => 'Page::redirect() changes the page',
+            "use Lyn\\Page;\nfunction E(): mixed { return <button onClick={() => Page::redirect()}>x</button>; }"
+                => 'Page::redirect() takes a URL',
+            "use Lyn\\Page;\nfunction E(): mixed { return <button onClick={() => Page::status(404)}>x</button>; }"
+                => 'Page::status() runs on the server and is not available in the browser',
+            "use Lyn\\Page;\nfunction E(): mixed { return <button onClick={() => Page::notFound()}>x</button>; }"
+                => 'Page::notFound() runs on the server and is not available in the browser',
+            "use Lyn\\Page;\nfunction E(): mixed { return <button onClick={() => Page::url('Index')}>x</button>; }"
+                => 'Page::url() runs on the server and is not available in the browser',
+            "function E(): mixed { \$n = state(0); return <p>{Foo::BAR . \$n}</p>; }"
+                => 'Static access (Foo::...) is not available in the browser',
+        ];
+        foreach ($cases as $code => $expected) {
+            Assert::throws(
+                static fn () => Lyn::compileSource("<?php\n" . $code),
+                $expected,
+                $code,
+            );
+        }
+    }
+
+    private function testBrowserReactivity(string $node): void
+    {
+        $app = new App($this->project([
+            'ui/Pages/Layout.lyn' => <<<'PHP'
+                <?php
+                namespace Rp\Ui\Pages;
+                use Lyn\Page;
+                function Layout(mixed $children = null): mixed
+                {
+                    Page::title('Default Site');
+                    $open = state(false);
+                    $isDocs = Page::path() === '/docs';
+                    return <div class="layout">
+                        <nav>
+                            <span class="cur-path">{Page::path()}</span>
+                            <span class="is-docs">{$isDocs ? 'yes' : 'no'}</span>
+                            <button class="read-path" onClick={() => $open = !$open}>{$open ? 'open' : 'closed'}</button>
+                        </nav>
+                        <main>{$children}</main>
+                    </div>;
+                }
+                PHP,
+            'ui/Pages/Index.lyn' => <<<'PHP'
+                <?php
+                namespace Rp\Ui\Pages;
+                use Lyn\Page;
+                function Index(): mixed
+                {
+                    $prefix = 'Inbox';
+                    $unread = state(2);
+                    $editing = state(false);
+                    $dark = state(false);
+                    $noindex = state(true);
+                    $color = state('blue');
+                    $signedOut = state(false);
+                    $seenPath = state('');
+
+                    Page::title($unread > 0 ? "{$prefix} ({$unread})" : $prefix);
+                    if ($editing) {
+                        Page::title('Editing Draft');
+                    }
+                    Page::head('<meta name="theme-color" content="' . ($dark ? '#111' : '#fff') . '"' . ($dark ? '' : ' data-light="1"') . '>');
+                    Page::head('<meta property="og:title" content="' . $prefix . ' ' . $unread . '">');
+                    Page::head('<link rel="icon" href="' . ($unread > 2 ? '/dot.svg' : '/icon.svg') . '">');
+                    Page::head('<link rel="canonical" href="https://app.test' . ($dark ? '/dark' : '/') . '">');
+                    Page::head('<style>:root{--c:' . $color . '}</style>');
+                    if ($noindex) {
+                        Page::head('<meta name="robots" content="noindex">');
+                    }
+                    if ($signedOut) {
+                        Page::redirect('/login', 302);
+                    }
+
+                    return <section>
+                        <h1>Home</h1>
+                        <span class="seen">{$seenPath}</span>
+                        <button class="inc" onClick={() => $unread++}>+</button>
+                        <button class="edit" onClick={() => $editing = !$editing}>edit</button>
+                        <button class="dark" onClick={() => $dark = !$dark}>dark</button>
+                        <button class="noindex" onClick={() => $noindex = !$noindex}>noindex</button>
+                        <button class="color" onClick={() => $color = 'red'}>color</button>
+                        <button class="signout" onClick={() => $signedOut = !$signedOut}>out</button>
+                        <button class="manual-title" onClick={() => Page::title('Manual Title')}>mt</button>
+                        <button class="manual-head" onClick={() => Page::head('<meta name="x-manual" content="ok">')}>mh</button>
+                        <button class="manual-redir" onClick={() => Page::redirect('/docs')}>mr</button>
+                        <button class="check-path" onClick={() => $seenPath = Page::path()}>cp</button>
+                    </section>;
+                }
+                PHP,
+            'ui/Pages/Docs.lyn' => <<<'PHP'
+                <?php
+                namespace Rp\Ui\Pages;
+                use Lyn\Page;
+                function Docs(): mixed
+                {
+                    $flag = state(false);
+                    if ($flag) {
+                        Page::title('Editing Docs');
+                    }
+                    return <section>
+                        <h1>Docs</h1>
+                        <button class="toggle" onClick={() => $flag = !$flag}>t</button>
+                    </section>;
+                }
+                PHP,
+            'ui/Pages/Login.lyn' => <<<'PHP'
+                <?php
+                namespace Rp\Ui\Pages;
+                use Lyn\Page;
+                function Login(): mixed
+                {
+                    Page::title('Sign In');
+                    return <h1>Sign In</h1>;
+                }
+                PHP,
+        ]));
+
+        $pages = [];
+        foreach (['/', '/docs', '/login'] as $uri) {
+            $res = $app->handle('GET', $uri);
+            Assert::same(200, $res->status, "{$uri} renders: {$res->body}");
+            $pages[$uri] = ['status' => $res->status, 'headers' => $res->headers, 'body' => $res->body];
+        }
+
+        // SSR rendered the initial reactive title & head tags
+        Assert::contains('<title>Inbox (2)</title>', $pages['/']['body']);
+        Assert::contains('<meta name="theme-color" content="#fff" data-light="1">', $pages['/']['body']);
+        Assert::contains('<meta name="robots" content="noindex">', $pages['/']['body']);
+        Assert::contains('<style>:root{--c:blue}</style>', $pages['/']['body']);
+
+        $jsonPages = json_encode($pages, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $browser = json_encode(__DIR__ . '/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
+        $runtime = json_encode(BrowserRuntime::path(), JSON_UNESCAPED_SLASHES);
+
+        $script = <<<JS
+            'use strict';
+            const assert = require('node:assert');
+            const { installBrowser } = require({$browser});
+            const pages = {$jsonPages};
+            const b = installBrowser(pages, '/');
+            console.error = () => {};
+            b.start({$runtime});
+            const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+            const click = (sel) => b.$(sel).dispatchEvent({ type: 'click', button: 0 });
+
+            (async () => {
+              // 1. Reactive Page::title + Page::head keyed upsert (meta property, link icon)
+              assert.strictEqual(document.title, 'Inbox (2)');
+              click('button[class="inc"]');
+              await settle(15);
+              assert.strictEqual(document.title, 'Inbox (3)');
+              assert.strictEqual(b.$('meta[property="og:title"]').getAttribute('content'), 'Inbox 3');
+              assert.strictEqual(b.$('link[rel="icon"]').getAttribute('href'), '/dot.svg');
+              assert.strictEqual(b.$$('meta[property="og:title"]').length, 1, 'keyed meta is updated in place');
+
+              // 2. Conditional Page::title overrides then restores previous title
+              click('button[class="edit"]');
+              await settle(15);
+              assert.strictEqual(document.title, 'Editing Draft');
+              click('button[class="edit"]');
+              await settle(15);
+              assert.strictEqual(document.title, 'Inbox (3)');
+
+              // 3. Reactive Page::head meta name + removed stale attr + canonical link
+              click('button[class="dark"]');
+              await settle(15);
+              const theme = b.$('meta[name="theme-color"]');
+              assert.strictEqual(theme.getAttribute('content'), '#111');
+              assert.strictEqual(theme.getAttribute('data-light'), null, 'stale attribute removed on sync');
+              assert.strictEqual(b.$('link[rel="canonical"]').getAttribute('href'), 'https://app.test/dark');
+
+              // 4. Conditional Page::head seeded from SSR, removed when false, re-added when true
+              assert.ok(b.$('meta[name="robots"]'));
+              click('button[class="noindex"]');
+              await settle(15);
+              assert.strictEqual(b.$('meta[name="robots"]'), null, 'SSR-seeded conditional head tag removed');
+              click('button[class="noindex"]');
+              await settle(15);
+              assert.strictEqual(b.$('meta[name="robots"]').getAttribute('content'), 'noindex');
+
+              // 5. Unkeyed <style> seeded from SSR, replaced cleanly without duplicating
+              click('button[class="color"]');
+              await settle(15);
+              const styles = document.head.querySelectorAll('style').filter((s) => s.textContent.includes('--c:'));
+              assert.strictEqual(styles.length, 1, 'old SSR <style> removed when replaced');
+              assert.strictEqual(styles[0].textContent, ':root{--c:red}');
+
+              // 6. Event-handler Page::title(), Page::head(), Page::path()
+              click('button[class="manual-title"]');
+              assert.strictEqual(document.title, 'Manual Title');
+              click('button[class="manual-head"]');
+              assert.strictEqual(b.$('meta[name="x-manual"]').getAttribute('content'), 'ok');
+              click('button[class="check-path"]');
+              await settle(15);
+              assert.strictEqual(b.$('span[class="seen"]').textContent, '/');
+
+              // 7. Reactive Page::path() in Layout reacts to shallow URL updates AND SPA navigations
+              assert.strictEqual(b.$('span[class="cur-path"]').textContent, '/');
+              assert.strictEqual(b.$('span[class="is-docs"]').textContent, 'no');
+              await window.__lyn.navigate('/docs', { shallow: true });
+              await settle(15);
+              assert.strictEqual(b.$('span[class="cur-path"]').textContent, '/docs');
+              assert.strictEqual(b.$('span[class="is-docs"]').textContent, 'yes');
+
+              // 8. Reactive Page::redirect() in component body
+              click('button[class="signout"]');
+              await settle(30);
+              assert.strictEqual(location.pathname, '/login');
+              assert.strictEqual(document.title, 'Sign In');
+              assert.strictEqual(b.$('span[class="cur-path"]').textContent, '/login');
+              assert.strictEqual(b.$('span[class="is-docs"]').textContent, 'no');
+
+              // 9. Back to Home, then imperative Page::redirect() in handler -> /docs
+              await window.__lyn.navigate('/');
+              await settle(20);
+              click('button[class="manual-redir"]');
+              await settle(30);
+              assert.strictEqual(location.pathname, '/docs');
+              assert.strictEqual(document.title, 'Default Site');
+              assert.strictEqual(b.$('span[class="cur-path"]').textContent, '/docs');
+              assert.strictEqual(b.$('span[class="is-docs"]').textContent, 'yes');
+
+              // 10. Conditional title with NO prior base title in same component (restores saved SSR title on false)
+              click('button[class="toggle"]');
+              await settle(15);
+              assert.strictEqual(document.title, 'Editing Docs');
+              click('button[class="toggle"]');
+              await settle(15);
+              assert.strictEqual(document.title, 'Default Site');
+
+              // 11. Edge cases: shortcut icon, link without rel, missing CSS.escape, null parseHtml, missing document.head
+              window.__lyn.head('<link rel="shortcut icon" href="/fav.ico"><link href="/plain.css">');
+              assert.strictEqual(b.$('link[rel="shortcut icon"]').getAttribute('href'), '/fav.ico');
+              const savedCss = global.CSS;
+              global.CSS = null;
+              window.__lyn.head('<meta name="x-nocss" content="1">');
+              global.CSS = savedCss;
+              const savedParse = window.__lyn.parseHtml;
+              window.__lyn.parseHtml = () => null;
+              window.__lyn.head('<meta name="x-null" content="1">');
+              window.__lyn.parseHtml = savedParse;
+              const savedDoc = global.document;
+              const noHeadDoc = Object.create(savedDoc);
+              Object.defineProperty(noHeadDoc, 'head', { get: () => null });
+              global.document = noHeadDoc;
+              window.__lyn.head('<meta name="x-nohead" content="1">');
+              const noHeadRoot = savedDoc.createElement('div');
+              noHeadRoot.setAttribute('data-pe-id', 'pe-nh-1');
+              noHeadRoot.setAttribute('data-pe-comp', 'NoHeadPage');
+              savedDoc.body.appendChild(noHeadRoot);
+              window.__lyn.register('NoHeadPage', { page: [{ kind: 'head', fn: () => '<meta name="a" content="1">' }] });
+              global.document = savedDoc;
+
+              // 12. Error inside Page::head seeding & updating is reported via lyn:error without throwing
+              const errRoot = document.createElement('div');
+              errRoot.setAttribute('data-pe-id', 'pe-err-1');
+              errRoot.setAttribute('data-pe-comp', 'BadPage');
+              document.body.appendChild(errRoot);
+              window.__lyn.register('BadPage', {
+                page: [
+                  { kind: 'head', fn: () => { throw new Error('boom head'); } },
+                  { kind: 'redirect', fn: () => null },
+                ],
+              });
+              errRoot.__peUpdate();
+              assert.ok(b.errors.some((e) => e.where === 'seeding Page::head'));
+              assert.ok(b.errors.some((e) => e.where === 'updating Page::head'));
+              assert.strictEqual(b.errors.length, 2, 'no unexpected errors elsewhere');
+            })().catch((e) => { process.stderr.write((e && e.stack || String(e)) + '\\n'); process.exit(1); });
+            JS;
+
+        $proc = proc_open([$node, '-e', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        Assert::same(0, proc_close($proc), "ReactivePageTest browser failed:\n{$out}\n{$err}");
+    }
+
+    /** @param array<string, string> $files */
+    private function project(array $files): Project
+    {
+        $dir = sys_get_temp_dir() . '/lyn_rp_' . uniqid();
+        $this->dirs[] = $dir;
+        foreach ($files as $rel => $content) {
+            $path = $dir . '/' . $rel;
+            @mkdir(dirname($path), 0777, true);
+            file_put_contents($path, $content);
+        }
+        return new Project([$dir . '/ui' => 'Rp\\Ui'], $dir . '/.lyn-cache', $dir, pages: $dir . '/ui/Pages', navigation: 'spa');
+    }
+
+    private static function rmdir(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? self::rmdir($path) : @unlink($path);
+        }
+        @rmdir($dir);
+    }
+}

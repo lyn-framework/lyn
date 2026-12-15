@@ -66,6 +66,7 @@ function docCatalog(): array
         'live' => ['slug' => 'live', 'title' => 'Realtime live() Subscriptions', 'file' => 'docs/live.md', 'group' => 'Backend'],
         'microservices' => ['slug' => 'microservices', 'title' => 'Microservices & --split Mode', 'file' => 'docs/microservices.md', 'group' => 'Backend'],
         'auth-and-middleware' => ['slug' => 'auth-and-middleware', 'title' => 'Auth, Sessions & Middleware', 'file' => 'docs/auth-and-middleware.md', 'group' => 'Backend'],
+        'laravel' => ['slug' => 'laravel', 'title' => 'Lyn in Laravel', 'file' => 'docs/laravel.md', 'group' => 'Backend'],
         'studio' => ['slug' => 'studio', 'title' => 'Lyn Studio (Dev UI)', 'file' => 'docs/studio.md', 'group' => 'Developer Experience'],
         'contributing-components' => ['slug' => 'contributing-components', 'title' => 'Contributing Components', 'file' => 'docs/contributing-components.md', 'group' => 'Community'],
         'reference' => ['slug' => 'reference', 'title' => 'Documentation Index', 'file' => 'docs/README.md', 'group' => 'Reference'],
@@ -76,13 +77,21 @@ function docCatalog(): array
 function loadDoc(string $slug): array
 {
     $catalog = docCatalog();
-    $entry = $catalog[$slug] ?? $catalog['overview'];
+    $entry = $catalog[$slug] ?? null;
+    if ($entry === null && preg_match('/^[a-z0-9-]+$/', $slug) && is_file(repoRoot() . '/docs/' . $slug . '.md')) {
+        $entry = [
+            'slug' => $slug,
+            'title' => ucwords(str_replace('-', ' ', $slug)),
+            'file' => 'docs/' . $slug . '.md',
+        ];
+    }
+    $entry ??= $catalog['overview'];
     $path = repoRoot() . '/' . $entry['file'];
     $raw = is_file($path) ? (string) file_get_contents($path) : "# {$entry['title']}\n\nDocumentation file not found.";
     return [
         'slug' => $entry['slug'],
         'title' => $entry['title'],
-        'html' => renderMarkdown($raw),
+        'html' => renderMarkdown($raw, $entry['file']),
     ];
 }
 
@@ -97,18 +106,101 @@ function loadRemoteComponents(): array
     }
 }
 
-function renderMarkdown(string $md): string
+/** @return array{href: string, external: bool}|null */
+function resolveDocLink(string $target, string $currentFile): ?array
+{
+    $target = trim($target);
+    if ($target === '') {
+        return null;
+    }
+    if (preg_match('/^https?:\/\//i', $target)) {
+        return ['href' => $target, 'external' => true];
+    }
+    if (str_starts_with($target, '#')) {
+        return ['href' => $target, 'external' => false];
+    }
+
+    [$pathPart, $hash] = array_pad(explode('#', $target, 2), 2, '');
+    $suffix = $hash !== '' ? '#' . $hash : '';
+
+    if ($pathPart === '/docs' || str_starts_with($pathPart, '/docs/')) {
+        return ['href' => $pathPart . $suffix, 'external' => false];
+    }
+
+    $baseDir = str_contains($currentFile, '/') ? dirname($currentFile) : '';
+    $segments = $baseDir !== '' && $baseDir !== '.' ? explode('/', $baseDir) : [];
+    foreach (explode('/', $pathPart) as $part) {
+        if ($part === '' || $part === '.') {
+            continue;
+        }
+        if ($part === '..') {
+            if ($segments === []) {
+                return null;
+            }
+            array_pop($segments);
+            continue;
+        }
+        $segments[] = $part;
+    }
+    $resolved = implode('/', $segments);
+    if ($resolved === '') {
+        return null;
+    }
+
+    if ($resolved === 'README.md') {
+        return ['href' => '/docs/overview' . $suffix, 'external' => false];
+    }
+    if ($resolved === 'docs/README.md') {
+        return ['href' => '/docs/reference' . $suffix, 'external' => false];
+    }
+    if (preg_match('/^docs\/([a-z0-9-]+)\.md$/i', $resolved, $m)) {
+        $docSlug = strtolower($m[1]);
+        $catalog = docCatalog();
+        if (isset($catalog[$docSlug]) || is_file(repoRoot() . '/docs/' . $docSlug . '.md')) {
+            return ['href' => '/docs/' . $docSlug . $suffix, 'external' => false];
+        }
+    }
+
+    $fullPath = repoRoot() . '/' . $resolved;
+    if (is_dir($fullPath) || str_ends_with($pathPart, '/')) {
+        return ['href' => 'https://github.com/lyn-framework/lyn/tree/main/' . rtrim($resolved, '/') . $suffix, 'external' => true];
+    }
+    if (is_file($fullPath)) {
+        return ['href' => 'https://github.com/lyn-framework/lyn/blob/main/' . $resolved . $suffix, 'external' => true];
+    }
+    return null;
+}
+
+function renderMarkdown(string $md, string $currentFile = 'README.md'): string
 {
     $esc = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-    $inline = static function (string $s) use ($esc): string {
+    $slugCounts = [];
+    $headingId = static function (string $text) use (&$slugCounts): string {
+        $plain = preg_replace('/`([^`]*)`/', '$1', $text) ?? $text;
+        $plain = preg_replace('/\[([^\]]+)\]\([^)]+\)/', '$1', $plain) ?? $plain;
+        $base = strtolower(trim($plain));
+        $base = preg_replace('/[^\p{L}\p{N}\s_-]+/u', '', $base) ?? $base;
+        $base = preg_replace('/\s+/', '-', trim($base)) ?? 'section';
+        $base = $base !== '' ? $base : 'section';
+        $count = $slugCounts[$base] ?? 0;
+        $slugCounts[$base] = $count + 1;
+        return $count > 0 ? $base . '-' . $count : $base;
+    };
+    $inline = static function (string $s) use ($esc, $currentFile): string {
         $codes = [];
         $s = (string) preg_replace_callback('/`([^`]+)`/', static function (array $m) use (&$codes, $esc): string {
             $codes[] = '<code>' . $esc($m[1]) . '</code>';
             return "\x00CODE" . (count($codes) - 1) . "\x00";
         }, $s);
         $s = $esc($s);
-        $s = (string) preg_replace_callback('/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/', static function (array $m): string {
-            return '<a href="' . $m[2] . '" target="_blank" rel="noopener noreferrer">' . $m[1] . '</a>';
+        $s = (string) preg_replace_callback('/\[([^\]]+)\]\(([^\s)]+)\)/', static function (array $m) use ($esc, $currentFile): string {
+            $rawTarget = html_entity_decode($m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $resolved = resolveDocLink($rawTarget, $currentFile);
+            if ($resolved === null) {
+                return $m[0];
+            }
+            $attrs = $resolved['external'] ? ' target="_blank" rel="noopener noreferrer"' : '';
+            return '<a href="' . $esc($resolved['href']) . '"' . $attrs . '>' . $m[1] . '</a>';
         }, $s);
         $s = (string) preg_replace('/\*\*([^*]+)\*\*/', '<strong>$1</strong>', $s);
         $s = (string) preg_replace('/\*([^*]+)\*/', '<em>$1</em>', $s);
@@ -136,7 +228,8 @@ function renderMarkdown(string $md): string
         }
         if (preg_match('/^(#{1,3})\s+(.*)$/', $line, $m)) {
             $lvl = strlen($m[1]);
-            $out[] = "<h{$lvl}>" . $inline($m[2]) . "</h{$lvl}>";
+            $id = $headingId($m[2]);
+            $out[] = "<h{$lvl} id=\"" . $esc($id) . '">' . $inline($m[2]) . "</h{$lvl}>";
             $i++;
             continue;
         }

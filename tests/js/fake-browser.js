@@ -97,7 +97,12 @@ class FakeDocument {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(fn);
   }
-  removeEventListener() {}
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
   dispatchEvent(ev) {
     ev.target = ev.target || this;
     for (const fn of [...(this.listeners.get(ev.type) || [])]) fn(ev);

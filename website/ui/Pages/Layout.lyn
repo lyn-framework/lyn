@@ -72,6 +72,7 @@ input[type="text"]{background:var(--panel);border:1px solid var(--border);color:
 .docs-side a:hover{background:#404040;color:#ffffff}
 .docs-side a.active{background:#4f5b93;color:#ffffff}
 .docs-body{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:24px 28px;min-width:0}
+.md h1,.md h2,.md h3{scroll-margin-top:72px}
 .md h1{margin:0 0 14px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:24px}
 .md h2{margin:22px 0 10px;font-size:18px;border-bottom:1px solid var(--border);padding-bottom:5px}
 .md h3{margin:16px 0 8px;font-size:15px}

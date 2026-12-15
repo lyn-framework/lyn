@@ -76,10 +76,18 @@ final class Emitter
     /** @var array<string, string> server functions markup calls: lowercase FQN => FQN */
     private array $serverValues = [];
 
+    /** Whether compiled browser expressions called Page::path() (island subscribes to lyn:navigated). */
+    private bool $usesPagePath = false;
+
     public function __construct(
         private readonly ClientEnv $env,
         private readonly ?ComponentDefinition $component,
     ) {
+    }
+
+    public function usesPagePath(): bool
+    {
+        return $this->usesPagePath;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -699,6 +707,8 @@ final class Emitter
                 return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
             case 'call':
                 return $this->call($n, $scope, $awaited);
+            case 'scall':
+                return $this->staticCall($n, $scope);
             case 'mcall':
                 $this->rowImpure();
                 return $this->methodCall($n, $scope, $opt);
@@ -1555,7 +1565,7 @@ final class Emitter
      * @param list<array{name: string|null, x: array<string, mixed>, spread: bool}> $args
      */
     /**
-     * navigate($url, reload: true, replace: true): the URL, then the options as a JS object.
+     * navigate($url, reload: true, replace: true, shallow: true, title: '...'): the URL, then the options as a JS object.
      *
      * @param array<string, mixed> $n
      */
@@ -1565,7 +1575,7 @@ final class Emitter
         $options = [];
         foreach ($n['args'] as $arg) {
             if ($arg['spread']) {
-                throw new CompileError('navigate() takes a URL, then reload: and replace:', $arg['x']['p']);
+                throw new CompileError('navigate() takes a URL, then reload:, replace:, shallow: or title:', $arg['x']['p']);
             }
             if ($arg['name'] === null) {
                 if ($url !== null || $options !== []) {
@@ -1574,8 +1584,8 @@ final class Emitter
                 [$url] = $this->expr($arg['x'], $scope);
                 continue;
             }
-            if (!in_array($arg['name'], ['reload', 'replace'], true)) {
-                throw new CompileError("navigate() has no option '{$arg['name']}'; it takes reload: and replace:", $arg['x']['p']);
+            if (!in_array($arg['name'], ['reload', 'replace', 'shallow', 'title'], true)) {
+                throw new CompileError("navigate() has no option '{$arg['name']}'; it takes reload:, replace:, shallow: or title:", $arg['x']['p']);
             }
             [$js] = $this->expr($arg['x'], $scope);
             $options[] = $arg['name'] . ': ' . $js;
@@ -1584,6 +1594,61 @@ final class Emitter
             throw new CompileError('navigate() needs the URL to go to', $n['p']);
         }
         return $options === [] ? $url : $url . ', {' . implode(', ', $options) . '}';
+    }
+
+    /**
+     * Compiles static method calls supported in the browser: Lyn\Page::path(), ::title(), ::head(), ::redirect().
+     *
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function staticCall(array $n, Scope $scope): array
+    {
+        $resolved = $this->env->unit->resolveClass($n['class']);
+        if (strcasecmp($resolved, 'Lyn\\Page') !== 0) {
+            throw new CompileError('Static access (' . ltrim($n['class'], '\\') . '::...) is not available in the browser', $n['p']);
+        }
+        $method = strtolower($n['method']);
+        $args = $n['args'];
+        if ($method === 'path') {
+            if ($args !== []) {
+                throw new CompileError('Page::path() takes no arguments', $n['p']);
+            }
+            $this->rowImpure();
+            $this->usesPagePath = true;
+            return ['location.pathname', 'str'];
+        }
+        if ($method === 'title') {
+            if ($this->mode() !== 'handler') {
+                throw new CompileError('Page::title() changes the document title, so call it in the component body or an event handler', $n['p']);
+            }
+            if (count($args) !== 1 || $args[0]['spread'] || $args[0]['name'] !== null) {
+                throw new CompileError('Page::title() takes one argument (the title)', $n['p']);
+            }
+            [$val] = $this->expr($args[0]['x'], $scope);
+            return ['(document.title = __pe.php.strval(' . $val . '))', 'str'];
+        }
+        if ($method === 'head') {
+            if ($this->mode() !== 'handler') {
+                throw new CompileError('Page::head() changes the document <head>, so call it in the component body or an event handler', $n['p']);
+            }
+            if (count($args) !== 1 || $args[0]['spread'] || $args[0]['name'] !== null) {
+                throw new CompileError('Page::head() takes one argument (the HTML tag)', $n['p']);
+            }
+            [$val] = $this->expr($args[0]['x'], $scope);
+            return ['window.__lyn.head(' . $val . ')', 'any'];
+        }
+        if ($method === 'redirect') {
+            if ($this->mode() !== 'handler') {
+                throw new CompileError('Page::redirect() changes the page, so call it in the component body or an event handler', $n['p']);
+            }
+            if (count($args) < 1 || count($args) > 2 || $args[0]['spread'] || $args[0]['name'] !== null) {
+                throw new CompileError('Page::redirect() takes a URL (and an optional status code)', $n['p']);
+            }
+            [$url] = $this->expr($args[0]['x'], $scope);
+            return ['window.__lyn.navigate(' . $url . ', {replace: true})', 'any'];
+        }
+        throw new CompileError("Page::{$n['method']}() runs on the server and is not available in the browser", $n['p']);
     }
 
     private function plainArgs(array $args, Scope $scope, string $what): string

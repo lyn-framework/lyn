@@ -149,6 +149,7 @@ final class FileCompiler
         }, $body) ?? $body;
 
         $body = $this->rememberServerValues($body, $state, $env);
+        $state->usesPagePath = $state->client?->usesPagePath() ?? false;
 
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
@@ -286,7 +287,7 @@ final class FileCompiler
     private function markReactiveCode(ComponentDefinition $comp, CompileState $state, string $body): string
     {
         $client = $state->client;
-        if ($client === null || ($comp->markup === [] && $comp->root === null)) {
+        if ($client === null || ($comp->markup === [] && $comp->root === null && $comp->pageEffects === [])) {
             return $body;
         }
         /** @var list<array{0: int, 1: int, 2: string|null, 3: string}> $edits [from, to, wrap prefix or null, wrap suffix] */
@@ -294,13 +295,24 @@ final class FileCompiler
         foreach ($comp->markup as [$from, $to]) {
             $edits[] = [$from, $to, null, ''];
         }
+        $pageCaptures = [];
+        foreach ($comp->pageEffects as $effect) {
+            if (strcasecmp($state->env->unit->resolveClass($effect['class']), 'Lyn\\Page') !== 0) {
+                continue;
+            }
+            $client->beginCapture();
+            $js = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $effect['at'])) . $client->renderRoot($effect['tree']);
+            $pageCaptures = array_merge($pageCaptures, $client->endCapture());
+            $state->page[] = ['kind' => $effect['kind'], 'js' => $js];
+        }
+        $pageCaptures = array_values(array_unique($pageCaptures));
         $root = $comp->root;
         $fallThrough = '';
         if ($root !== null) {
             $id = $state->nextBlockBindingId++;
             $client->beginCapture();
             $state->blocks[$id] = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $root['at'])) . $client->renderRoot($root['tree']);
-            $captures = $client->endCapture();
+            $captures = array_values(array_unique(array_merge($client->endCapture(), $pageCaptures)));
             foreach ($captures as $name) {
                 if (in_array($name, $root['late'], true)) {
                     throw new CompileError(
@@ -318,11 +330,22 @@ final class FileCompiler
                 $safe = preg_replace('/ => (\$\w+)/', ' => $1 ?? null', $capturesArg);
                 $fallThrough = "\n    return \$__pe->reactiveBlock({$id}, null{$safe});\n";
             }
+        } elseif ($pageCaptures !== []) {
+            $capMap = ltrim(PhpEmitter::capturesArg($pageCaptures), ', ');
+            $safeMap = preg_replace('/ => (\$\w+)/', ' => $1 ?? null', $capMap);
+            foreach ($comp->returns as [$from, $to]) {
+                $edits[] = [$from, $to, " \$__pe->pageCaptures({$safeMap}, (", '))', false];
+            }
         }
         // From the end, so earlier offsets stay valid
         usort($edits, static fn (array $a, array $b): int => [$b[0], $b[1]] <=> [$a[0], $a[1]]);
-        foreach ($edits as [$from, $to, $prefix, $suffix]) {
-            $code = str_replace('/*__PE_JSX_', '/*__PE_JSXB_', substr($body, $from, $to - $from));
+        foreach ($edits as $edit) {
+            [$from, $to, $prefix, $suffix] = $edit;
+            $markBlock = $edit[4] ?? true;
+            $code = substr($body, $from, $to - $from);
+            if ($markBlock) {
+                $code = str_replace('/*__PE_JSX_', '/*__PE_JSXB_', $code);
+            }
             if ($prefix !== null) {
                 $code = $prefix . (trim($code) === '' ? 'null' : $code) . $suffix;
             }

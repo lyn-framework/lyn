@@ -172,7 +172,7 @@ final class ClientCompilerTest
             [self::handler('unset(‸$items[]);'), 'unset() needs a variable, array element or property'],
             [self::handler('‸foreach ($items as $n) {}'), 'foreach cannot use the state variable $n as its loop variable'],
             [self::handler('$el = document.body; $x = $el.‸style.color;'), 'In PHP, $el.style joins strings; to use a property or method of a browser value write $el->style'],
-            [self::handler('navigate(...‸$items);'), 'navigate() takes a URL, then reload: and replace:'],
+            [self::handler('navigate(...‸$items);'), 'navigate() takes a URL, then reload:, replace:, shallow: or title:'],
             [self::handler("navigate('/a', ‸'/b');"), 'navigate() takes one URL; name the options: navigate($url, reload: true)'],
             [self::handler('‸navigate(reload: true);'), 'navigate() needs the URL to go to'],
             [self::handler('alert(msg: ‸1);'), 'Named arguments are not supported for alert() in browser code'],
@@ -398,6 +398,7 @@ final class ClientCompilerTest
             ['() => $out = await save(2)', '{"name":"save","args":[2]}'],
             ['() => { try { save(404); } catch (\Exception $e) { $out = [$e->getMessage(), $e->getCode()]; } }', '["not found",404]'],
             ['() => { navigate("/next", replace: true); $out = $navigated; }', '[["/next",{"replace":true}]]'],
+            ['() => { navigate("?tab=2", shallow: true, replace: true, title: "Tab 2"); $out = $navigated[$navigated ? count($navigated) - 1 : 0]; }', '["?tab=2",{"shallow":true,"replace":true,"title":"Tab 2"}]'],
         ];
         $out = $this->runHandlers(array_column($cases, 0), $save, <<<'JS'
             window.__lyn.callServer = async (name, args) => {

@@ -36,6 +36,12 @@ final class CompileState
     /** @var array<int, string> handlers passed to child components as props, by id */
     public array $handlers = [];
 
+    /** @var list<array{kind: string, js: string}> reactive Page::title / Page::head / Page::redirect effects */
+    public array $page = [];
+
+    /** Whether this component reads Page::path() in browser code (re-renders on lyn:navigated). */
+    public bool $usesPagePath = false;
+
     public readonly ?Emitter $client;
 
     /**
@@ -59,13 +65,32 @@ final class CompileState
     public function isReactiveExpression(JsxExprNode|string $expr): bool
     {
         $reactive = array_flip($this->component?->reactiveNames() ?? []);
-        if ($reactive === []) {
+        $hasStates = $this->component !== null && $this->component->states !== [];
+        if ($reactive === [] && !$hasStates) {
             return false;
         }
         $code = $expr instanceof JsxExprNode ? $expr->rawExpr : $expr;
-        foreach (@token_get_all('<?php ' . $code) as $tok) {
+        $tokens = @token_get_all('<?php ' . $code);
+        $sig = [];
+        foreach ($tokens as $tok) {
             if (is_array($tok) && $tok[0] === T_VARIABLE && isset($reactive[substr($tok[1], 1)])) {
                 return true;
+            }
+            if (!is_array($tok) || !in_array($tok[0], [T_OPEN_TAG, T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                $sig[] = $tok;
+            }
+        }
+        if ($hasStates) {
+            $n = count($sig);
+            for ($i = 0; $i + 3 < $n; $i++) {
+                if (is_array($sig[$i])
+                    && in_array($sig[$i][0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE], true)
+                    && is_array($sig[$i + 1]) && $sig[$i + 1][0] === T_DOUBLE_COLON
+                    && is_array($sig[$i + 2]) && $sig[$i + 2][0] === T_STRING && strtolower($sig[$i + 2][1]) === 'path'
+                    && $sig[$i + 3] === '('
+                    && strcasecmp($this->env->unit->resolveClass($sig[$i][1]), 'Lyn\\Page') === 0) {
+                    return true;
+                }
             }
         }
         return false;
@@ -128,6 +153,8 @@ final class CompileState
             || $this->texts !== []
             || $this->attrs !== []
             || $this->blocks !== []
-            || $this->handlers !== [];
+            || $this->handlers !== []
+            || $this->page !== []
+            || $this->usesPagePath;
     }
 }

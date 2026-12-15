@@ -235,12 +235,33 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
 
   /**
    * Shows another page of the app. Options: replace (replace the history entry instead of adding one), reload
-   * (a full page load, so layouts render again: after signing in or out). Falls back to a normal page load
+   * (a full page load, so layouts render again: after signing in or out), shallow (update the URL and optional
+   * title in place via the History API without fetching or swapping the page). Falls back to a normal page load
    * whenever the page can't be swapped in.
    */
   async function navigate(href, options) {
     const opts = options || {};
     const url = new URL(href, global.location.href);
+    if (opts.shallow && !opts.reload && url.origin === global.location.origin) {
+      if (!emit('lyn:navigate', { url: url.href, shallow: true }, true)) return;
+      ++nav.seq;
+      if (nav.controller) nav.controller.abort();
+      document.documentElement.removeAttribute('data-lyn-loading');
+      if (!opts.replace) saveScroll();
+      const state = Object.assign({}, global.history.state || {}, {
+        lyn: true,
+        shallow: true,
+        scrollX: global.scrollX || 0,
+        scrollY: global.scrollY || 0,
+      });
+      if (opts.replace) global.history.replaceState(state, '', url.href);
+      else global.history.pushState(state, '', url.href);
+      if (opts.title != null) document.title = String(opts.title);
+      nav.current = pageKey(url);
+      markActiveLinks();
+      emit('lyn:navigated', { url: url.href, status: 200, shallow: true }, false);
+      return;
+    }
     if (opts.reload || !spaEnabled() || url.origin !== global.location.origin) {
       if (opts.replace) global.location.replace(url.href); else fullLoad(url.href);
       return;
@@ -333,6 +354,19 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     global.addEventListener('popstate', (event) => {
       const url = new URL(global.location.href);
       if (pageKey(url) === nav.current) return; // only the #fragment changed
+      if (!emit('lyn:popstate', {
+        url: url.href,
+        pathname: url.pathname,
+        search: url.search,
+        query: Object.fromEntries(url.searchParams),
+        state: event.state,
+        shallow: !!(event.state && event.state.shallow),
+      }, true)) {
+        nav.current = pageKey(url);
+        markActiveLinks();
+        emit('lyn:navigated', { url: url.href, status: 200, shallow: true }, false);
+        return;
+      }
       navigate(url.href, { pop: true, state: event.state });
     });
   }

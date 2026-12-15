@@ -159,12 +159,14 @@ function SignIn(): mixed {
     return <div>
         <button onClick={() => navigate('/home?u=' . urlencode($email), reload: true)}>in</button>
         <button onClick={() => navigate('/out', replace: true)}>out</button>
+        <button onClick={() => navigate('?tab=billing', shallow: true, title: 'Billing')}>tab</button>
     </div>;
 }
 PHP;
         $js = Lyn::compileSource($src)->jsCode;
         Assert::contains(', {reload: true})', $js);
         Assert::contains('window.__lyn.navigate("/out", {replace: true})', $js);
+        Assert::contains('window.__lyn.navigate("?tab=billing", {shallow: true, title: "Billing"})', $js);
         Assert::throws(
             fn () => Lyn::compileSource(str_replace('reload: true', 'reloads: true', $src)),
             "navigate() has no option 'reloads'",

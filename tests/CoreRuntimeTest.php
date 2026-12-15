@@ -432,21 +432,40 @@ PHP;
         JS;
 
     private const NAVIGATION = <<<'JS'
-        // Without the nav module, navigating is a normal page load
+        // Without the nav module, navigating is a normal page load — unless shallow: true on the same origin
         const visits = [];
+        const hist = [];
+        const navEvents = [];
+        document.dispatchEvent = (ev) => { navEvents.push(ev); return true; };
         global.location = {
             href: 'https://app.test/shop/cart?x=1',
             assign: (url) => visits.push(['assign', url]),
             replace: (url) => visits.push(['replace', url]),
         };
+        global.history = {
+            state: null,
+            pushState(state, _t, url) { this.state = state; hist.push(['push', url, state]); },
+            replaceState(state, _t, url) { this.state = state; hist.push(['replace', url, state]); },
+        };
         window.__lyn.navigate('../about');
         window.__lyn.navigate('/login?next=1', { replace: true });
         window.__lyn.navigate('/x', {});
+        window.__lyn.navigate('?tab=2', { shallow: true, title: 'Cart · Tab 2' });
+        window.__lyn.navigate('?tab=3', { shallow: true, replace: true });
+        window.__lyn.navigate('https://other.test/y', { shallow: true });
         assert.deepStrictEqual(visits, [
             ['assign', 'https://app.test/about'],
             ['replace', 'https://app.test/login?next=1'],
             ['assign', 'https://app.test/x'],
+            ['assign', 'https://other.test/y'],
         ]);
+        assert.deepStrictEqual(hist, [
+            ['push', 'https://app.test/shop/cart?tab=2', { lyn: true, shallow: true }],
+            ['replace', 'https://app.test/shop/cart?tab=3', { lyn: true, shallow: true }],
+        ]);
+        assert.strictEqual(document.title, 'Cart · Tab 2');
+        assert.strictEqual(navEvents.length, 2);
+        assert.strictEqual(navEvents[1].detail.shallow, true);
         assert.strictEqual(window.__lyn.hmrMode(), null, 'no hot reloading without the hmr module');
         global.DOMParser = class { parseFromString(html, type) { return { html, type }; } };
         assert.deepStrictEqual(window.__lyn.parseHtml('<p>'), { html: '<p>', type: 'text/html' });

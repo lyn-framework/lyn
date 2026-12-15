@@ -66,6 +66,21 @@ final class JsEmitter
             $handlersPart .= ",\n  live: true";
         }
 
+        // Reactive Page::title(), Page::head(), Page::redirect() effects
+        if ($state->page !== []) {
+            $pageLines = [];
+            foreach ($state->page as $p) {
+                $kindJson = json_encode($p['kind'], JSON_UNESCAPED_UNICODE);
+                $pageLines[] = "    { kind: {$kindJson}, fn: (s, p) => ({$p['js']}) }";
+            }
+            $handlersPart .= ",\n  page: [\n" . implode(",\n", $pageLines) . "\n  ]";
+        }
+
+        // Subscribes island to lyn:navigated when browser code reads Page::path()
+        if ($state->usesPagePath) {
+            $handlersPart .= ",\n  nav: true";
+        }
+
         $prelude = '';
         foreach ($helpers as $fqn => $js) {
             $prelude .= \Lyn\Compiler\Client\ClientEnv::fnRef($fqn) . " = {$js};\n";

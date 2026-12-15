@@ -143,6 +143,13 @@ final class ComponentContext
         }
     }
 
+    /** Captures server locals read by reactive Page::* effects and returns the rendered markup unchanged. */
+    public function pageCaptures(array $values, mixed $result): mixed
+    {
+        $this->capture($values);
+        return $result;
+    }
+
     /** Marks an element that has event handlers or reactive attributes; returns its data-pe-e value. */
     public function element(int $id, array $captures = []): string
     {

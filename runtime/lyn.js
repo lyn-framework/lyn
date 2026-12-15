@@ -172,6 +172,93 @@
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Reactive Page::* helpers (title, head, redirect)
+
+  function escCss(v) {
+    return global.CSS && CSS.escape ? CSS.escape(v) : v;
+  }
+
+  function headKey(el) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'meta') {
+      const name = el.getAttribute('name');
+      if (name) return 'meta[name="' + escCss(name) + '"]';
+      const prop = el.getAttribute('property');
+      if (prop) return 'meta[property="' + escCss(prop) + '"]';
+    }
+    if (tag === 'link') {
+      const rel = (el.getAttribute('rel') || '').toLowerCase();
+      if (rel === 'canonical' || rel === 'icon' || rel === 'shortcut icon') {
+        return 'link[rel="' + rel + '"]';
+      }
+    }
+    return null;
+  }
+
+  function syncHeadEl(dst, src) {
+    const keep = new Set();
+    for (const attr of Array.from(src.attributes)) {
+      keep.add(attr.name);
+      dst.setAttribute(attr.name, attr.value);
+    }
+    for (const attr of Array.from(dst.attributes)) {
+      if (!keep.has(attr.name)) dst.removeAttribute(attr.name);
+    }
+  }
+
+  function parseHead(str) {
+    if (str === '') return [];
+    const parsed = lyn.parseHtml('<!doctype html><html><head>' + str + '</head><body></body></html>');
+    return parsed && parsed.head ? Array.from(parsed.head.children) : [];
+  }
+
+  function headStr(html) {
+    return html === null || html === undefined || html === false ? '' : php.strval(html).trim();
+  }
+
+  function applyHead(html, slot) {
+    const head = document.head;
+    if (!head) return;
+    const str = headStr(html);
+    if (slot && slot.html === str) return;
+    const prev = slot ? slot.nodes : [];
+    const next = [];
+    for (const item of parseHead(str)) {
+      const key = headKey(item);
+      const existing = key ? head.querySelector(key) : null;
+      if (existing) {
+        syncHeadEl(existing, item);
+        next.push(existing);
+      } else {
+        const clone = item.cloneNode(true);
+        head.appendChild(clone);
+        next.push(clone);
+      }
+    }
+    if (slot) {
+      for (const old of prev) {
+        if (next.indexOf(old) < 0 && old.parentNode === head) head.removeChild(old);
+      }
+      slot.nodes = next;
+      slot.html = str;
+    }
+  }
+
+  function seedHead(html, slot) {
+    const head = document.head;
+    if (!head) return;
+    const str = headStr(html);
+    slot.html = str;
+    for (const item of parseHead(str)) {
+      const key = headKey(item);
+      const existing = key
+        ? head.querySelector(key)
+        : Array.from(head.children).find((c) => c.outerHTML === item.outerHTML);
+      if (existing) slot.nodes.push(existing);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // PHP semantics
 
   function isPlainObject(v) {
@@ -628,7 +715,7 @@
   }
 
   function findStateScript(id) {
-    const sel = 'script[type="application/json"][data-pe-state="' + (global.CSS && CSS.escape ? CSS.escape(id) : id) + '"]';
+    const sel = 'script[type="application/json"][data-pe-state="' + escCss(id) + '"]';
     return document.querySelector(sel);
   }
 
@@ -783,6 +870,42 @@
       return blocks ? blocks.update(def.blocks, blockSlots, state, props, compName, target) : false;
     }
 
+    const pageSlots = (def.page || []).map(() => ({ nodes: [] }));
+    function updatePage() {
+      if (!def.page) return;
+      for (let i = 0; i < def.page.length; i++) {
+        const item = def.page[i];
+        const slot = pageSlots[i];
+        try {
+          const val = item.fn(state, props);
+          if (item.kind === 'title') {
+            if (val !== null && val !== undefined && val !== false) {
+              if (slot.saved === undefined) slot.saved = document.title;
+              const next = php.strval(val);
+              if (document.title !== next) document.title = next;
+            } else if (slot.saved !== undefined) {
+              document.title = slot.saved;
+              slot.saved = undefined;
+            }
+          } else if (item.kind === 'head') {
+            applyHead(val, slot);
+          } else if (item.kind === 'redirect') {
+            if (val !== null && val !== undefined && val !== false && val !== '') {
+              const dest = php.strval(val);
+              if (slot.last !== dest) {
+                slot.last = dest;
+                lyn.navigate(dest, { replace: true });
+              }
+            } else {
+              slot.last = undefined;
+            }
+          }
+        } catch (err) {
+          report(err, compName, 'updating Page::' + item.kind);
+        }
+      }
+    }
+
     // While it renders, the island is lyn.rendering: a server function its markup calls updates it when its
     // value arrives (see the server module)
     const renderer = { update: schedule, name: compName };
@@ -799,6 +922,7 @@
     function update() {
       const [htmlChanged, blocksChanged] = rendering(() => {
         updateTexts();
+        updatePage();
         return [updateAttrs(), updateBlocks()];
       });
       if (htmlChanged || blocksChanged) hydrateAll();
@@ -808,6 +932,22 @@
 
     // Blocks are rendered by the browser on mount so their elements get event handlers
     rendering(updateBlocks);
+    if (def.page) {
+      for (let i = 0; i < def.page.length; i++) {
+        if (def.page[i].kind === 'head') {
+          try {
+            seedHead(def.page[i].fn(state, props), pageSlots[i]);
+          } catch (err) {
+            report(err, compName, 'seeding Page::head');
+          }
+        }
+      }
+    }
+    if (def.nav && typeof document.addEventListener === 'function') {
+      const onNav = () => schedule();
+      document.addEventListener('lyn:navigated', onNav);
+      mounts.push([rootEl, () => () => document.removeEventListener('lyn:navigated', onNav)]);
+    }
     for (const [el, fn] of mounts) mount(el, fn);
   }
 
@@ -870,10 +1010,27 @@
       if (modules[name]) return;
       modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
     },
-    // Shows another page of the app: a normal page load, done in place by the nav module on 'spa' pages
+    // Shows another page of the app: a normal page load, done in place by the nav module on 'spa' pages.
+    // With { shallow: true } on the same origin, updates the URL via the History API without loading.
     navigate(href, options) {
-      const url = new URL(href, global.location.href);
-      if (options && options.replace) global.location.replace(url.href); else global.location.assign(url.href);
+      const opts = options || {};
+      const here = new URL(global.location.href);
+      const url = new URL(href, here.href);
+      if (opts.shallow && !opts.reload && url.origin === here.origin && global.history) {
+        const state = Object.assign({}, global.history.state || {}, { lyn: true, shallow: true });
+        if (opts.replace) global.history.replaceState(state, '', url.href);
+        else global.history.pushState(state, '', url.href);
+        if (opts.title != null) document.title = String(opts.title);
+        if (typeof document.dispatchEvent === 'function' && typeof global.CustomEvent === 'function') {
+          document.dispatchEvent(new global.CustomEvent('lyn:navigated', { detail: { url: url.href, status: 200, shallow: true } }));
+        }
+        return;
+      }
+      if (opts.replace) global.location.replace(url.href); else global.location.assign(url.href);
+    },
+    /** Updates or appends <head> elements (used by Page::head() inside event handlers). */
+    head(html) {
+      applyHead(html, null);
     },
     // 'push' or 'poll' with the hmr module: how this page hears about changes (null when hot reloading is off)
     hmrMode: () => null,

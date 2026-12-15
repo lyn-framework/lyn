@@ -792,11 +792,17 @@ final class Parser
             if ($t === T_NAME_FULLY_QUALIFIED) {
                 $name = substr($name, 1);
             }
+            if ($this->is(T_DOUBLE_COLON)) {
+                $this->next(); // ::
+                if ($this->peek() === null || !self::isIdentifierText($this->peek()['v']) || !$this->is('(', 1)) {
+                    throw $this->errorAt("Static access ({$name}::...) is not available in the browser", $tok);
+                }
+                $method = $this->next()['v'];
+                $args = $this->parseArgs();
+                return ['k' => 'scall', 'class' => $tok['v'], 'method' => $method, 'args' => $args, 'p' => $p];
+            }
             if (str_contains($tok['v'], '\\') && !$this->is('(')) {
                 throw $this->errorAt("Namespaced name '{$tok['v']}' is not available in the browser", $tok);
-            }
-            if ($this->is(T_DOUBLE_COLON)) {
-                throw $this->errorAt("Static access ({$name}::...) is not available in the browser", $tok);
             }
             $lower = strtolower($name);
             if ($lower === 'true' || $lower === 'false') {

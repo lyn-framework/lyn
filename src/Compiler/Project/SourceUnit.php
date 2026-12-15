@@ -69,6 +69,22 @@ final class SourceUnit
         return $this->namespace === '' ? $shortName : $this->namespace . '\\' . $shortName;
     }
 
+    /** Resolves a class name as written in this file (handling leading \, use imports, and current namespace). */
+    public function resolveClass(string $written): string
+    {
+        if (str_starts_with($written, '\\')) {
+            return ltrim($written, '\\');
+        }
+        $parts = explode('\\', $written, 2);
+        $head = strtolower($parts[0]);
+        if (isset($this->namespaceImports[$head])) {
+            return count($parts) === 2
+                ? $this->namespaceImports[$head] . '\\' . $parts[1]
+                : $this->namespaceImports[$head];
+        }
+        return $this->namespace === '' ? $written : $this->namespace . '\\' . $written;
+    }
+
     /** @return list<Symbol> */
     public function symbols(): array
     {

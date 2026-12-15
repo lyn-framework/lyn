@@ -45,6 +45,8 @@ final readonly class ComponentDefinition
         public array $stateOffsets = [],
         public int $paramsOffset = 0,
         public bool $browser = false,
+        public array $pageEffects = [],
+        public array $returns = [],
     ) {
     }
 

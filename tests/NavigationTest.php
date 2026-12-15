@@ -161,6 +161,42 @@ final class NavigationTest
             assert.strictEqual(link('Step').getAttribute('aria-current'), 'step', 'an aria-current the page set is kept');
             assert.strictEqual(link('Home').getAttribute('aria-current'), 'page');
 
+            // Shallow URL update before any fetch (controller is null): updates URL, title, history, active links without fetching
+            const shallowEvents = [];
+            document.addEventListener('lyn:navigated', (e) => { if (e.detail.shallow) shallowEvents.push(e.detail); });
+            const startLen = history.length;
+            await window.__lyn.navigate('/?tab=filters', { shallow: true, title: 'Home · Filters' });
+            assert.strictEqual(b.fetches.length, 0, 'shallow push does not fetch');
+            assert.strictEqual(location.pathname + location.search, '/?tab=filters');
+            assert.strictEqual(document.title, 'Home · Filters');
+            assert.strictEqual(history.length, startLen + 1);
+            assert.strictEqual(history.state.shallow, true);
+            assert.strictEqual(shallowEvents[shallowEvents.length - 1].url, 'https://app.test/?tab=filters');
+            await window.__lyn.navigate('/docs', { shallow: true, replace: true });
+            assert.strictEqual(b.fetches.length, 0, 'shallow replace does not fetch');
+            assert.strictEqual(history.length, startLen + 1, 'shallow replace keeps history length');
+            assert.strictEqual(location.pathname, '/docs');
+            assert.strictEqual(link('Docs').getAttribute('aria-current'), 'page', 'active links update after shallow URL change');
+            const cancelShallow = (e) => e.preventDefault();
+            document.addEventListener('lyn:navigate', cancelShallow);
+            await window.__lyn.navigate('/about', { shallow: true });
+            assert.strictEqual(location.pathname, '/docs', 'lyn:navigate can cancel a shallow update');
+            document.listeners.get('lyn:navigate').splice(0);
+            // Popstate handled client-side via lyn:popstate preventDefault skips server fetch
+            let poppedDetail = null;
+            const handlePop = (e) => { poppedDetail = e.detail; e.preventDefault(); };
+            document.addEventListener('lyn:popstate', handlePop);
+            history.back();
+            await settle(10);
+            assert.strictEqual(b.fetches.length, 0, 'prevented lyn:popstate skips server fetch');
+            assert.strictEqual(location.pathname, '/');
+            assert.strictEqual(poppedDetail && poppedDetail.url, 'https://app.test/');
+            assert.strictEqual(poppedDetail && poppedDetail.pathname, '/');
+            assert.deepStrictEqual(poppedDetail && poppedDetail.query, {});
+            assert.strictEqual(link('Home').getAttribute('aria-current'), 'page');
+            document.listeners.get('lyn:popstate').splice(0);
+            document.title = 'Home';
+
             // target="_self" is this tab: navigated in place, the new page's head merged, its code run with the nonce
             assert.strictEqual(click(link('Self')), true);
             await settle(20);
@@ -219,6 +255,14 @@ final class NavigationTest
             const second = window.__lyn.navigate('/about');
             await Promise.all([first, second]);
             assert.strictEqual(location.pathname, '/about', 'the newer navigation wins');
+            assert.strictEqual(document.documentElement.hasAttribute('data-lyn-loading'), false);
+
+            // A shallow update while another navigation is in flight aborts the fetch and clears loading state
+            const slow = window.__lyn.navigate('/docs');
+            history.replaceState(null, '', '/about');
+            await window.__lyn.navigate('/about?filter=1', { shallow: true, replace: true });
+            await slow;
+            assert.strictEqual(location.pathname + location.search, '/about?filter=1', 'shallow update supersedes in-flight fetch');
             assert.strictEqual(document.documentElement.hasAttribute('data-lyn-loading'), false);
 
             // Prefetching: hovering a link fetches its page once; a click then uses it
