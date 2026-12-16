@@ -9,6 +9,6 @@ if (!function_exists('lyn')) {
      */
     function lyn(string $component, array $props = []): HtmlString
     {
-        return new HtmlString((string) app(Islands::class)->render($component, $props));
+        return new HtmlString((string) \Lyn\Laravel\LynServiceProvider::container(Islands::class)->render($component, $props));
     }
 }

@@ -7,6 +7,7 @@ namespace Lyn\Laravel\Http;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Lyn\Integration\Islands;
+use Lyn\Laravel\LynServiceProvider;
 use Lyn\Routing\Pages;
 
 /**
@@ -21,7 +22,7 @@ final class PageController
         $hasSession = $request->hasSession();
         $pages = new Pages(
             $islands,
-            str_replace('_', '-', (string) app()->getLocale()),
+            str_replace('_', '-', (string) LynServiceProvider::container()->getLocale()),
             // Server functions send it back as X-CSRF-TOKEN
             static fn (): string => $hasSession ? '<meta name="csrf-token" content="' . e(csrf_token()) . '">' : '',
         );

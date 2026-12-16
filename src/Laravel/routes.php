@@ -29,9 +29,9 @@ if (\Lyn\Laravel\LynServiceProvider::hmrEnabled()) {
         return; // turns endpoints off too
     }
     try {
-        $routes = app(Project::class)->routes();
+        $routes = \Lyn\Laravel\LynServiceProvider::container(Project::class)->routes();
     } catch (Throwable $e) {
-        if (app()->runningInConsole()) {
+        if (\Lyn\Laravel\LynServiceProvider::container()->runningInConsole()) {
             return; // artisan keeps working; `php artisan lyn:check` shows the problem
         }
         throw $e;

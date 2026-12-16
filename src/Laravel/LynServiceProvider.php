@@ -24,8 +24,22 @@ use Throwable;
  */
 final class LynServiceProvider extends ServiceProvider
 {
+    private static mixed $container = null;
+
+    /** Resolve the bound Laravel application or a service from it, falling back to global app(). */
+    public static function container(?string $id = null): mixed
+    {
+        return self::$container !== null ? ($id === null ? self::$container : self::$container->make($id)) : \app($id);
+    }
+
+    public static function setContainer(mixed $app): void
+    {
+        self::$container = $app;
+    }
+
     public function register(): void
     {
+        self::$container = $this->app;
         $this->mergeConfigFrom(__DIR__ . '/config/lyn.php', 'lyn');
 
         $this->app->singleton(Project::class, static function ($app): Project {
@@ -67,6 +81,7 @@ final class LynServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        self::$container = $this->app;
         $config = $this->app['config']['lyn'];
 
         $this->publishes([__DIR__ . '/config/lyn.php' => $this->app->configPath('lyn.php')], 'lyn-config');
@@ -114,8 +129,9 @@ final class LynServiceProvider extends ServiceProvider
         if ($setting !== null) {
             return filter_var($setting, FILTER_VALIDATE_BOOL);
         }
-        return app()->environment('local') && (bool) config('app.debug') && config('lyn.watch') !== false
-            && !app()->runningUnitTests();
+        $app = self::container();
+        return $app->environment('local') && (bool) config('app.debug') && config('lyn.watch') !== false
+            && !$app->runningUnitTests();
     }
 
     private static function cspNonce(): ?string
