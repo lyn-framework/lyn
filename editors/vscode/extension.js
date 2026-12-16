@@ -4,12 +4,161 @@ const vscode = require('vscode');
 const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const {
+  LANGUAGES,
+  ALL_LANGUAGE_IDS,
+  NON_PHP_LANGUAGE_IDS,
+  VOID_TAGS,
+  JSX_EVENTS,
+  SHARED_HOVERS,
+  isLynLanguage,
+  findProjectRootPath,
+  resolveLanguageCli,
+  extractSymbolsFallback,
+  LspBridge,
+} = require('./multilang');
 
 /** @type {vscode.DiagnosticCollection} */
 let diagnostics;
+/** @type {vscode.OutputChannel} */
+let output;
+/** @type {Map<string, LspBridge>} */
+const lspClients = new Map();
 /** @type {Map<string, Set<string>>} lowercase names of functions event handlers call, per document */
 const serverFunctionsByDoc = new Map();
 const pendingTimers = new Map();
+
+function readLynConfig() {
+  const cfg = vscode.workspace.getConfiguration('lyn');
+  const out = { phpPath: cfg.get('phpPath', 'php') };
+  for (const spec of Object.values(LANGUAGES)) {
+    out[`${spec.settingKey}.binPath`] = cfg.get(`${spec.settingKey}.binPath`, '');
+  }
+  return out;
+}
+
+function getWorkspacePaths() {
+  return (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
+}
+
+function resolveMultiCli(langId, docUri) {
+  const fsPath = docUri && docUri.scheme === 'file' ? docUri.fsPath : '';
+  return resolveLanguageCli(langId, fsPath, getWorkspacePaths(), readLynConfig());
+}
+
+function applyLspDiagnostics(params) {
+  if (!params || !params.uri) return;
+  const uri = vscode.Uri.parse(params.uri);
+  const items = (params.diagnostics || []).map((d) => {
+    const r = d.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } };
+    const range = new vscode.Range(
+      new vscode.Position(Math.max(0, r.start.line || 0), Math.max(0, r.start.character || 0)),
+      new vscode.Position(Math.max(0, r.end.line || 0), Math.max(0, r.end.character || 1))
+    );
+    const sev = d.severity === 2
+      ? vscode.DiagnosticSeverity.Warning
+      : d.severity === 3
+        ? vscode.DiagnosticSeverity.Information
+        : vscode.DiagnosticSeverity.Error;
+    const diag = new vscode.Diagnostic(range, d.message || '', sev);
+    diag.source = d.source || 'lyn-lsp';
+    if (d.code !== undefined) diag.code = d.code;
+    return diag;
+  });
+  diagnostics.set(uri, items);
+}
+
+async function ensureLspClient(langId, docUri) {
+  if (!isLynLanguage(langId)) return null;
+  const cfg = vscode.workspace.getConfiguration('lyn');
+  if (!cfg.get('lsp.enable', true)) return null;
+  if (langId === 'lyn' && !cfg.get('php.useLsp', false)) return null;
+
+  const cli = resolveMultiCli(langId, docUri);
+  if (!cli) return null;
+  const rootDir = cli.cwd || getWorkspacePaths()[0] || process.cwd();
+  const key = `${langId}::${rootDir}`;
+  let client = lspClients.get(key);
+  if (!client) {
+    client = new LspBridge(cli, rootDir ? vscode.Uri.file(rootDir).toString() : null, {
+      onDiagnostics: applyLspDiagnostics,
+      onLog: (msg) => { if (output) output.append(msg); },
+    });
+    lspClients.set(key, client);
+  }
+  const ok = await client.start();
+  return ok ? client : null;
+}
+
+function stopAllLspClients() {
+  for (const client of lspClients.values()) {
+    client.stop();
+  }
+  lspClients.clear();
+}
+
+function runMultiCli(langId, args, docUri, cwdOverride) {
+  return new Promise((resolve) => {
+    const cli = resolveMultiCli(langId, docUri);
+    if (!cli) {
+      resolve({ code: 1, stdout: '', stderr: `Unsupported Lyn language: ${langId}` });
+      return;
+    }
+    const child = cp.spawn(cli.cmd, [...cli.prefixArgs, ...args], { cwd: cwdOverride || cli.cwd });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.on('error', (err) => resolve({ code: 1, stdout, stderr: `Failed to execute ${cli.cmd}: ${err.message}` }));
+    child.on('close', (code) => resolve({ code: code || 0, stdout, stderr }));
+  });
+}
+
+function handleAutoCloseTag(event) {
+  if (!vscode.workspace.getConfiguration('lyn').get('autoCloseTags', true)) return;
+  const doc = event.document;
+  if (!isLynLanguage(doc.languageId)) return;
+  if (event.contentChanges.length !== 1) return;
+  const change = event.contentChanges[0];
+  if (change.text !== '>') return;
+
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document !== doc) return;
+
+  const pos = change.range.start.translate(0, 1);
+  const lineText = doc.lineAt(pos.line).text.slice(0, pos.character);
+  if (/\/$|=>$|-$/.test(lineText.slice(0, -1))) return;
+  const m = /(?<![a-zA-Z0-9_)\]])<([A-Za-z][A-Za-z0-9_.-]*)(?:\s[^<>]*)?>$/.exec(lineText);
+  if (!m) return;
+  const tag = m[1];
+  if (VOID_TAGS.has(tag.toLowerCase())) return;
+  const rest = doc.lineAt(pos.line).text.slice(pos.character);
+  if (rest.startsWith(`</${tag}>`)) return;
+  editor.insertSnippet(new vscode.SnippetString(`$0</${tag}>`), pos);
+}
+
+function mapLspCompletionKind(k) {
+  switch (k) {
+    case 2: return vscode.CompletionItemKind.Method;
+    case 3: return vscode.CompletionItemKind.Function;
+    case 5: return vscode.CompletionItemKind.Field;
+    case 6: return vscode.CompletionItemKind.Variable;
+    case 7: return vscode.CompletionItemKind.Class;
+    case 10: return vscode.CompletionItemKind.Property;
+    case 14: return vscode.CompletionItemKind.Keyword;
+    case 15: return vscode.CompletionItemKind.Snippet;
+    default: return vscode.CompletionItemKind.Text;
+  }
+}
+
+function mapLspSymbolKind(k) {
+  switch (k) {
+    case 5: return vscode.SymbolKind.Class;
+    case 6: return vscode.SymbolKind.Method;
+    case 12: return vscode.SymbolKind.Function;
+    default: return vscode.SymbolKind.Variable;
+  }
+}
 
 /**
  * Locates the Lyn framework: a directory containing src/Autoloader.php, either the framework's own
@@ -432,30 +581,101 @@ function serving(launch) {
  */
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('lyn');
-  context.subscriptions.push(diagnostics);
+  output = vscode.window.createOutputChannel('Lyn');
+  context.subscriptions.push(diagnostics, output);
 
-  // Validate open & changed .lyn documents
+  async function syncMultiLangDoc(doc, kind) {
+    if (!NON_PHP_LANGUAGE_IDS.includes(doc.languageId)) return;
+    if (!vscode.workspace.getConfiguration('lyn').get('diagnostics.enable', true)) {
+      diagnostics.delete(doc.uri);
+      return;
+    }
+    const client = await ensureLspClient(doc.languageId, doc.uri);
+    if (!client) return;
+    const uriStr = doc.uri.toString();
+    if (kind === 'open' || !client.openDocs.has(uriStr)) {
+      client.openDocs.add(uriStr);
+      client.notify('textDocument/didOpen', {
+        textDocument: { uri: uriStr, languageId: doc.languageId, version: doc.version, text: doc.getText() },
+      });
+    } else if (kind === 'save') {
+      client.notify('textDocument/didSave', {
+        textDocument: { uri: uriStr },
+        text: doc.getText(),
+      });
+    } else if (kind === 'change') {
+      client.notify('textDocument/didChange', {
+        textDocument: { uri: uriStr, version: doc.version },
+        contentChanges: [{ text: doc.getText() }],
+      });
+    }
+  }
+
+  // Validate open & changed .lyn* documents (all 8 languages)
   for (const doc of vscode.workspace.textDocuments) {
-    validateDocument(doc);
+    if (doc.languageId === 'lyn') validateDocument(doc);
+    else if (NON_PHP_LANGUAGE_IDS.includes(doc.languageId)) syncMultiLangDoc(doc, 'open');
   }
   context.subscriptions.push(
-    vscode.workspace.onDidOpenTextDocument(validateDocument),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId === 'lyn') validateDocument(doc);
+      else if (NON_PHP_LANGUAGE_IDS.includes(doc.languageId)) syncMultiLangDoc(doc, 'open');
+    }),
     // Saving one file of a project can fix or break the others that use it.
     vscode.workspace.onDidSaveTextDocument((saved) => {
-      for (const doc of vscode.workspace.textDocuments) {
-        if (doc.languageId === 'lyn') validateDocument(doc);
+      if (saved.languageId === 'lyn') {
+        for (const doc of vscode.workspace.textDocuments) {
+          if (doc.languageId === 'lyn') validateDocument(doc);
+        }
+      } else if (NON_PHP_LANGUAGE_IDS.includes(saved.languageId)) {
+        syncMultiLangDoc(saved, 'save');
       }
     }),
-    vscode.workspace.onDidChangeTextDocument((e) => scheduleValidation(e.document)),
-    vscode.workspace.onDidCloseTextDocument((doc) => diagnostics.delete(doc.uri))
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      handleAutoCloseTag(e);
+      if (e.document.languageId === 'lyn') {
+        scheduleValidation(e.document);
+      } else if (NON_PHP_LANGUAGE_IDS.includes(e.document.languageId)) {
+        const key = e.document.uri.toString();
+        if (pendingTimers.has(key)) clearTimeout(pendingTimers.get(key));
+        pendingTimers.set(key, setTimeout(() => {
+          pendingTimers.delete(key);
+          syncMultiLangDoc(e.document, 'change');
+        }, 250));
+      }
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      diagnostics.delete(doc.uri);
+      if (NON_PHP_LANGUAGE_IDS.includes(doc.languageId)) {
+        const cli = resolveMultiCli(doc.languageId, doc.uri);
+        const key = cli ? `${doc.languageId}::${cli.cwd}` : '';
+        const client = lspClients.get(key);
+        if (client) {
+          client.openDocs.delete(doc.uri.toString());
+          client.notify('textDocument/didClose', { textDocument: { uri: doc.uri.toString() } });
+        }
+      }
+    })
   );
 
-  // Command: Compile & Preview PHP + JS
+  // Command: Compile & Preview Host Code + JS (supports all 8 Lyn languages)
   context.subscriptions.push(
     vscode.commands.registerCommand('lyn.compilePreview', async () => {
       const editor = vscode.window.activeTextEditor;
-      if (!editor || editor.document.languageId !== 'lyn') {
-        vscode.window.showInformationMessage('Open a .lyn file to compile and preview.');
+      if (!editor || !isLynLanguage(editor.document.languageId)) {
+        vscode.window.showInformationMessage('Open a Lyn (.lyn, .lyng, .lynr, .lynp, .lynpy, .lynj, .lyncs, .lynz) file to compile and preview.');
+        return;
+      }
+      const langId = editor.document.languageId;
+      if (langId !== 'lyn') {
+        if (editor.document.isDirty) await editor.document.save();
+        const spec = LANGUAGES[langId];
+        const res = await runMultiCli(langId, ['compile', editor.document.uri.fsPath], editor.document.uri);
+        const content = res.code === 0
+          ? (res.stdout || '// (compiled with no output)')
+          : `// ${spec.name} compile failed:\n${res.stderr || res.stdout}`;
+        const previewDoc = await vscode.workspace.openTextDocument({ content, language: spec.previewLang });
+        await vscode.window.showTextDocument(previewDoc, vscode.ViewColumn.Beside, true);
         return;
       }
 
@@ -489,16 +709,28 @@ function activate(context) {
     })
   );
 
-  // Command: Build Static HTML + JS
+  // Command: Build (all Lyn languages that support build)
   context.subscriptions.push(
     vscode.commands.registerCommand('lyn.build', async () => {
       const editor = vscode.window.activeTextEditor;
-      if (!editor || editor.document.languageId !== 'lyn') {
-        vscode.window.showInformationMessage('Open a .lyn file to build.');
+      if (!editor || !isLynLanguage(editor.document.languageId)) {
+        vscode.window.showInformationMessage('Open a Lyn file to build.');
         return;
       }
       if (editor.document.isDirty) {
         await editor.document.save();
+      }
+      const langId = editor.document.languageId;
+      if (langId !== 'lyn') {
+        const spec = LANGUAGES[langId];
+        const projRoot = findProjectRootPath(editor.document.uri.fsPath) || path.dirname(editor.document.uri.fsPath);
+        const cli = resolveMultiCli(langId, editor.document.uri);
+        const term = vscode.window.createTerminal({ name: `${spec.name} Build`, cwd: projRoot });
+        term.show(true);
+        const subcmd = (langId === 'lyng' || langId === 'lynz') ? ['build', '.'] : ['cache', '.'];
+        const cmdStr = [cli.cmd, ...cli.prefixArgs, ...subcmd].map((s) => (/\s/.test(s) ? `"${s}"` : s)).join(' ');
+        term.sendText(cmdStr);
+        return;
       }
       const root = findLynRoot(editor.document.uri);
       if (!root) {
@@ -528,10 +760,34 @@ function activate(context) {
     })
   );
 
-  // Command: Start Dev Server. A Laravel app runs `artisan lyn:serve`, anything else `lyn serve`; with the
-  // lyn-hmr binary installed both push changes to open pages the moment a file is saved.
+  // Command: Start Dev Server (supports all 8 Lyn languages)
   context.subscriptions.push(
     vscode.commands.registerCommand('lyn.serve', async () => {
+      const editor = vscode.window.activeTextEditor;
+      const langId = editor?.document?.languageId;
+      if (langId && NON_PHP_LANGUAGE_IDS.includes(langId)) {
+        const spec = LANGUAGES[langId];
+        const cfg = vscode.workspace.getConfiguration('lyn');
+        const host = String(cfg.get('serve.host', '127.0.0.1') || '127.0.0.1');
+        const port = Number(cfg.get('serve.port', spec.defaultPort)) || spec.defaultPort;
+        const projRoot = findProjectRootPath(editor.document.uri.fsPath)
+          || path.dirname(editor.document.uri.fsPath);
+        const cli = resolveMultiCli(langId, editor.document.uri);
+        const existing = vscode.window.terminals.find((t) => t.name === SERVER_TERMINAL);
+        if (existing) existing.dispose();
+        const term = vscode.window.createTerminal({ name: SERVER_TERMINAL, cwd: projRoot });
+        term.show(true);
+        const cmdStr = [cli.cmd, ...cli.prefixArgs, 'serve', '.', `--host=${host}`, `--port=${port}`]
+          .map((s) => (/\s/.test(s) ? `"${s}"` : s))
+          .join(' ');
+        term.sendText(cmdStr);
+        const url = browseUrl(host, port);
+        const choice = await vscode.window.showInformationMessage(`${spec.name} dev server starting on ${url}.`, 'Open in Browser', 'Open Studio', 'Open Admin');
+        if (choice === 'Open in Browser') vscode.env.openExternal(vscode.Uri.parse(url));
+        if (choice === 'Open Studio') vscode.env.openExternal(vscode.Uri.parse(`${url}/_lyn/studio`));
+        if (choice === 'Open Admin') vscode.env.openExternal(vscode.Uri.parse(`${url}/_lyn/admin`));
+        return;
+      }
       const prepared = prepareServe();
       if (!prepared) return;
       const { root, launch, label } = prepared;
@@ -551,6 +807,47 @@ function activate(context) {
       const reload = mode === 'push' ? 'changes pushed' : mode === 'poll' ? 'pages poll for changes' : 'hot reloading off';
       const choice = await vscode.window.showInformationMessage(`Lyn dev server on ${url}${label} (${reload}).`, 'Open in Browser');
       if (choice === 'Open in Browser') vscode.env.openExternal(vscode.Uri.parse(url));
+    })
+  );
+
+  // Multi-language utility commands: Check, List, Open Studio, Open Admin, Restart LSP
+  async function runCheckOrList(subcmd) {
+    const editor = vscode.window.activeTextEditor;
+    const doc = editor?.document;
+    const langId = doc && isLynLanguage(doc.languageId) ? doc.languageId : 'lyn';
+    const spec = LANGUAGES[langId];
+    const projRoot = (doc && doc.uri.scheme === 'file' && findProjectRootPath(doc.uri.fsPath))
+      || (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath)
+      || (doc && doc.uri.scheme === 'file' ? path.dirname(doc.uri.fsPath) : process.cwd());
+    output.clear();
+    output.show(true);
+    output.appendLine(`$ ${spec.cliName} ${subcmd} ${projRoot}\n`);
+    const res = await runMultiCli(langId, [subcmd, projRoot], doc?.uri, projRoot);
+    if (res.stdout) output.appendLine(res.stdout);
+    if (res.stderr) output.appendLine(res.stderr);
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('lyn.check', () => runCheckOrList('check')),
+    vscode.commands.registerCommand('lyn.list', () => runCheckOrList('list')),
+    vscode.commands.registerCommand('lyn.openStudio', () => {
+      const cfg = vscode.workspace.getConfiguration('lyn');
+      const url = browseUrl(String(cfg.get('serve.host', '127.0.0.1') || '127.0.0.1'), Number(cfg.get('serve.port', 8080)) || 8080);
+      vscode.env.openExternal(vscode.Uri.parse(`${url}/_lyn/studio`));
+    }),
+    vscode.commands.registerCommand('lyn.openAdmin', () => {
+      const cfg = vscode.workspace.getConfiguration('lyn');
+      const url = browseUrl(String(cfg.get('serve.host', '127.0.0.1') || '127.0.0.1'), Number(cfg.get('serve.port', 8080)) || 8080);
+      vscode.env.openExternal(vscode.Uri.parse(`${url}/_lyn/admin`));
+    }),
+    vscode.commands.registerCommand('lyn.restartLsp', async () => {
+      stopAllLspClients();
+      for (const doc of vscode.workspace.textDocuments) {
+        if (NON_PHP_LANGUAGE_IDS.includes(doc.languageId)) {
+          await syncMultiLangDoc(doc, 'open');
+        }
+      }
+      vscode.window.showInformationMessage('Lyn LSP language servers restarted.');
     })
   );
 
@@ -792,13 +1089,19 @@ function activate(context) {
             }
           }
 
-          // Suggest reactive event props inside tags
+          // Suggest reactive event props & RBAC permission attribute inside tags
           if (/\s+on[A-Za-z]*$/.test(linePrefix)) {
-            for (const ev of ['onClick', 'onInput', 'onChange', 'onSubmit', 'onKeyDown', 'onKeyUp', 'onFocus', 'onBlur', 'onMount']) {
+            for (const ev of JSX_EVENTS) {
               const item = new vscode.CompletionItem(ev, vscode.CompletionItemKind.Event);
               item.insertText = new vscode.SnippetString(`${ev}={(e) => $0}`);
               items.push(item);
             }
+          }
+          if (/\s+perm[A-Za-z]*$/.test(linePrefix)) {
+            const item = new vscode.CompletionItem('permission', vscode.CompletionItemKind.Property);
+            item.detail = 'Granular RBAC permission key';
+            item.insertText = new vscode.SnippetString('permission="${1:resource.action}"');
+            items.push(item);
           }
 
           return items;
@@ -806,7 +1109,208 @@ function activate(context) {
       },
       '<',
       'o',
+      'p',
       ':'
+    )
+  );
+
+  // ---------------------------------------------------------------------------
+  // Multi-Language Providers (Go, Rails, Perl, Python, Java, C#, Zig) via LSP 3.17 + fallbacks
+
+  const multiSelector = NON_PHP_LANGUAGE_IDS.map((language) => ({ language }));
+
+  context.subscriptions.push(
+    vscode.languages.registerDefinitionProvider(multiSelector, {
+      async provideDefinition(doc, pos) {
+        const client = await ensureLspClient(doc.languageId, doc.uri);
+        if (!client) return null;
+        const res = await client.request('textDocument/definition', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        const locs = Array.isArray(res) ? res : (res ? [res] : []);
+        if (locs.length > 0 && locs[0].uri) {
+          const r = locs[0].range || { start: { line: 0, character: 0 } };
+          return new vscode.Location(
+            vscode.Uri.parse(locs[0].uri),
+            new vscode.Position(Math.max(0, r.start.line || 0), Math.max(0, r.start.character || 0))
+          );
+        }
+        return null;
+      },
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider(multiSelector, {
+      async provideHover(doc, pos) {
+        const client = await ensureLspClient(doc.languageId, doc.uri);
+        if (client) {
+          const res = await client.request('textDocument/hover', {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (res && res.contents) {
+            const val = typeof res.contents === 'string'
+              ? res.contents
+              : Array.isArray(res.contents)
+                ? res.contents.map((c) => (typeof c === 'string' ? c : c.value || '')).join('\n\n')
+                : (res.contents.value || '');
+            if (val.trim()) return new vscode.Hover(new vscode.MarkdownString(val));
+          }
+        }
+        const range = doc.getWordRangeAtPosition(pos, /[A-Za-z_][A-Za-z0-9_]*/);
+        if (!range) return null;
+        const word = doc.getText(range);
+        if (SHARED_HOVERS[word]) {
+          const spec = LANGUAGES[doc.languageId];
+          const md = new vscode.MarkdownString();
+          md.appendMarkdown(`**${spec.name}** — \`${word}\`\n\n${SHARED_HOVERS[word]}`);
+          return new vscode.Hover(md, range);
+        }
+        return null;
+      },
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.languages.registerDocumentSymbolProvider(multiSelector, {
+      async provideDocumentSymbols(doc) {
+        const client = await ensureLspClient(doc.languageId, doc.uri);
+        if (client) {
+          const res = await client.request('textDocument/documentSymbol', {
+            textDocument: { uri: doc.uri.toString() },
+          });
+          if (Array.isArray(res) && res.length > 0) {
+            return res.map((s) => {
+              const r = s.range || s.location?.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } };
+              const sr = s.selectionRange || r;
+              const range = new vscode.Range(
+                new vscode.Position(Math.max(0, r.start.line || 0), Math.max(0, r.start.character || 0)),
+                new vscode.Position(Math.max(0, r.end.line || 0), Math.max(0, r.end.character || 0))
+              );
+              const selRange = new vscode.Range(
+                new vscode.Position(Math.max(0, sr.start.line || 0), Math.max(0, sr.start.character || 0)),
+                new vscode.Position(Math.max(0, sr.end.line || 0), Math.max(0, sr.end.character || 0))
+              );
+              return new vscode.DocumentSymbol(s.name || '', s.detail || '', mapLspSymbolKind(s.kind), range, selRange);
+            });
+          }
+        }
+        return extractSymbolsFallback(doc.languageId, doc.getText()).map((sym) => {
+          const line = Math.max(0, Math.min(doc.lineCount - 1, sym.line));
+          const range = new vscode.Range(line, 0, line, Math.max(1, doc.lineAt(line).text.length));
+          return new vscode.DocumentSymbol(
+            sym.name,
+            sym.params ? `(${sym.params})` : '',
+            sym.isComponent ? vscode.SymbolKind.Class : vscode.SymbolKind.Function,
+            range,
+            range
+          );
+        });
+      },
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.languages.registerCompletionItemProvider(
+      multiSelector,
+      {
+        async provideCompletionItems(doc, pos) {
+          const items = [];
+          const seen = new Set();
+          const pushUnique = (item) => {
+            const key = `${item.label}:${item.kind}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              items.push(item);
+            }
+          };
+
+          const client = await ensureLspClient(doc.languageId, doc.uri);
+          if (client) {
+            const res = await client.request('textDocument/completion', {
+              textDocument: { uri: doc.uri.toString() },
+              position: { line: pos.line, character: pos.character },
+            });
+            const list = Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []);
+            for (const c of list) {
+              const ci = new vscode.CompletionItem(c.label || '', mapLspCompletionKind(c.kind));
+              if (c.detail) ci.detail = c.detail;
+              if (c.documentation) {
+                ci.documentation = typeof c.documentation === 'string'
+                  ? c.documentation
+                  : new vscode.MarkdownString(c.documentation.value || '');
+              }
+              if (c.insertText) {
+                ci.insertText = c.insertTextFormat === 2
+                  ? new vscode.SnippetString(c.insertText)
+                  : c.insertText;
+              }
+              pushUnique(ci);
+            }
+          }
+
+          const spec = LANGUAGES[doc.languageId];
+          const linePrefix = doc.lineAt(pos.line).text.slice(0, pos.character);
+
+          // Language directives (//lyn:, @, [)
+          if (spec.directivePrefix === '//lyn:' && /\/\/lyn:[a-z]*$/.test(linePrefix)) {
+            for (const d of spec.directives) {
+              const ci = new vscode.CompletionItem(d.label, vscode.CompletionItemKind.Keyword);
+              ci.detail = d.detail;
+              ci.insertText = new vscode.SnippetString(d.insert);
+              pushUnique(ci);
+            }
+          } else if (spec.directivePrefix === '@' && /@[A-Za-z_]*$/.test(linePrefix)) {
+            for (const d of spec.directives) {
+              const ci = new vscode.CompletionItem(d.label, vscode.CompletionItemKind.Keyword);
+              ci.detail = d.detail;
+              ci.insertText = new vscode.SnippetString(d.insert);
+              pushUnique(ci);
+            }
+          } else if (spec.directivePrefix === '[' && /^\s*\[[A-Za-z_]*$/.test(linePrefix)) {
+            for (const d of spec.directives) {
+              const ci = new vscode.CompletionItem(d.label, vscode.CompletionItemKind.Keyword);
+              ci.detail = d.detail;
+              ci.insertText = new vscode.SnippetString(d.insert);
+              pushUnique(ci);
+            }
+          }
+
+          // Local capitalized <Component /> completions
+          if (/<[A-Za-z0-9_]*$/.test(linePrefix)) {
+            for (const sym of extractSymbolsFallback(doc.languageId, doc.getText())) {
+              if (!sym.isComponent) continue;
+              const ci = new vscode.CompletionItem(sym.name, vscode.CompletionItemKind.Class);
+              ci.detail = `${spec.name} Component (${sym.params})`;
+              ci.insertText = new vscode.SnippetString(`${sym.name}$0 />`);
+              pushUnique(ci);
+            }
+          }
+
+          // JSX event attributes & RBAC permission attribute
+          if (/\s+on[A-Za-z]*$/.test(linePrefix)) {
+            for (const ev of JSX_EVENTS) {
+              const ci = new vscode.CompletionItem(ev, vscode.CompletionItemKind.Event);
+              const closeSuffix = spec.arrowStyle.includes('{')
+                ? ' }'
+                : (spec.arrowStyle.startsWith('function(') ? ' end' : '');
+              ci.insertText = new vscode.SnippetString(`${ev}={${spec.arrowStyle}$0${closeSuffix}}`);
+              pushUnique(ci);
+            }
+          }
+          if (/\s+perm[A-Za-z]*$/.test(linePrefix)) {
+            const ci = new vscode.CompletionItem('permission', vscode.CompletionItemKind.Property);
+            ci.detail = 'Granular RBAC permission key';
+            ci.insertText = new vscode.SnippetString('permission="${1:resource.action}"');
+            pushUnique(ci);
+          }
+
+          return items;
+        },
+      },
+      '.', ':', '<', '@', '[', 'o', 'p'
     )
   );
 }
@@ -816,6 +1320,7 @@ function deactivate() {
     clearTimeout(timer);
   }
   pendingTimers.clear();
+  stopAllLspClients();
 }
 
 module.exports = {

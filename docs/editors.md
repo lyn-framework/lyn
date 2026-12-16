@@ -1,36 +1,36 @@
-# Editor support
+# Editor support (All 9 Lyn Languages)
 
-`editors/vscode` has syntax highlighting, snippets, live diagnostics on unsaved text that underline the exact
-spot of a compile error, go to definition for components and functions across files, and hovers with
-signatures and where things are declared. Files in a project (a `lyn.json` above them, or a Laravel app's
-`resources/lyn`) are checked against the whole project.
+The editor plugins in `editors/` support the **entire 9-language Lyn ecosystem**:
 
-Breakpoints can be set in `.lyn` files: `Lyn: Debug in Chrome` starts the dev server and opens the page in a
-browser VS Code debugs, and they stop in event handlers and in markup that updates in the browser (see
-[debugging in the browser](php-in-the-browser.md#debugging-in-the-browser)).
+- **Lyn PHP** (`.lyn`) — `php vendor/bin/lyn lsp`
+- **Lyn Go** (`.lyng`) — `lyn lsp`
+- **Lyn Rails** (`.lynr`) — `lynr lsp`
+- **Lyn Perl** (`.lynp`) — `lynp lsp`
+- **Lyn Python** (`.lynpy`) — `lynpy lsp`
+- **Lyn Java** (`.lynj`) — `lynj lsp`
+- **Lyn C#** (`.lyncs`) — `lyncs lsp`
+- **Lyn Lua** (`.lynl`) — `lynlua lsp`
+- **Lyn Zig** (`.lynz`) — `lynz lsp`
 
-## Language Server (`lyn lsp`)
+## Included Editor Plugins
 
-Lyn ships a standard **LSP 3.17** Language Server over JSON-RPC 2.0 stdio so **Neovim, Zed, Helix, Cursor, Emacs, and VS Code** get full `.lyn` IDE intelligence without Node.js:
+| Editor | Location | Highlights |
+| --- | --- | --- |
+| **VS Code / Cursor / Antigravity** | `editors/vscode/` | All 8 TextMate grammars, 16 light/dark SVG file icons, built-in LSP 3.17 stdio client, snippets, auto-closing JSX tags, Studio/Admin launchers, PHP Chrome debugging & pushed HMR |
+| **Neovim** | `editors/neovim/` | `ftdetect/lyn.lua` + `lua/lyn/init.lua` registering all 8 filetypes, Tree-sitter host highlighting, and native `vim.lsp.config` / `vim.lsp.start` |
+| **Helix** | `editors/helix/languages.toml` | All 8 languages + all 8 LSP servers |
+| **Zed** | `editors/zed/settings.json` | All 8 `file_types` mappings + all 8 LSP servers |
+| **Sublime Text** | `editors/sublime/LSP-lyn.sublime-settings` | Sublime LSP client config for all 8 languages |
 
-```bash
-php vendor/bin/lyn lsp
-```
+## Language Server (`<cli> lsp`)
 
-Capabilities provided:
-- **Live diagnostics**: compiler errors, JSX errors, and PHP syntax checks on unsaved buffers
-- **Context-aware completions**: `<Component />` tags, component prop names, JSX events (`onClick`, `onMount`, ...), `Page::*` reactive methods, Lyn builtins (`state`, `context`, `live`, `call`, `navigate`, `z_index`, `dispatch`, `job_progress`), project server functions, local variables, and ~80 browser-compiled PHP functions
-- **Rich Markdown hover cards**: typed signatures and file locations across the project
-- **Cross-file go-to-definition**: jump directly from `<Badge />` or `save_shift()` to its declaration in another `.lyn` file
-- **Document outline (`documentSymbol`)**: components, server functions, and `#[Route]` endpoints
+Every Lyn framework ships a standard zero-dependency **LSP 3.17** Language Server over JSON-RPC 2.0 stdio:
 
-Example Neovim (`nvim-lspconfig` / `vim.lsp.config`) setup:
+- **Live diagnostics** on unsaved buffers (`didOpen` / `didChange` / `didSave`)
+- **Context-aware completions**: `<Component />` tags, props, JSX events (`onClick`, `onInput`, `onMount`, `onDragStart`, `onDrop`), `permission="..."` RBAC attribute, directives/attributes, and reactive builtins (`state`, `context`, `live`, `call`, `navigate`, `isAllowed`/`is_allowed`, `z_index*`, `Page.*`)
+- **Rich Markdown hover cards** and **cross-file go-to-definition**
+- **Document outline (`documentSymbol`)**: components, pages, server RPCs, and route endpoints
 
-```lua
-vim.lsp.config('lyn', {
-  cmd = { 'php', 'vendor/bin/lyn', 'lsp' },
-  filetypes = { 'lyn' },
-  root_markers = { 'lyn.json', 'composer.json' },
-})
-vim.lsp.enable('lyn')
-```
+## PHP Chrome Breakpoints
+
+For `.lyn` files, breakpoints can be set directly in `.lyn` source: `Lyn: Debug in Chrome` starts the dev server and attaches Chrome DevTools via source maps (see [debugging in the browser](php-in-the-browser.md#debugging-in-the-browser)).

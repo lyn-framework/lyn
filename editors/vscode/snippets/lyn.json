@@ -158,5 +158,28 @@
       "\\$${1:modalZ} = state(z_index('${2|modal,drawer,popover,toast,tooltip,dropdown,overlay|}'));"
     ],
     "description": "Manage stacked z-index layers via Lyn's Z-Index manager"
+  },
+  "Lyn Admin Panel": {
+    "prefix": "padmin",
+    "body": [
+      "#[Route('/api/admin/${1:items}', method: '${2|GET,POST|}')]",
+      "#[Admin(group: '${3:Dashboard}', type: '${4|table,stats,log,detail,chart,form,action,import,toggle|}', title: '${5:Overview}', order: ${6:10})]",
+      "function ${7:adminItems}(${8}): array",
+      "{",
+      "\t${0:return ['items' => []];}",
+      "}"
+    ],
+    "description": "Expose an endpoint or RPC in /_lyn/admin with #[Admin]"
+  },
+  "Lyn Permission Object": {
+    "prefix": "pperm",
+    "body": [
+      "#[Permission('${1:items.manage}', label: '${2:Manage Items}', group: '${3:Items}')]",
+      "function ${4:manageItem}(${5}): ${6:array}",
+      "{",
+      "\t${0:return ['ok' => true];}",
+      "}"
+    ],
+    "description": "Declare a granular RBAC permission object with #[Permission]"
   }
 }

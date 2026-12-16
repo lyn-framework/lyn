@@ -228,7 +228,7 @@
       }
     },
     "state-hooks": {
-      "match": "\\b(state|useState|context|validate|env|config|csrf_token|csrf_field|route|url|redirect)(?=\\s*\\()",
+      "match": "\\b(state|useState|context|live|live_notify|call|navigate|dispatch|job_progress|isAllowed|is_allowed|z_index|z_index_next|z_index_current|z_index_release|z_index_configure|z_index_css_vars|validate|env|config|csrf_token|csrf_field|route|url|redirect)(?=\\s*\\()",
       "name": "support.function.builtin.lyn"
     },
     "php-keywords": {
@@ -500,6 +500,10 @@
         {
           "name": "entity.other.attribute-name.event.lyn",
           "match": "\\bon[A-Z][a-zA-Z0-9_]*\\b"
+        },
+        {
+          "name": "entity.other.attribute-name.permission.lyn",
+          "match": "\\bpermission\\b(?=\\s*=)"
         },
         {
           "name": "entity.other.attribute-name.lyn",

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1
+- Added full **Lyn Lua (`.lynl`)** support: Lua+JSX TextMate grammar (`-- @route`, `-- @admin`, `-- @permission`, `-- @param`), Lua comment/bracket configuration, light & dark SVG file icons, snippets (`luacomp`, `luascomp`, `lualive`, `luacall`, `luaroute`, `luaadmin`, `luaperm`), auto-closing JSX tags, and automatic `lynlua lsp` stdio attachment (total **9 languages** supported).
+
+## 0.8.0
+- Expanded into a unified **multi-language LynJSx extension** supporting all **8 Lyn languages**: Lyn PHP (`.lyn`), Lyn Go (`.lyng`), Lyn Rails (`.lynr`), Lyn Perl (`.lynp`), Lyn Python (`.lynpy`), Lyn Java (`.lynj`), Lyn C# (`.lyncs`), and Lyn Zig (`.lynz`).
+- Added 7 new TextMate grammars (`lyng`, `lynr`, `lynp`, `lynpy`, `lynj`, `lyncs`, `lynz`) and upgraded `lyn` for `#[Admin]`, `#[Permission]`, `isAllowed()`/`is_allowed()`, `permission="..."`, `live()`, `call()`, and `z_index*()`.
+- Added built-in zero-dependency **LSP 3.17 stdio client** connecting automatically to each language's CLI (`lyn`, `lynr`, `lynp`, `lynpy`, `lynj`, `lyncs`, `lynz` `lsp`) with workspace/sibling binary auto-detection and per-language `lyn.<lang>.binPath` settings.
+- Added 16 light/dark SVG file icons, per-language comment/bracket configs (`c-style` and `hash-comment`), auto-closing JSX tags, multi-language snippets, and `Lyn: Check Project`, `Lyn: List Pages, Endpoints & RPCs`, `Lyn: Open Lyn Studio`, `Lyn: Open Admin Console`, and `Lyn: Restart Language Servers` commands.
+
 ## 0.6.0
 - Added `DocumentSymbolProvider` outline & breadcrumb navigation (`Cmd+Shift+O` / `Ctrl+Shift+O`) for components, server functions, and endpoints.
 - Added autocomplete suggestions for `Page::title()`, `Page::meta()`, `Page::path()`, `onMount`, and `call()`.
