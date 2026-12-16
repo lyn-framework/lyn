@@ -114,7 +114,7 @@ Auth::defineGate('admin_workspace', static fn (?array $u): bool => $u !== null &
 
 // Authorize Realtime Live Channels (auto-watches matching SQLite tables)
 $authed = static fn (?array $u): bool => $u !== null;
-foreach (['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities'] as $ch) {
+foreach (['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities', '_lyn_job_progress'] as $ch) {
     Live::channel($ch, $authed);
 }
 // Job progress: only the user who started the job (jobs are dispatched with owner: their id)
