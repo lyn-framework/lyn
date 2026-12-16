@@ -35,7 +35,7 @@ vendor/bin/lyn serve
 
 ### 5. UI Library, Online Explorer & CRUD Generator
 - **Built-in UI Kit**: browse and install built-in components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) directly into your project.
-- **Online Component Explorer**: browse community components from `lyn-framework/components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
+- **Online Component Explorer**: browse community components from `lynjsx/php-components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
   - **Pinned to a commit**: a branch can move between the moment you look at a component and the moment you
     install it, so Lyn first resolves the branch to a commit SHA (GitHub's commits API) and reads every file at
     that commit. Listings and previews return it as `commit`; a SHA given in place of the branch is used as it
@@ -47,11 +47,11 @@ vendor/bin/lyn serve
         "lockfileVersion": 1,
         "components": {
             "ui/Components/StatusBadge.lyn": {
-                "repo": "lyn-framework/components",
+                "repo": "lynjsx/php-components",
                 "branch": "main",
                 "commit": "3f9c…",
                 "file": "components/Feedback/StatusBadge/component/StatusBadge.lyn",
-                "url": "https://raw.githubusercontent.com/lyn-framework/components/3f9c…/components/…/StatusBadge.lyn",
+                "url": "https://raw.githubusercontent.com/lynjsx/php-components/3f9c…/components/…/StatusBadge.lyn",
                 "sourceSha256": "…",
                 "sha256": "…",
                 "installedAt": "2026-12-16T10:00:00Z"

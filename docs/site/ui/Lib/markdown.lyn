@@ -3,7 +3,7 @@
 // Runs on the server only (no handler calls it), so it is plain PHP.
 namespace Docs\Ui\Lib;
 
-const REPO = 'https://github.com/lyn-framework/lyn';
+const REPO = 'https://github.com/lynjsx/lyn-php';
 
 /**
  * Where the site is served from: '' at a domain's root, '/lyn' on GitHub Pages (LYN_DOCS_BASE, set by export.php).

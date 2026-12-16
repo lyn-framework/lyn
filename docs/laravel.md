@@ -10,7 +10,7 @@ validation, Gates and Eloquent available.
 Lyn isn't on Packagist yet, so tell Composer where it is first:
 
 ```bash
-composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
+composer config repositories.lyn vcs https://github.com/lynjsx/lyn-php
 composer require lyn/lyn:^0.3
 ```
 

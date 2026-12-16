@@ -105,7 +105,7 @@ function loadRemoteComponents(): array
 {
     $cacheDir = repoRoot() . '/website/.lyn-cache';
     try {
-        return RemoteRegistry::list('lyn-framework/components', 'main', $cacheDir);
+        return RemoteRegistry::list('lynjsx/php-components', 'main', $cacheDir);
     } catch (\Throwable $e) {
         return ['items' => [], 'categories' => [], 'tags' => [], 'error' => $e->getMessage()];
     }
@@ -168,10 +168,10 @@ function resolveDocLink(string $target, string $currentFile): ?array
 
     $fullPath = repoRoot() . '/' . $resolved;
     if (is_dir($fullPath) || str_ends_with($pathPart, '/')) {
-        return ['href' => 'https://github.com/lyn-framework/lyn/tree/main/' . rtrim($resolved, '/') . $suffix, 'external' => true];
+        return ['href' => 'https://github.com/lynjsx/lyn-php/tree/main/' . rtrim($resolved, '/') . $suffix, 'external' => true];
     }
     if (is_file($fullPath)) {
-        return ['href' => 'https://github.com/lyn-framework/lyn/blob/main/' . $resolved . $suffix, 'external' => true];
+        return ['href' => 'https://github.com/lynjsx/lyn-php/blob/main/' . $resolved . $suffix, 'external' => true];
     }
     return null;
 }

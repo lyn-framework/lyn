@@ -41,4 +41,4 @@ Live site & interactive demos: [lynphp.com](https://lynphp.com/docs).
 - [DevTools extension](../devtools/README.md): a Lyn panel in the browser's DevTools, with a page's components, their state, server calls and errors.
 - [Benchmarks](../bench/README.md): the same page in Lyn, Blade and Livewire.
 - [Contributing](contributing.md): running the tests.
-- [Contributing to Lyn Components](contributing-components.md): packaging, documenting, and publishing UI components to `lyn-framework/components`.
+- [Contributing to Lyn Components](contributing-components.md): packaging, documenting, and publishing UI components to `lynjsx/php-components`.

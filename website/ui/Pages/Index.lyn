@@ -45,7 +45,7 @@ PHP;
                         <a class="btn" href="/docs/overview">Read the Docs →</a>
                         <a class="btn sec" href="/components">Browse Components</a>
                         <a class="btn sec" href="https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode" target="_blank" rel="noopener noreferrer">VS Code Ext ↗</a>
-                        <a class="btn sec" href="https://github.com/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+                        <a class="btn sec" href="https://github.com/lynjsx/lyn-php" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
                     </div>
                 </div>
                 <div>

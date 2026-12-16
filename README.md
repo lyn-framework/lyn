@@ -9,7 +9,7 @@ Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn
 - **Documentation & Cookbook**: https://lynphp.com/docs · https://lynphp.com/docs/snippets
 - **Packagist**: `composer require lyn-framework/lyn`
 - **VS Code Extension**: [lyn-framework.lyn-vscode](https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode)
-- **Community Components**: https://github.com/lyn-framework/components
+- **Community Components**: https://github.com/lynjsx/php-components
 
 ```php
 <?php
