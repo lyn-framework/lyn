@@ -35,6 +35,19 @@ function CoreAttrs(): mixed
     </div>;
 }
 
+function CoreOrder(): mixed
+{
+    $m = state(['b' => 'B', 10 => 'Ten', 2 => 'Two']);
+    return <div>
+        <ul>{array_map(fn($v) => <li>{$v}</li>, $m)}</ul>
+        <p class="keys">{implode(',', array_keys($m))}</p>
+        <p class="json">{json_encode($m)}</p>
+        <button class="add" onClick={() => { $m[1] = 'One'; $m['z'] = 'Z'; }}>add</button>
+        <button class="again" onClick={() => { unset($m[10]); $m[10] = 'Ten again'; }}>again</button>
+        <button class="push" onClick={() => { $m[] = 'next'; }}>push</button>
+    </div>;
+}
+
 function CoreMount(): mixed
 {
     $log = state([]);
@@ -202,6 +215,26 @@ PHP;
               return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, results }) };
             };
         JS],
+        'CoreOrder' => [<<<'JS'
+            // A PHP array keeps its keys in the order they were added; a JS object would list 2 and 10 first
+            const items = () => $$('li').map((li) => li.textContent).join(',');
+            const state = () => document.querySelector('script[data-pe-state]').textContent;
+            assert.ok(state().includes('{"b":"B","10":"Ten","2":"Two"}'), 'the server sends the keys in their order');
+            assert.strictEqual(items(), 'B,Ten,Two');
+            assert.strictEqual($('p.keys').textContent, 'b,10,2');
+            $('button.add').click();
+            await settle();
+            assert.strictEqual($('p.keys').textContent, 'b,10,2,1,z', 'new keys go last, integer or not');
+            assert.strictEqual(items(), 'B,Ten,Two,One,Z');
+            assert.strictEqual($('p.json').textContent, '{"b":"B","10":"Ten","2":"Two","1":"One","z":"Z"}');
+            $('button.again').click();
+            await settle();
+            assert.strictEqual($('p.keys').textContent, 'b,2,1,z,10', 'a key unset and set again goes last');
+            $('button.push').click();
+            await settle();
+            assert.strictEqual($('p.keys').textContent, 'b,2,1,z,10,11');
+            assert.strictEqual(items(), 'B,Two,One,Z,Ten again,next');
+        JS, ''],
         'CoreAttrs' => [<<<'JS'
             const label = $('label');
             assert.strictEqual(label.getAttribute('for'), 'a', 'htmlFor is the for attribute');
@@ -222,7 +255,7 @@ PHP;
             assert.strictEqual($('input').checked, false);
             assert.strictEqual($('input').disabled, false);
             assert.strictEqual($('p').getAttribute('style'), 'top:1px', 'a style string');
-            assert.strictEqual($('p').getAttribute('class'), 'n a', 'a class map: the keys whose values are true, values of numeric keys');
+            assert.strictEqual($('p').getAttribute('class'), 'a n', 'a class map: the keys whose values are true, values of numeric keys, in the array order, as the server writes them');
             assert.strictEqual($('p').childNodes.length, 0, 'html={null} empties the element');
             $('button[class="last"]').click();
             await settle();
@@ -628,9 +661,10 @@ PHP;
      */
     private function testPhpSemantics(string $nodeBin, string $dir): void
     {
-        // [1 => 2, 0 => 1] is left out: JavaScript objects put integer keys in order, so it can't come across
+        // (read in the browser with php.parseJson(), which keeps [1 => 2, 0 => 1] in its order)
         $values = [null, true, false, 0, 1, -1, 2, 1.5, 0.1, '', '0', '1', '-1', 'abc', ' 12', '12 ', '12abc', '1e3', '1000',
-            '.5', '0.5', 'a', 'b', '10', '9', [], [1, 2], [2, 1], ['a' => 1], ['b' => 1], ['a' => 2], [1, [2]], [1, [3]]];
+            '.5', '0.5', 'a', 'b', '10', '9', [], [1, 2], [2, 1], ['a' => 1], ['b' => 1], ['a' => 2], [1, [2]], [1, [3]],
+            [1 => 2, 0 => 1], [0 => 1, 1 => 2], ['b' => 1, 10 => 2], [10 => 2, 'b' => 1]];
         $pairs = [];
         foreach ($values as $i => $a) {
             foreach ($values as $j => $b) {
@@ -661,7 +695,7 @@ PHP;
         const assert = require('assert');
         require(RUNTIME);
         const php = globalThis.__pe.php;
-        const { values, pairs, single, floats, intvals } = require(DATA);
+        const { values, pairs, single, floats, intvals } = php.parseJson(require('fs').readFileSync(DATA, 'utf8'));
         const show = (v) => JSON.stringify(v);
 
         for (const [i, j, eq, cmp, same] of pairs) {
@@ -705,6 +739,33 @@ PHP;
         assert.deepStrictEqual([php.cmp(5, '+'), php.cmp('+', 5), php.cmp(-Infinity, 'abc'), php.cmp('abc', -Infinity)], [1, -1, -1, 1]);
         assert.strictEqual(php.bool({}), false);
         assert.strictEqual(php.bool({ a: 1 }), true);
+
+        // JSON in and out keeps each object's keys in the order the text has them (JSON.parse would file '10' and
+        // '2' first). Keys that start with \u0000 (how parseJson() marks integer ones) come through as they are.
+        const text = '{"b":1,"10":2,"2":{"9":"x","1":"y"},"\\u0000z":3,"\\u00007":4,"s":"\\"5\\": no","l":[{"3":0,"1":0}]}';
+        const parsed = php.parseJson(text);
+        assert.deepStrictEqual(php.keys(parsed), ['b', 10, 2, '\u0000z', '\u00007', 's', 'l']);
+        assert.deepStrictEqual(php.keys(parsed[2]), [9, 1]);
+        assert.deepStrictEqual(php.keys(parsed.l[0]), [3, 1]);
+        assert.strictEqual(parsed.s, '"5": no');
+        assert.strictEqual(php.json(parsed), text);
+        assert.deepStrictEqual(php.parseJson('{"a":1,"b":[1,2]}'), { a: 1, b: [1, 2] });
+        assert.deepStrictEqual(php.keys(php.parseJson('{"__proto__":1,"5":2,"x":3}')), ['__proto__', 5, 'x']);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(php.parseJson('{"__proto__":{"5":1,"1":2}}'), '__proto__'), true);
+        assert.strictEqual({}.polluted, undefined);
+        // A map's order survives copies, unset() and keys set again; a list unset() leaves keeps its next key
+        const m = php.lit([['b', 1], [10, 2], [2, 3]]);
+        assert.deepStrictEqual(php.keys(php.copy(m)), ['b', 10, 2]);
+        assert.deepStrictEqual(php.keys(php.add(m, { 0: 9 })), ['b', 10, 2, 0]);
+        php.unset(m, 10);
+        php.setKey(m, 10, 4);
+        assert.deepStrictEqual(php.keys(m), ['b', 2, 10]);
+        const l = php.unset([1, 2, 3], 2);
+        assert.deepStrictEqual(php.keys(php.append(l, 4)), [0, 1, 3]);
+        assert.deepStrictEqual(php.lit([[null, 'a'], ['k', 'b'], [null, 'c']]), { 0: 'a', k: 'b', 1: 'c' });
+        assert.deepStrictEqual(php.lit([[0, 'a'], ['1', 'b']]), ['a', 'b'], 'keys 0, 1... in order are a list');
+        assert.deepStrictEqual(php.keys(php.lit([[true, 'a'], ['', 'b'], [2.7, 'c'], ['08', 'd'], [-3, 'e'], [null, 'f']])), [1, '', 2, '08', -3, 3]);
+        assert.deepStrictEqual([null, false, '10', '-10', '010', 1.9, '1.9'].map(php.castKey), ['', 0, 10, -10, '010', 1, '1.9']);
 
         // Conversions compiled casts use
         assert.deepStrictEqual(php.toArray(null), []);
@@ -782,7 +843,8 @@ PHP;
         const keep = [1, 2];
         assert.strictEqual(php.unset(keep, 'x'), keep, 'a key a list does not have');
         assert.strictEqual(php.unset(keep, 5), keep);
-        assert.deepStrictEqual(php.unset([1, 2], 1), [1], 'the last item: still a list');
+        const left = php.unset([1, 2], 1);
+        assert.deepStrictEqual([left, php.keys(left), php.nextIndex(left)], [{ 0: 1 }, [0], 2], 'the last item: a list in all but name, whose next key is still 2');
         assert.deepStrictEqual(php.unset([1, 2, 3], 0), { 1: 2, 2: 3 }, 'another item: a map');
         assert.deepStrictEqual(php.unset({ a: 1, b: 2 }, 'a'), { b: 2 });
 

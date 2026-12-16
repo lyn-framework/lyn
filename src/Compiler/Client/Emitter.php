@@ -1120,32 +1120,60 @@ final class Emitter
             }
             return '[' . implode(', ', $parts) . ']';
         }
+        // A JS object literal lists integer keys first, in ascending order: it is used when the keys are known and
+        // already in that order (as ['id' => 1, 'name' => 'x']). Any other literal (keys out of that order, computed
+        // keys, ...$spread) is built in its order by php.lit(), with PHP's key casts and renumbering.
+        $pairs = [];
+        $static = [];
+        $natural = true;
         $nextIndex = 0;
+        $lastInt = -1;
+        $seenInts = [];
+        $seenString = false;
         foreach ($n['items'] as $item) {
             [$value] = $this->expr($item['x'], $scope);
             if ($item['spread']) {
-                $parts[] = '...' . $value;
-                continue;
-            }
-            if ($item['key'] === null) {
-                $parts[] = self::json((string) $nextIndex++) . ': ' . $value;
+                $pairs[] = '...__pe.php.spread(' . $value . ')';
+                $natural = false;
                 continue;
             }
             $key = $item['key'];
-            if ($key['k'] === 'str') {
-                $parts[] = self::json($key['v']) . ': ' . $value;
-                if (ctype_digit($key['v'])) {
-                    $nextIndex = max($nextIndex, (int) $key['v'] + 1);
+            $int = null;
+            $string = null;
+            if ($key === null) {
+                $int = $nextIndex;
+            } elseif (($key['k'] === 'str' || $key['k'] === 'num') && preg_match('/^(0|[1-9]\d{0,17})$/', (string) $key['v'])) {
+                $int = (int) $key['v'];
+            } elseif ($key['k'] === 'str') {
+                $string = $key['v'];
+            }
+            if ($int !== null) {
+                $nextIndex = max($nextIndex, $int + 1);
+                if (!isset($seenInts[$int]) && ($seenString || $int <= $lastInt)) {
+                    $natural = false; // (a key given again keeps its first place, in JS too)
                 }
-            } elseif ($key['k'] === 'num' && ctype_digit($key['v'])) {
-                $parts[] = self::json($key['v']) . ': ' . $value;
-                $nextIndex = max($nextIndex, (int) $key['v'] + 1);
+                $seenInts[$int] = true;
+                $lastInt = max($lastInt, $int);
+                $static[] = self::json((string) $int) . ': ' . $value;
+                $pairs[] = '[' . ($key === null ? 'null' : $int) . ', ' . $value . ']';
+            } elseif ($string !== null) {
+                // a string key such as '-5' or '1.5' JS keeps in its place, as PHP does
+                $seenString = true;
+                if ($string === '__proto__') {
+                    $natural = false; // in a JS object literal it would set the prototype
+                }
+                $static[] = self::json($string) . ': ' . $value;
+                $pairs[] = '[' . self::json($string) . ', ' . $value . ']';
             } else {
                 [$keyJs] = $this->expr($key, $scope);
-                $parts[] = '[' . $keyJs . ']: ' . $value;
+                $natural = false;
+                $pairs[] = '[' . $keyJs . ', ' . $value . ']';
             }
         }
-        return '{' . implode(', ', $parts) . '}';
+        if (!$natural) {
+            return '__pe.php.lit([' . implode(', ', $pairs) . '])';
+        }
+        return '{' . implode(', ', $static) . '}';
     }
 
     /** @return array{0: string, 1: string} */
@@ -1439,7 +1467,8 @@ final class Emitter
      */
     private function readKey(string $obj, string $key, array $index, bool $opt): string
     {
-        $literal = $index['k'] === 'num'
+        // (a float literal is cast to its integer part, as PHP casts the key: through php.at)
+        $literal = ($index['k'] === 'num' && preg_match('/^\d+$/', (string) $index['v']))
             || ($index['k'] === 'str' && !in_array($index['v'], self::OBJECT_KEYS, true));
         if ($literal) {
             return $obj . ($opt ? '?.' : '') . '[' . $key . ']';
@@ -1610,7 +1639,9 @@ final class Emitter
             case '>':
             case '<=':
             case '>=':
-                if (($lt === 'num' || $n['l']['k'] === 'num') || ($rt === 'num' || $n['r']['k'] === 'num')) {
+                // JS's own < only when both sides are numbers: PHP compares null, bools, arrays and non-numeric
+                // strings with a number its own way (null < -1, 'a' > 1)
+                if (($lt === 'num' || $n['l']['k'] === 'num') && ($rt === 'num' || $n['r']['k'] === 'num')) {
                     return ["({$l} {$op} {$r})", 'bool'];
                 }
                 return ["(__pe.php.cmp({$l}, {$r}) {$op} 0)", 'bool'];

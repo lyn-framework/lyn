@@ -63,6 +63,7 @@ PHP;
           status: r.status,
           headers: r.noHeaders ? undefined : { get: (k) => (k === 'ETag' ? r.etag || null : null) },
           json: async () => r.body,
+          text: async () => JSON.stringify(r.body),
         });
         global.fetch = async (url, opts) => {
           if (url.startsWith('/_lyn/live')) {

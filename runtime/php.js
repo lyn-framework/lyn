@@ -4,7 +4,7 @@
 // dist/php.json, where Lyn\Runtime\BrowserFunctions picks them from, so keep this file's shape: helpers as
 // `function name(...)` blocks, then one `name(...) { ... },` entry per function in the returned object, at the
 // indentation used here.
-(({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, setKey, toNumber, typeName, utf8Length, valuesOf }) => {
+(({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, setKey, toNumber, typeName, utf8Length, valuesOf, ownKeys, delKey, nextIndex, castKey, toJson, parseJson, isIntNumber, ORDER, NEXT }) => {
   function phpRound(value, precision) {
     const p = precision || 0;
     const m = Math.pow(10, p);
@@ -43,7 +43,7 @@
 
   // Makes arr (changed in place, for sort() and the like) hold values with keys 0, 1, 2...: a list, or a map
   // that is one in all but name. A map's entries in rest come after them, with their string keys and their
-  // integer keys numbered on, as array_shift() and array_unshift() renumber them.
+  // integer keys numbered on, as array_shift() and array_unshift() renumber them. Its order and next key start over.
   function relist(arr, values, rest = []) {
     if (Array.isArray(arr)) {
       arr.length = 0;
@@ -51,9 +51,18 @@
       return;
     }
     for (const k of Object.keys(arr)) delete arr[k];
+    const r = raw(arr);
+    delete r[ORDER];
+    delete r[NEXT];
     let i = 0;
-    for (; i < values.length; i++) arr[i] = values[i];
+    for (; i < values.length; i++) setKey(arr, i, values[i]);
     for (const [k, v] of rest) setKey(arr, typeof k === 'number' ? i++ : k, v);
+  }
+
+  /** Entries with their integer keys numbered 0, 1, 2... and their string keys kept, as array_slice() gives them. */
+  function renumber(entries) {
+    let i = 0;
+    return entries.map(([k, v]) => [typeof k === 'number' ? i++ : k, v]);
   }
 
   function zState() {
@@ -316,19 +325,28 @@
     // --- types and JSON
     json_encode(v, flags) {
       const f = flags || 0;
-      // A closure is an object with no properties to PHP: {}
-      let s = JSON.stringify(v === undefined ? null : v, (_, x) => (typeof x === 'function' ? {} : x), (f & 128) ? 4 : undefined);
+      const forceObject = (f & 16) !== 0;
+      // A closure is an object with no properties to PHP: {}. A map with keys 0, 1, 2..., in that order, is a list.
+      const replacer = (_, x) => {
+        if (typeof x === 'function') return {};
+        if (x === null || typeof x !== 'object') return x;
+        const r = raw(x);
+        if (forceObject && Array.isArray(r)) return Object.assign({}, r);
+        if (!forceObject && isPlainObject(r) && keysOf(r).every((k, i) => k === i)) return valuesOf(r);
+        return x;
+      };
+      let s = toJson(v === undefined ? null : v, (f & 128) ? 4 : undefined, replacer);
       if (!(f & 64)) s = s.replace(/\//g, '\\/');
       if (!(f & 256)) s = s.replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
       return s;
     },
     json_decode(s) {
-      try { return JSON.parse(php.strval(s)); } catch (_) { return null; }
+      try { return parseJson(php.strval(s)); } catch (_) { return null; }
     },
     is_numeric(v) { return typeof v === 'number' || isNumericString(v); },
     is_string(v) { return typeof v === 'string'; },
-    is_int(v) { return typeof v === 'number' && Number.isInteger(v); },
-    is_float(v) { return typeof v === 'number' && !Number.isInteger(v); },
+    is_int(v) { return typeof v === 'number' && isIntNumber(v); },
+    is_float(v) { return typeof v === 'number' && !isIntNumber(v); },
     is_bool(v) { return typeof v === 'boolean'; },
     is_array(v) { return isArrayLike(v); },
     is_null(v) { return v === null || v === undefined; },
@@ -394,16 +412,13 @@
     },
     array_keys(arr) { return keysOf(arr); },
     array_merge(...arrays) {
-      if (arrays.every((a) => Array.isArray(a))) return [].concat(...arrays.map(valuesOf));
+      if (arrays.every((a) => Array.isArray(raw(a)))) return [].concat(...arrays.map(valuesOf));
       const out = {};
       let next = 0;
       for (const a of arrays) {
-        for (const [k, v] of entriesOf(a)) {
-          if (typeof k === 'number') out[next++] = v;
-          else setKey(out, k, v);
-        }
+        for (const [k, v] of entriesOf(a)) setKey(out, typeof k === 'number' ? next++ : k, v);
       }
-      return fromEntries(Object.keys(out).map((k) => [/^(0|[1-9]\d*)$/.test(k) ? Number(k) : k, out[k]]), true);
+      return fromEntries(entriesOf(out), true);
     },
     array_slice(arr, offset, length, preserveKeys) {
       const e = entriesOf(arr);
@@ -415,14 +430,11 @@
         end = l < 0 ? e.length + l : start + l;
       }
       const part = e.slice(start, Math.max(start, end));
-      const keep = preserveKeys || part.some(([k]) => typeof k === 'string');
-      if (!keep) return part.map(([, v]) => v);
-      return fromEntries(part.map(([k, v]) => [k, v]), true);
+      return fromEntries(preserveKeys ? part : renumber(part), true);
     },
     array_reverse(arr, preserveKeys) {
       const e = entriesOf(arr).reverse();
-      if (Array.isArray(arr) && !preserveKeys) return e.map(([, v]) => v);
-      return fromEntries(e, true);
+      return fromEntries(preserveKeys ? e : renumber(e), true);
     },
     array_sum(arr) { return valuesOf(arr).reduce((a, v) => a + toNumber(v, '+'), 0); },
     array_product(arr) { return valuesOf(arr).reduce((a, v) => a * toNumber(v, '*'), 1); },
@@ -445,7 +457,17 @@
     in_array(needle, arr, strict) { return php.array_search(needle, arr, strict) !== false; },
     array_key_exists(key, arr) {
       if (!isArrayLike(arr)) throw new TypeError('array_key_exists(): Argument #2 ($array) must be of type array, ' + typeName(arr) + ' given');
-      return Object.prototype.hasOwnProperty.call(arr, String(key));
+      const k = String(castKey(key));
+      return Object.prototype.hasOwnProperty.call(arr, k) && !(k === 'length' && Array.isArray(raw(arr)));
+    },
+    array_count_values(arr) {
+      const out = {};
+      for (const v of valuesOf(arr)) {
+        if (typeof v !== 'string' && !(typeof v === 'number' && isIntNumber(v))) continue; // PHP warns and skips the rest
+        const k = castKey(v);
+        setKey(out, k, (Object.prototype.hasOwnProperty.call(out, k) ? out[k] : 0) + 1);
+      }
+      return fromEntries(entriesOf(out), true);
     },
     array_column(rows, column, indexKey) {
       const useIndex = indexKey !== undefined && indexKey !== null;
@@ -489,13 +511,13 @@
       return fromEntries(kept, true);
     },
     array_flip(arr) {
-      return fromEntries(entriesOf(arr).map(([k, v]) => [/^(0|-?[1-9]\d*)$/.test(String(v)) ? Number(v) : v, k]), true);
+      return fromEntries(entriesOf(arr).map(([k, v]) => [castKey(v), k]), true);
     },
     array_combine(keys, values) {
       const k = valuesOf(keys);
       const v = valuesOf(values);
       if (k.length !== v.length) throw new Error('array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements');
-      return fromEntries(k.map((key, i) => [/^(0|-?[1-9]\d*)$/.test(String(key)) ? Number(key) : php.strval(key), v[i]]), true);
+      return fromEntries(k.map((key, i) => [castKey(php.strval(key)), v[i]]), true);
     },
     array_key_first(arr) { const k = keysOf(arr); return k.length ? k[0] : null; },
     array_key_last(arr) { const k = keysOf(arr); return k.length ? k[k.length - 1] : null; },
@@ -518,10 +540,10 @@
     },
     array_push(arr, ...values) {
       if (Array.isArray(arr)) return arr.push(...values);
-      if (isPlainObject(arr)) {
+      if (isPlainObject(raw(arr))) {
         for (const v of values) {
-          const ints = Object.keys(arr).filter((k) => /^(0|-?[1-9]\d*)$/.test(k)).map(Number);
-          arr[ints.length ? Math.max(...ints) + 1 : 0] = v;
+          const next = nextIndex(arr);
+          if (raw(arr) === arr) setKey(arr, next, v); else arr[next] = v;
         }
         return Object.keys(arr).length;
       }
@@ -529,7 +551,17 @@
     },
     array_pop(arr) {
       if (Array.isArray(arr)) { const v = arr.pop(); return v === undefined ? null : v; }
-      if (isPlainObject(arr)) { const keys = Object.keys(arr); if (!keys.length) return null; const k = keys[keys.length - 1]; const v = arr[k]; delete arr[k]; return v; }
+      if (isPlainObject(raw(arr))) {
+        const keys = ownKeys(raw(arr));
+        if (!keys.length) return null;
+        const k = keys[keys.length - 1];
+        const v = arr[k];
+        // PHP gives the popped key out again only when it was the last one given
+        const next = nextIndex(arr);
+        Object.defineProperty(raw(arr), NEXT, { value: /^(0|-?[1-9]\d*)$/.test(k) && Number(k) === next - 1 ? next - 1 : next, writable: true, configurable: true });
+        if (raw(arr) === arr) delKey(arr, k); else delete arr[k];
+        return v;
+      }
       throw new TypeError('array_pop(): Argument #1 ($array) must be of type array, ' + typeName(arr) + ' given');
     },
     array_shift(arr) {
