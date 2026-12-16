@@ -186,6 +186,36 @@ func TestStreamAndProxy(t *testing.T) {
 	}
 }
 
+// PHP trusts X-Forwarded-For from the binary as the client's address (Lyn Studio is localhost-only), so a
+// client must not be able to set it: what PHP gets is only the address the connection came from.
+func TestProxyForwardsOnlyTheClientAddress(t *testing.T) {
+	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Join(r.Header.Values("X-Forwarded-For"), "|"))
+	}))
+	defer php.Close()
+	target, _ := url.Parse(php.URL)
+	front := httptest.NewServer(proxy(target))
+	defer front.Close()
+
+	for _, spoofed := range []string{"", "127.0.0.1", "203.0.113.7, 127.0.0.1"} {
+		req, _ := http.NewRequest("GET", front.URL+"/_lyn/studio", nil)
+		if spoofed != "" {
+			req.Header.Set("X-Forwarded-For", spoofed)
+			req.Header.Add("X-Forwarded-For", "::1")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		// The test's client connects from 127.0.0.1: that, alone, is what PHP must see
+		if string(body) != "127.0.0.1" {
+			t.Fatalf("sent X-Forwarded-For %q, PHP got %q", spoofed, body)
+		}
+	}
+}
+
 func hubClients(h *Hub) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

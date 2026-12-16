@@ -12,12 +12,15 @@ use Lyn\Db\Schema;
 use Lyn\Db\Table;
 use Lyn\Runtime\RpcError;
 
+require_once __DIR__ . '/TestDb.php';
+
+/** On SQLite, or on the server LYN_TEST_DB_DSN names (tests/TestDb.php). */
 final class OrmTest
 {
     public function run(): void
     {
         Db::reset();
-        Db::connect('sqlite::memory:');
+        TestDb::open();
         Db::enableQueryLog(true);
 
         // Setup schema
@@ -200,6 +203,7 @@ final class OrmTest
             @unlink($tmpModels . '/Invoice.php');
             @rmdir($tmpModels);
             Db::reset();
+            TestDb::close();
         }
     }
 }

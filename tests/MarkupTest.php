@@ -132,7 +132,7 @@ final class MarkupTest
                 . '<label for="i" class="l">Tom &amp; &quot;Jerry&quot; &lt;3</label>'
                 . '<textarea>a &lt; b</textarea>'
                 . '<select><option value="1">One</option><option value="2" selected>Two</option></select>'
-                . '<p><i>raw</i></p>'
+                . '<p data-pe-html><i>raw</i></p>'
                 . '<style>a > b { color: red }</style>'
                 . '<ul><li data-id="1">one &amp; &lt;two&gt;</li><li data-id="2">2</li></ul>'
                 . 'frag 1 2.5    12x&lt;'

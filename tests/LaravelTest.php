@@ -103,6 +103,7 @@ final class LaravelTest
         Assert::same([true, false], $r['debugScripts'], 'components\' code for debugging: LYN_DEBUG, or lyn.assets.debug');
         Assert::same(['/resources/lyn' => 'App\Ui'], $r['sources'], 'source folders that do not exist are left out');
         Assert::same(['Lyn\Laravel\Http\InjectAssets'], $r['middleware'], 'the middleware is pushed onto the kernel');
+        Assert::true($r['rateLimitDir'], "#[RateLimit] buckets under the app's storage/framework");
         Assert::same(['optimize' => 'lyn:cache', 'clear' => 'lyn:clear', 'key' => 'lyn'], $r['optimizes'], 'part of php artisan optimize');
         Assert::same(['lyn.php'], $r['published']);
         Assert::same([

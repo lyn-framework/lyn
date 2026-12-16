@@ -12,12 +12,15 @@ use Lyn\Db\Schema;
 use Lyn\Db\Table;
 use RuntimeException;
 
+require_once __DIR__ . '/TestDb.php';
+
+/** On SQLite, or on the server LYN_TEST_DB_DSN names (tests/TestDb.php); the WAL part is SQLite's own. */
 final class DbAndMigrationsTest
 {
     public function run(): void
     {
         Db::reset();
-        Db::connect('sqlite::memory:');
+        TestDb::open();
         Db::enableQueryLog(true);
 
         // 1. Schema creation & introspection
@@ -108,6 +111,19 @@ final class DbAndMigrationsTest
 
         // 7. Query log recorded queries
         Assert::true(count(Db::queryLog()) > 5, 'query log captures queries');
+
+        // PHP booleans are bound as 1 and 0: PDO binds false as '', which MySQL's strict mode and PostgreSQL refuse
+        db('users')->insert(['name' => 'Flag', 'email' => 'flag@example.com', 'score' => false]);
+        $log = Db::queryLog();
+        Assert::same(['Flag', 'flag@example.com', 0], end($log)['bindings'], 'false bound as 0');
+        Assert::same(1, db('users')->where('score', false)->count(), 'where(col, false)');
+        db('users')->where('email', 'flag@example.com')->update(['score' => true]);
+        Assert::same(1, (int) db('users')->where('email', 'flag@example.com')->value('score'), 'true bound as 1');
+        db('users')->where('email', 'flag@example.com')->delete();
+
+        // count() with groupBy() and no select(): one row per group, not SELECT * (refused by PostgreSQL and MySQL 8)
+        Assert::same(2, db('users')->where('score', '<', 50)->groupBy('score')->count(), 'groupBy count');
+        Assert::same(4, db('users')->groupBy('email')->count(), 'groupBy count, all rows distinct');
 
         // 8. Migrator: PHP + SQL migrations, batches, rollback, status
         $migDir = sys_get_temp_dir() . '/lyn_mig_' . bin2hex(random_bytes(4));
@@ -226,6 +242,34 @@ PHP);
                 $myTable->json('meta');
                 Assert::contains('`id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY', $myTable->toSql()[0]);
                 Assert::contains('`meta` JSON NOT NULL', $myTable->toSql()[0]);
+                // MySQL 8 has no CREATE INDEX IF NOT EXISTS: indexes go inside CREATE TABLE
+                $myTable->string('email');
+                $myTable->unique('email');
+                $myTable->index(['meta_id', 'email']);
+                $mySqls = $myTable->toSql(ifNotExists: true);
+                Assert::same(1, count($mySqls), 'one statement for MySQL');
+                Assert::contains('UNIQUE INDEX `orders_email_uniq` (`email`)', $mySqls[0]);
+                Assert::contains('INDEX `orders_meta_id_email_idx` (`meta_id`, `email`)', $mySqls[0]);
+                Assert::true(!str_contains($mySqls[0], 'INDEX IF NOT EXISTS'));
+                Assert::contains('CREATE INDEX IF NOT EXISTS', implode("\n", (function () { $t = new Table('orders', 'pg'); $t->id(); $t->index('id'); return $t->toSql(); })()), 'PostgreSQL keeps its own form');
+
+                // A foreign key from an integer() column to an id() column: InnoDB wants the same type on both sides
+                $fkTable = new Table('comments', 'my');
+                $fkTable->id();
+                $fkTable->integer('post_id');
+                $fkTable->integer('votes');
+                $fkTable->foreign('post_id', 'posts');
+                Assert::contains('`post_id` BIGINT UNSIGNED NOT NULL', $fkTable->toSql()[0], 'FK column matches id() on MySQL');
+                Assert::contains('`votes` INTEGER NOT NULL', $fkTable->toSql()[0], 'other integer columns stay INTEGER');
+                $pgFk = new Table('comments', 'pg');
+                $pgFk->integer('post_id');
+                $pgFk->foreign('post_id', 'posts');
+                Assert::contains('"post_id" INTEGER NOT NULL', $pgFk->toSql()[0], 'PostgreSQL accepts INTEGER -> BIGINT keys');
+
+                // sharedLock(): MariaDB has no FOR SHARE
+                Assert::same('SELECT * FROM `orders` WHERE `id` = ? LOCK IN SHARE MODE', Db::table('orders', 'my')->where('id', 1)->sharedLock()->toSql()[0]);
+                Assert::same('SELECT * FROM "orders" WHERE "id" = ? FOR SHARE', Db::table('orders', 'pg')->where('id', 1)->sharedLock()->toSql()[0]);
+                Assert::same('SELECT * FROM `orders` WHERE `id` = ? FOR UPDATE', Db::table('orders', 'my')->where('id', 1)->lockForUpdate()->toSql()[0]);
             } finally {
                 Db::reset();
                 @unlink($dbFile);
@@ -237,6 +281,7 @@ PHP);
             @unlink($migDir . '/002_create_tags.sql');
             @rmdir($migDir);
             Db::reset();
+            TestDb::close();
         }
     }
 }

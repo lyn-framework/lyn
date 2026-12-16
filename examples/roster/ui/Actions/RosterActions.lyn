@@ -865,7 +865,7 @@ function get_analytics(string $week = ''): array
         ];
     }
 
-    $jobs = Queue::recentProgress(8);
+    $jobs = my_recent_jobs(8);
 
     return [
         'week' => $roster['week'],
@@ -887,7 +887,7 @@ function dispatch_auto_schedule(string $week): array
     $jobId = dispatch('auto_schedule_week', [
         'week' => $monday,
         'actor' => (string) $actor['name'],
-    ], queue: 'default');
+    ], queue: 'default', owner: $actor['id']);
     return ['jobId' => $jobId, 'week' => $monday];
 }
 
@@ -898,7 +898,7 @@ function dispatch_payroll_export(string $week): array
     $jobId = dispatch('export_payroll_csv', [
         'week' => $monday,
         'actor' => (string) $actor['name'],
-    ], queue: 'default');
+    ], queue: 'default', owner: $actor['id']);
     return ['jobId' => $jobId, 'week' => $monday];
 }
 
@@ -912,5 +912,31 @@ function process_queued_jobs(int $max = 5): array
     while ($processed < $max && Queue::workNext('default')) {
         $processed++;
     }
-    return ['processed' => $processed, 'recent' => Queue::recentProgress(5)];
+    return ['processed' => $processed, 'recent' => my_recent_jobs(5)];
+}
+
+/**
+ * The signed-in user's recent background jobs: progress rows hold messages and results (download links), so
+ * nobody sees another user's.
+ *
+ * @return list<array<string, mixed>>
+ */
+function my_recent_jobs(int $limit): array
+{
+    $recent = Queue::recentProgress($limit * 5);
+    $me = current_persona()['id'] ?? null;
+    if ($me === null) {
+        return [];
+    }
+    $mine = array_filter($recent, static fn (array $j): bool => Queue::isOwner((int) $j['jobId'], $me));
+    return array_slice(array_values($mine), 0, $limit);
+}
+
+/** Whether job $jobId was started by the signed-in user. */
+function owns_job(int $jobId): bool
+{
+    // The signed-in user's id, as the job's owner was recorded (Auth::id() only reads the session, and this
+    // demo also signs in a default persona without one)
+    $me = current_persona()['id'] ?? null;
+    return $me !== null && Queue::isOwner($jobId, $me);
 }

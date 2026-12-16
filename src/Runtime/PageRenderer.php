@@ -48,6 +48,10 @@ final class PageRenderer
 
         $safeTitle = Html::escape($title);
         $rpcMeta = '<meta name="lyn-rpc" content="' . Html::escape($rpcPath) . '">';
+        if (\Lyn\Permissions::isActive()) {
+            $permsJson = json_encode(\Lyn\Permissions::effectivePermissions(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '[]';
+            $rpcMeta .= "\n    " . '<meta name="lyn-permissions" content="' . Html::escape($permsJson) . '">';
+        }
 
         return <<<HTML
 <!DOCTYPE html>

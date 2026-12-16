@@ -15,7 +15,13 @@ use RuntimeException;
  * using HS256 JWT authorization and issues scoped subscriber JWTs so browsers connect
  * directly via native `EventSource` with zero PHP worker blocking.
  *
- * Optionally pairs with a fallback TransportInterface (or in-memory ring) for `since()` cursor reads.
+ * Browsers get events from the hub, and the hub's own history serves `Last-Event-ID` when they reconnect.
+ * This class keeps no shared state, so under PHP-FPM:
+ *  - Cursor ids are time-based (milliseconds * 1000 plus a random step), so ids from different requests and
+ *    workers still increase over time and can be compared, and each update gets a unique Mercure id.
+ *  - `since()` and `prune()` only see events published by the current PHP process. The `/_lyn/live`
+ *    polling fallback therefore returns the hub URL but no events; if you need polling to work without the
+ *    hub, use `RedisTransport`.
  */
 final class MercureTransport implements TransportInterface
 {
@@ -25,6 +31,7 @@ final class MercureTransport implements TransportInterface
     /** @var ?Closure(string, array<string, string>, string): array{status: int, body: string} */
     private ?Closure $httpSender;
 
+    /** The last cursor id this process handed out, so ids from one process always increase */
     private int $seq = 0;
 
     /** @var list<array{id: int, channel: string, event: string, payload: mixed, createdAt: int}> */
@@ -69,7 +76,7 @@ final class MercureTransport implements TransportInterface
     public function publish(string $channel, string $event, mixed $payload = null, ?int $now = null): int
     {
         $ts = $now ?? time();
-        $id = ++$this->seq;
+        $id = $this->nextId();
         $record = [
             'id' => $id,
             'channel' => $channel,
@@ -91,7 +98,9 @@ final class MercureTransport implements TransportInterface
         $fields = [
             'topic' => $topic,
             'data' => json_encode($record, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
-            'id' => (string) $id,
+            // The SSE id the hub sends and resumes from: the cursor plus random bits, so two workers that
+            // publish in the same millisecond still give the hub distinct ids
+            'id' => $id . '-' . bin2hex(random_bytes(4)),
         ];
         if ($this->privateUpdates) {
             $fields['private'] = 'on';
@@ -110,9 +119,28 @@ final class MercureTransport implements TransportInterface
         return $id;
     }
 
+    /**
+     * Time-based, like the ids: an event published from now on, in any process, gets a higher id. A page
+     * rendered with this cursor therefore doesn't replay older events.
+     */
     public function latestCursor(): int
     {
+        // Minus one: an event published later in this same millisecond gets exactly clockId()
+        return max($this->seq, self::clockId() - 1);
+    }
+
+    private function nextId(): int
+    {
+        // A random step within the millisecond, so two workers publishing in the same millisecond rarely
+        // hand out the same cursor
+        $this->seq = max($this->seq + 1, self::clockId() + random_int(0, 999));
         return $this->seq;
+    }
+
+    /** Milliseconds since the epoch * 1000: room for 1000 ids per millisecond, and below 2^53 (JS numbers) until 2255 */
+    private static function clockId(): int
+    {
+        return (int) floor(microtime(true) * 1000) * 1000;
     }
 
     public function since(array $channels, int $afterId = 0, int $limit = 50): array

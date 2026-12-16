@@ -101,15 +101,14 @@ Prevent sensitive server values (API keys, internal tenant secrets, admin flags)
 ```php
 use Lyn\Context;
 
-// 1. Server-only: throws if any component tries to bind it via context('stripe_secret')
-Context::set('stripe_secret', env('STRIPE_SECRET'));
-Context::serverOnly('stripe_secret');
+// 1. Server-only: readable in PHP, but a component's context('stripe_secret') throws
+Context::set('stripe_secret', env('STRIPE_SECRET'), serverOnly: true);
 
-// 2. Allowlist specific components (supports namespace prefixes)
-Context::allow('admin_metrics', ['App\\Ui\\Pages\\Admin\\']);
+// 2. Allowlist specific components (supports `*` wildcards)
+Context::set('admin_metrics', $metrics, allow: ['App\\Ui\\Pages\\Admin\\*']);
 
-// 3. Dynamic runtime guard per component
-Context::guard('billing_summary', fn (string $component): bool => Auth::can('billing'));
+// 3. Dynamic runtime guard per component: access only when it returns true
+Context::set('billing_summary', $summary, guard: fn (?string $component): bool => Auth::can('billing'));
 
 // 4. Strict mode: deny every undeclared context key by default
 Context::strict(true);
@@ -117,7 +116,8 @@ Context::strict(true);
 
 | Policy | Behavior |
 | --- | --- |
-| `Context::serverOnly($key)` | Readable via `Context::get()` in PHP, blocked from browser `context()` bindings |
-| `Context::allow($key, $components)` | Only listed components or namespace prefixes may read `$key` via `context()` |
-| `Context::guard($key, $fn)` | Calls `$fn(string $componentName): bool` before exposing `$key` |
+| `serverOnly: true` | Readable via `Context::get()` in PHP, blocked from browser `context()` bindings |
+| `allow: [...]` | Only listed components (or `*` patterns) may read the key via `context()` |
+| `guard: $fn` | Calls `$fn(?string $componentName)` before exposing the key; only `true` allows (`null`, a user array or `1` deny) |
+| `readonly: true` | A component that assigns to the variable it bound with `context()` fails to compile |
 | `Context::strict(true)` | Requires every `context()` key to be explicitly registered via `set()` or `define()` |

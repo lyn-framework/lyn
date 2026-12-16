@@ -248,7 +248,8 @@ final class ModelQuery
     public function paginate(int $perPage = 15, int $page = 1): array
     {
         $perPage = max(1, min(1000, $perPage));
-        $page = max(1, $page);
+        // A page past PHP_INT_MAX / perPage would overflow the offset to a float (a TypeError), e.g. ?page=9223372036854775807
+        $page = max(1, min($page, intdiv(PHP_INT_MAX, $perPage)));
         $total = $this->count();
         $lastPage = max(1, (int) ceil($total / $perPage));
         $items = $this->limit($perPage)->offset(($page - 1) * $perPage)->get();
@@ -319,8 +320,10 @@ final class ModelQuery
 
         $sample = $models[0];
         foreach ($grouped as $name => $nested) {
-            if (!method_exists($sample, $name)) {
-                throw new InvalidArgumentException("Unknown relation '{$name}' on " . $this->modelClass);
+            // Checked before calling: with() names can come from a request (?include=), and calling first
+            // would let 'delete' delete the row before the type check below
+            if (!($this->modelClass)::isRelationMethod($name)) {
+                throw new InvalidArgumentException("Unknown relation '{$name}' on {$this->modelClass}: relation methods must declare a " . Relation::class . ' return type');
             }
             $relation = $sample->{$name}();
             if (!$relation instanceof Relation) {

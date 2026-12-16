@@ -63,7 +63,8 @@ final class Context
     }
 
     /**
-     * @param (callable(?string $component): bool)|null $guard runtime permission check
+     * @param (callable(?string $component): bool)|null $guard runtime permission check: access only when it
+     *        returns true (anything else, null included, denies)
      * @param list<string> $allow component FQN allow-list (supports `*` wildcards, e.g. 'App\Ui\Admin\*')
      */
     public static function set(
@@ -90,7 +91,8 @@ final class Context
      * (register them once, at boot); the computed values reset between requests.
      *
      * @param Closure(): mixed $resolver
-     * @param (callable(?string $component): bool)|null $guard runtime permission check
+     * @param (callable(?string $component): bool)|null $guard runtime permission check: access only when it
+     *        returns true (anything else, null included, denies)
      * @param list<string> $allow component FQN allow-list (supports `*` wildcards)
      */
     public static function define(
@@ -149,16 +151,7 @@ final class Context
                 return false;
             }
         }
-        if ($policy['guard'] !== null) {
-            $ref = new \ReflectionFunction($policy['guard']);
-            $ok = $ref->getNumberOfParameters() > 0
-                ? ($policy['guard'])($component)
-                : ($policy['guard'])();
-            if ($ok === false) {
-                return false;
-            }
-        }
-        return true;
+        return $policy['guard'] === null || self::runGuard($policy['guard'], $component) === true;
     }
 
     /**
@@ -180,14 +173,23 @@ final class Context
             throw new RpcError("Component <{$component}> is not allowed to access context '{$key}'", 403);
         }
         if ($policy['guard'] !== null) {
-            $ref = new \ReflectionFunction($policy['guard']);
-            $ok = $ref->getNumberOfParameters() > 0
-                ? ($policy['guard'])($component)
-                : ($policy['guard'])();
-            if ($ok === false) {
-                throw new RpcError("Access to context '{$key}' is forbidden", 403);
+            $ok = self::runGuard($policy['guard'], $component);
+            if ($ok !== true) {
+                // A guard that returns a user, null or 1 is almost always a mistake: say so instead of guessing
+                $why = is_bool($ok) ? '' : ' (its guard must return true or false, not ' . get_debug_type($ok) . ')';
+                throw new RpcError("Access to context '{$key}' is forbidden{$why}", 403);
             }
         }
+    }
+
+    /**
+     * Runs a guard. Access is allowed only when it returns exactly true: a guard like fn () => Auth::user()
+     * returns null for guests, and treating anything but false as "allowed" would let them in.
+     */
+    private static function runGuard(Closure $guard, ?string $component): mixed
+    {
+        $ref = new \ReflectionFunction($guard);
+        return $ref->getNumberOfParameters() > 0 ? $guard($component) : $guard();
     }
 
     public static function isReadonly(string $key): bool

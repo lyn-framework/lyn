@@ -156,8 +156,9 @@ if (!function_exists('dispatch')) {
         int $maxAttempts = 3,
         ?string $uniqueKey = null,
         int $priority = 0,
+        int|string|null $owner = null,
     ): int {
-        return \Lyn\Queue\Queue::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority);
+        return \Lyn\Queue\Queue::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority, owner: $owner);
     }
 }
 
@@ -171,5 +172,26 @@ if (!function_exists('job_progress')) {
     function job_progress(int $jobId, ?string $connection = null): ?array
     {
         return \Lyn\Queue\Queue::progress($jobId, $connection);
+    }
+}
+
+if (!function_exists('is_allowed')) {
+    /**
+     * Returns true when the current (or given) user holds the specified granular Permission Object key.
+     * Supports OR lists ('tasks.edit|tasks.manage') and wildcards ('*', 'tasks.*').
+     */
+    function is_allowed(string $permission, mixed $user = null): bool
+    {
+        return \Lyn\Permissions::allowed($permission, $user);
+    }
+}
+
+if (!function_exists('isAllowed')) {
+    /**
+     * CamelCase alias for is_allowed(): checks whether the current (or given) user holds $permission.
+     */
+    function isAllowed(string $permission, mixed $user = null): bool
+    {
+        return \Lyn\Permissions::allowed($permission, $user);
     }
 }

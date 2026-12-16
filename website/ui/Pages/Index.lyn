@@ -5,6 +5,7 @@ namespace LynSite\Ui\Pages;
 use Lyn\Runtime\RawHtml;
 use function LynSite\Ui\Components\InteractiveDemo;
 use function LynSite\Ui\Lib\highlightCode;
+use function LynSite\Ui\Lib\lynVersion;
 
 function Index(): mixed
 {
@@ -35,7 +36,7 @@ PHP;
                 <div>
                     <h1>Full-Stack PHP 8.2+.<br />Zero Dependencies.</h1>
                     <p class="lead">
-                        Write reactive <code>.lyn</code> UI components with zero <code>async</code>/<code>await</code>, <code>call()</code> with live upload progress, <code>live()</code> realtime DB/Redis/Mercure subscriptions, durable queues, cron schedules, S3/R2 storage, Mailer, OAuth 2.0, ActiveRecord ORM, and built-in LSP + E2E testing — in pure PHP with no Node.js.
+                        Write reactive <code>.lyn</code> UI components with zero <code>async</code>/<code>await</code>, <code>call()</code> with live upload progress, <code>live()</code> realtime DB/Redis/Mercure subscriptions, durable queues, cron schedules, S3/R2 storage, Mailer, OAuth 2.0, ActiveRecord ORM, a built-in <code>/_lyn/admin</code> Console with CSV import &amp; Granular RBAC Permission Objects, and LSP + E2E testing — in pure PHP with no Node.js.
                     </p>
                     <div class="install-box">
                         <span class="prompt">$</span>
@@ -43,6 +44,8 @@ PHP;
                     </div>
                     <div class="cta-row">
                         <a class="btn" href="/docs/overview">Read the Docs →</a>
+                        <a class="btn sec" href="/docs/admin">Admin &amp; RBAC</a>
+                        <a class="btn sec" href="/llms.txt">llms.txt ({lynVersion()})</a>
                         <a class="btn sec" href="/components">Browse Components</a>
                         <a class="btn sec" href="https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode" target="_blank" rel="noopener noreferrer">VS Code Ext ↗</a>
                         <a class="btn sec" href="https://github.com/lynjsx/lyn-php" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -69,7 +72,7 @@ PHP;
                     </div>
                     <div>
                         <h3 style="margin:0 0 6px;font-size:15px">3. Complete Production Stack</h3>
-                        <p>Ships with multi-engine SQL + ActiveRecord ORM, Redis/Mercure <code>live()</code>, durable queues, cron scheduler, multipart S3/R2 uploads, SMTP/API Mailer, OAuth 2.0 PKCE, <code>lyn lsp</code>, E2E browser testing, and <strong>Lyn Studio</strong>.</p>
+                        <p>Ships with multi-engine SQL + ActiveRecord ORM, Redis/Mercure <code>live()</code>, durable queues, cron scheduler, multipart S3/R2 uploads, SMTP/API Mailer, OAuth 2.0 PKCE, <code>/_lyn/admin</code> + Granular RBAC, <code>lyn lsp</code>, E2E browser testing, and <strong>Lyn Studio</strong>.</p>
                     </div>
                 </div>
             </section>
@@ -108,16 +111,16 @@ PHP;
                     <p>Typed <code>UploadedFile</code> validation, local signed URLs &amp; pure-PHP AWS SigV4 <code>S3Disk</code> (S3/R2/MinIO), plus <code>Mailer</code> over SMTP/Resend/Postmark/Mailgun with queued <code>.lyn</code> HTML templates.</p>
                 </div>
                 <div class="card">
-                    <h3>Auth, OAuth 2.0 PKCE &amp; Microservices</h3>
-                    <p>Encrypted sessions, CSRF, <code>#[Auth]</code>, <code>#[RateLimit]</code>, zero-dep OAuth 2.0 (GitHub, Google, Discord, Microsoft, OIDC), and <code>#[Service]</code> <code>--split</code> microservice workers.</p>
+                    <h3>Auth, OAuth 2.0 &amp; Granular RBAC</h3>
+                    <p>Encrypted sessions, CSRF, <code>#[Auth]</code>, <code>#[RateLimit]</code>, OAuth 2.0 PKCE, and Permission Objects via <code>&lt;div permission=&quot;key&quot;&gt;</code>, <code>#[Permission]</code>, and <code>isAllowed()</code> / <code>is_allowed()</code> managed through Roles &amp; User Groups.</p>
                 </div>
                 <div class="card">
-                    <h3>Built-in LSP 3.17 &amp; VS Code Ext</h3>
-                    <p>First-class language server (<code>lyn lsp</code>) for Neovim, Zed, Helix, PhpStorm, and VS Code (<code>lyn-framework.lyn-vscode</code>) with live diagnostics, hover, completions, outline, and jump-to-definition.</p>
+                    <h3>Built-in <code>/_lyn/admin</code> Console</h3>
+                    <p>Auto-discovers <code>#[Admin]</code> endpoints into tabbed dashboards, data tables, KPI cards, charts, audit logs, interactive CSV Import, Role &amp; Group RBAC management, and built-in sign-in. <a href="/docs/admin">Read Admin &amp; RBAC docs →</a></p>
                 </div>
                 <div class="card">
-                    <h3>Lyn Studio &amp; Browser E2E Testing</h3>
-                    <p>Inspect SQL, RPC, queues, and auth in <code>/_lyn/studio</code>, and ship with confidence using built-in <code>AppTester</code> HTTP assertions and headless Chrome <code>BrowserSession</code> E2E tests.</p>
+                    <h3>Lyn Studio, LSP 3.17 &amp; E2E Testing</h3>
+                    <p>Inspect SQL, RPC, queues, and auth in <code>/_lyn/studio</code>, get full IDE support via <code>lyn lsp</code> + VS Code ext, and ship with <code>AppTester</code> HTTP assertions &amp; headless Chrome <code>BrowserSession</code> tests.</p>
                 </div>
             </section>
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Mail;
 
+use Lyn\Config\Env;
 use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
 use RuntimeException;
@@ -86,8 +87,27 @@ final class Mailer
     public static function send(Message $message): string
     {
         $prepared = self::applyDefaults($message);
-        $transport = self::$transport ?? new LogTransport();
+        $transport = self::$transport ?? self::fallbackTransport();
         return $transport->send($prepared);
+    }
+
+    /**
+     * Used when no transport was configured. In development the whole message goes to the PHP error log,
+     * so a sign-up or reset link can be copied from there. A production server must not quietly write
+     * reset links and other secrets to its log instead of sending them, so it fails loudly; and where
+     * APP_ENV doesn't say which one this is, only the envelope (recipients, subject) is logged.
+     */
+    private static function fallbackTransport(): TransportInterface
+    {
+        $env = strtolower(trim((string) Env::get('APP_ENV', '')));
+        if (in_array($env, ['production', 'prod'], true)) {
+            throw new RuntimeException(
+                'No mailer is configured, so the email was not sent. Call Mailer::useSmtp(), useResend(), usePostmark() '
+                . 'or useMailgun() in bootstrap.php (or Mailer::useLog() to write mail to a file on purpose).'
+            );
+        }
+        $dev = in_array($env, ['local', 'dev', 'development', 'testing', 'test'], true);
+        return new LogTransport(summaryOnly: !$dev);
     }
 
     /**

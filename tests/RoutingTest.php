@@ -199,6 +199,34 @@ final class RoutingTest
         Assert::same([301, '/blog/hello'], [$old->status, $old->headers['Location']], 'Page::redirect()');
         $slash = $app->handle('GET', '/blog/?page=2');
         Assert::same([308, '/blog?page=2'], [$slash->status, $slash->headers['Location']], 'one URL per page');
+
+        // The redirect stays on this site: browsers read a Location of '//evil.com' (or '/\evil.com') as
+        // another site, and parse_url() read '//a//evil.com/' as host 'a', path '//evil.com/'
+        $canonical = [
+            '//a//evil.com/' => '/a/evil.com',
+            '//evil.com/' => '/evil.com',
+            '//evil.com' => '/evil.com',
+            '///evil.com//?next=1' => '/evil.com?next=1',
+            '/\\evil.com/' => '/%5Cevil.com',
+            '/\\/evil.com' => '/%5C/evil.com',
+            '///' => '/',
+            '/blog//?page=2' => '/blog?page=2',
+            '//about-us' => '/about-us',
+            '/about-us/#top' => '/about-us',
+        ];
+        foreach ($canonical as $uri => $location) {
+            $moved = $app->handle('GET', $uri);
+            Assert::same([308, $location], [$moved->status, $moved->headers['Location'] ?? null], "{$uri} redirects to its one URL");
+            Assert::true(!preg_match('#^/[/\\\\]#', $location), "{$uri}'s Location can't leave the site");
+        }
+        // '//x/admin' was routed as '/admin' (a front proxy guarding /admin sees /x/admin): now it isn't served
+        $smuggled = $app->handle('GET', '//x/about-us');
+        Assert::same([308, '/x/about-us'], [$smuggled->status, $smuggled->headers['Location'] ?? null], "'//x/about-us' isn't served as '/about-us'");
+        Assert::same(404, $app->handle('GET', '/x/about-us')->status, 'and where it points is not that page');
+        Assert::same(200, $app->handle('GET', 'http://localhost/about-us')->status, 'an absolute-form target still routes by its path');
+        Assert::same('/a/', \Lyn\Http\Request::pathOf('/a/?x=1'), 'Request::pathOf drops the query');
+        Assert::same('//a//evil.com/', (new \Lyn\Http\Request('GET', '//a//evil.com/?x'))->path, 'and keeps the path as the browser sent it');
+        Assert::same('/', \Lyn\Http\Request::pathOf(''));
         Assert::contains('<title>Blog, page 2</title>', $app->handle('GET', '/blog?page=2')->body);
 
         $head = $app->handle('HEAD', '/');

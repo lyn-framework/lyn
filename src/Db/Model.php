@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Lyn\Db;
 
 use JsonSerializable;
+use LogicException;
+use ReflectionMethod;
+use ReflectionNamedType;
 use RuntimeException;
 
 /**
@@ -29,8 +32,12 @@ abstract class Model implements JsonSerializable
     /** @var list<string> allow-list for mass assignment (if non-empty, takes precedence over $guarded) */
     protected static array $fillable = [];
 
-    /** @var list<string> block-list for mass assignment when $fillable is empty */
-    protected static array $guarded = ['id'];
+    /**
+     * @var list<string> block-list for mass assignment when $fillable is empty. The default '*' blocks every
+     * column, so a model that lists nothing can't be filled from request data by accident: fill() throws until
+     * the model lists its $fillable columns (or sets $guarded = [] to accept every column).
+     */
+    protected static array $guarded = ['*'];
 
     /** @var list<string> columns excluded from toArray() and JSON output (e.g. ['password']) */
     protected static array $hidden = [];
@@ -41,6 +48,9 @@ abstract class Model implements JsonSerializable
     protected static bool $timestamps = true;
     protected static bool $softDeletes = false;
     protected static string $deletedAtColumn = 'deleted_at';
+
+    /** @var array<string, bool> "Class::method" => whether reading it as a property may call it */
+    private static array $relationMethods = [];
 
     /** @var array<string, mixed> raw stored attributes */
     private array $attributes = [];
@@ -265,6 +275,12 @@ abstract class Model implements JsonSerializable
      */
     public function fill(array $attributes): static
     {
+        if ($attributes !== [] && static::isTotallyGuarded()) {
+            // Silently dropping everything would save empty rows; saying so points at the missing $fillable
+            $first = (string) array_key_first($attributes);
+            throw new LogicException(static::class . " blocks mass assignment of '{$first}': it lists no \$fillable columns. "
+                . 'List the columns users may set in $fillable, or set $guarded = [] to accept every column.');
+        }
         foreach ($attributes as $key => $value) {
             if ($this->isFillable((string) $key)) {
                 $this->setAttribute((string) $key, $value);
@@ -275,10 +291,28 @@ abstract class Model implements JsonSerializable
 
     public function isFillable(string $key): bool
     {
+        // Only plain column names: the query builder trims names and SQLite and MySQL ignore case, so
+        // ' is_admin' or 'IS_ADMIN' would otherwise write the guarded is_admin column under another spelling
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $key) !== 1) {
+            return false;
+        }
         if (static::$fillable !== []) {
             return in_array($key, static::$fillable, true);
         }
-        return !in_array($key, static::$guarded, true);
+        $lower = strtolower($key);
+        foreach (static::$guarded as $guard) {
+            $guard = strtolower(trim((string) $guard));
+            if ($guard === '*' || $guard === $lower) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** True when mass assignment can't set any column: no $fillable list and '*' in $guarded. */
+    public static function isTotallyGuarded(): bool
+    {
+        return static::$fillable === [] && in_array('*', array_map(static fn (mixed $g): string => trim((string) $g), static::$guarded), true);
     }
 
     public function setAttribute(string $key, mixed $value): void
@@ -294,7 +328,7 @@ abstract class Model implements JsonSerializable
         if (array_key_exists($key, $this->relations)) {
             return $this->relations[$key];
         }
-        if (method_exists($this, $key)) {
+        if (static::isRelationMethod($key)) {
             $res = $this->{$key}();
             if ($res instanceof Relation) {
                 $loaded = $res->getResults();
@@ -303,6 +337,29 @@ abstract class Model implements JsonSerializable
             }
         }
         return null;
+    }
+
+    /**
+     * Whether $name is a relationship method: one declared to return a Relation. `$model->{$name}` and
+     * `with($name)` call only these, so a name taken from a request can't reach delete(), save() or any other
+     * public method. The return type is read without calling the method.
+     */
+    public static function isRelationMethod(string $name): bool
+    {
+        if ($name === '' || !method_exists(static::class, $name)) {
+            return false; // not cached, so made-up names from requests don't grow the cache
+        }
+        $cacheKey = static::class . '::' . strtolower($name);
+        if (!isset(self::$relationMethods[$cacheKey])) {
+            $method = new ReflectionMethod(static::class, $name);
+            $type = $method->getReturnType();
+            self::$relationMethods[$cacheKey] = !$method->isStatic()
+                && $method->getNumberOfRequiredParameters() === 0
+                && $type instanceof ReflectionNamedType
+                && !$type->isBuiltin()
+                && is_a($type->getName(), Relation::class, true);
+        }
+        return self::$relationMethods[$cacheKey];
     }
 
     public function __get(string $name): mixed
@@ -649,11 +706,20 @@ abstract class Model implements JsonSerializable
         return match (strtolower(static::$casts[$key])) {
             'int', 'integer' => (int) $value,
             'float', 'double', 'real' => (float) $value,
-            'bool', 'boolean' => (bool) (is_string($value) ? ($value !== '0' && strtolower($value) !== 'false' && $value !== '') : $value),
+            'bool', 'boolean' => self::toBool($value),
             'string' => (string) $value,
             'array', 'json' => is_array($value) ? $value : (json_decode((string) $value, true) ?? []),
             default => $value,
         };
+    }
+
+    /** Form values arrive as strings, where 'false', 'off' and 'no' mean false even though PHP reads them as true. */
+    private static function toBool(mixed $value): bool
+    {
+        if (is_string($value)) {
+            return !in_array(strtolower(trim($value)), ['', '0', 'false', 'off', 'no'], true);
+        }
+        return (bool) $value;
     }
 
     private function serializeForStorage(string $key, mixed $value): mixed
@@ -662,7 +728,7 @@ abstract class Model implements JsonSerializable
             return $value;
         }
         return match (strtolower(static::$casts[$key])) {
-            'bool', 'boolean' => $value ? 1 : 0,
+            'bool', 'boolean' => self::toBool($value) ? 1 : 0,
             'array', 'json' => is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             default => $value,
         };

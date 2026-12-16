@@ -64,6 +64,19 @@ final class TestingHarnessTest
                 ->assertHeader('Content-Type', 'text/csv')
                 ->assertSee('Employee,Department,Role');
 
+            // A job belongs to the manager who started it: its page, progress channel and download are theirs
+            $manager = Auth::user();
+            Assert::same((string) $manager['id'], Queue::ownerOf($jobId), 'the export is dispatched with its owner');
+            $t->get("/jobs/{$jobId}")->assertOk()->assertSee("Job #{$jobId}");
+            Assert::true(Live::canSubscribe("job:{$jobId}", $manager), 'the owner may follow the job');
+            Assert::same($jobId, $t->rpc('Roster\\Ui\\Actions\\process_queued_jobs', [1])->assertRpcOk()->rpcResult()['recent'][0]['jobId'] ?? null);
+            $t->actingAs(['id' => 99, 'name' => 'Other Manager', 'role' => 'manager']);
+            $t->get("/jobs/{$jobId}")->assertNotFound();
+            $t->get("/api/payroll/{$jobId}/download")->assertNotFound();
+            Assert::true(!Live::canSubscribe("job:{$jobId}", ['id' => 99]), "another user can't follow it");
+            Assert::same([], $t->rpc('Roster\\Ui\\Actions\\process_queued_jobs', [1])->assertRpcOk()->rpcResult()['recent'], "nor see it in the recent jobs");
+            $t->guest();
+
             // Invalid credentials return RPC error
             $t->rpc('Roster\\Ui\\Actions\\sign_in_employee', ['elena@shiftgrid.io', 'badpass'])
                 ->assertRpcError('failed');

@@ -2,11 +2,10 @@
 
 **Reclaiming Old Glory of PHP.** A zero-dependency full-stack PHP 8.2+ framework for interactive web apps — no JavaScript framework, no bundler, and **no Node.js required**.
 
-Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), zero `async`/`await` (server RPCs auto-await and `call()` tracks external requests & file upload `$progress`), realtime `live()` database subscriptions (DB, APCu, Redis Streams/PubSub, Mercure, SSE), durable background job queues with live progress tracking, multipart uploads & S3/R2 storage, Mailer, Cron Scheduler, OAuth 2.0 PKCE, `--split` microservices, ActiveRecord ORM, a built-in LSP 3.17 server (`lyn lsp`), headless E2E testing (`AppTester` & `BrowserSession`), and **Lyn Studio**.
+Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), zero `async`/`await` (server RPCs auto-await and `call()` tracks external requests & file upload `$progress`), realtime `live()` database subscriptions (DB, APCu, Redis Streams/PubSub, Mercure, SSE), durable background job queues with live progress tracking, multipart uploads & S3/R2 storage, Mailer, Cron Scheduler, OAuth 2.0 PKCE, `--split` microservices, ActiveRecord ORM, a built-in LSP 3.17 server (`lyn lsp`), headless E2E testing (`AppTester` & `BrowserSession`), an auto-discovered Application Admin Console (`/_lyn/admin`) with CSV Import & Granular RBAC Permission Objects, and **Lyn Studio**.
 
-- **LynJSX Ecosystem Umbrella**: https://lynjsx.com (Lyn PHP + Lyn Rails)
-- **Website & Live Demo**: https://lynphp.com (powered by Lyn itself)
-- **Documentation & Cookbook**: https://lynphp.com/docs · https://lynphp.com/docs/snippets
+- **LynJSX Ecosystem Umbrella**: https://lynjsx.com (Lyn PHP, Lyn Rails, Lyn Go, Lyn Perl, Lyn Python, Lyn Java)
+- **Website & Docs**: https://lynjsx.com/php · https://lynjsx.com/php/docs · https://lynjsx.com/php/docs/snippets · [llms.txt](llms.txt) (https://lynjsx.com/php/llms.txt)
 - **Packagist**: `composer require lyn-framework/lyn`
 - **VS Code Extension**: [lyn-framework.lyn-vscode](https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode)
 - **Community Components**: https://github.com/lynjsx/php-components
@@ -83,7 +82,8 @@ vendor/bin/lyn serve
 - **Database, Migrations & ORM**: lazy `Db::register()`, SQLite/MySQL/PostgreSQL/SQL Server, race-safe `Db::transaction(..., immediate: true)` + `lockForUpdate()`, Schema Builder, `Migrator`, and ActiveRecord `Model` (`$fillable`, `$hidden`, `$casts`, soft deletes, and N+1-free `with()` eager loading).
 - **Multipart File Uploads & Local / S3 Storage**: `UploadedFile` endpoint injection with MIME/size/image validation, `Storage::disk('local')` (HMAC signed temporary URLs), and pure-PHP AWS SigV4 `S3Disk` for Amazon S3, Cloudflare R2, and MinIO.
 - **Mail & Notifications**: `Mailer` with SMTP (STARTTLS/SSL + AUTH PLAIN/LOGIN), HTTP API drivers (Resend, Postmark, Mailgun), `.lyn` component HTML email rendering, queued delivery (`Mailer::queue()`), and `Mailer::fake()` test assertions.
-- **Auth, OAuth 2.0 PKCE, Validation & Middleware**: `validate()` (structured HTTP 422), encrypted `Session` + CSRF, `Auth::attempt()` / `Auth::issueToken()` / `Auth::define()`, zero-dependency `OAuth` (GitHub, Google, Discord, Microsoft, custom OIDC with PKCE S256), `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, and `Cors`.
+- **Auth, OAuth 2.0 PKCE, Granular RBAC, Validation & Middleware**: `validate()` (structured HTTP 422), encrypted `Session` + CSRF, `Auth::attempt()` / `Auth::issueToken()` / `Auth::defineGate()`, zero-dependency `OAuth` (GitHub, Google, Discord, Microsoft, custom OIDC with PKCE S256), `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, `Cors`, plus **Granular RBAC Permission Objects** auto-discovered from `<div permission="key">`, `<Component permission="key" />`, `#[Permission]`, and `isAllowed()` / `is_allowed()` (enforced identically in SSR and browser JS without leaking `permission=` into HTML).
+- **Application Admin Console (`/_lyn/admin`)**: enable `$app->admin()` to auto-discover `#[Admin]` endpoints and RPCs into grouped tabbed workspaces with 9 typed renderers (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Quick Admin Sign-In, fixed bottom Documentation dock, and live RBAC Roles, User Groups, Permission Objects catalog, and Effective Access Inspector.
 - **Built-in HTTP & Headless Browser E2E Testing**: `AppTester` (`actingAs()`, `rpc()`, `postMultipart()`, fluent assertions) and `BrowserSession` (headless Chrome CDP click, type, drag-and-drop, history `back()`, zero-console-error assertions).
 - **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
 - **Standalone or Laravel**: run standalone via a 3-line `public/index.php` or drop components into Laravel Blade with `@lyn(...)`.
@@ -93,7 +93,7 @@ vendor/bin/lyn serve
 ## Full-Stack Showcase Apps (Zero Custom JS)
 
 Explore production-grade reference apps built 100% in `.lyn` + PHP inside `examples/`:
-- **`examples/kanban` (SprintFlow)**: Advanced Project Management & HTML5 Drag-and-Drop Kanban board with cross-column & card-over-card reordering, WIP alerts, live `call()` multipart attachments (`$progress`), checklists, sprints/backlog DnD, durable Queue auto-balancer & CSV export, queued Mailer digests, and Cron schedules.
+- **`examples/kanban` (SprintFlow)**: Advanced Project Management & HTML5 Drag-and-Drop Kanban board with cross-column & card-over-card reordering, WIP alerts, live `call()` multipart attachments (`$progress`), checklists, sprints/backlog DnD, durable Queue auto-balancer & CSV export, queued Mailer digests, Cron schedules, and `/_lyn/admin` (CSV import + Granular RBAC Permission Objects).
 - **`examples/roster` (ShiftGrid)**: Hospital Employee Shift Roster Management & Scheduling with week/department/role filters, full Back/Forward browser history, drag/swap approvals, conflict detection, and live updates.
 - **`examples/coop` & `examples/site`**: Multi-page community portal, JSON API, and storefront examples.
 
@@ -101,7 +101,7 @@ Explore production-grade reference apps built 100% in `.lyn` + PHP inside `examp
 
 ## Documentation
 
-Read the full guides at **https://lynphp.com/docs** or directly in `docs/`:
+Read the full guides at **https://lynjsx.com/php/docs** or directly in `docs/`:
 
 - [Common Snippets & Cookbook](docs/snippets.md)
 - [CLI & Scaffolding](docs/cli.md)
@@ -121,6 +121,7 @@ Read the full guides at **https://lynphp.com/docs** or directly in `docs/`:
 - [Testing & Headless Browser E2E](docs/testing.md)
 - [Editor Support & LSP (`lyn lsp`)](docs/editors.md)
 - [Lyn Studio & Dev Error Page](docs/studio.md)
+- [Admin Console (`/_lyn/admin`) & Granular RBAC](docs/admin.md)
 - [Contributing to Lyn Components](docs/contributing-components.md)
 - [Lyn in Laravel](docs/laravel.md)
 

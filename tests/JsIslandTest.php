@@ -203,6 +203,43 @@ function IslandRows(): mixed
         <p class="counts">{count($rows)}/{count($log)}</p>
     </div>;
 }
+
+// Keys from data that every JS object has: __proto__, constructor, toString. As PHP array keys they're data;
+// as JS property names they reach Object.prototype, and writing there changes every object on the page
+function IslandKeys(): mixed
+{
+    $prefs = state(['ui' => ['theme' => 'light']]);
+    $rows = state([]);
+    $out = state('');
+    return <div>
+        <button class="local" onClick={() => {
+            $import = [['__proto__', 'html', '<i class="pwn">x</i>'], ['constructor', 'prototype', 'y'], ['ui', 'theme', 'dark']];
+            $local = [];
+            foreach ($import as $r) {
+                $local[$r[0]][$r[1]] = $r[2];
+            }
+            $copy = $local;
+            $merged = array_merge(['a' => 1], $copy);
+            $out = implode(',', array_keys($local)) . '|' . $local['__proto__']['html'] . '|' . count($merged) . '|' . implode(',', array_keys(array_flip(['__proto__', 'x'])));
+        }}>local</button>
+        <button class="nested" onClick={() => { $k = '__proto__'; $f = 'html'; $prefs[$k][$f] = '<i class="pwn">y</i>'; }}>nested</button>
+        <button class="deep" onClick={() => { $a = 'constructor'; $b = 'prototype'; $prefs[$a][$b]['html'] = '<i class="pwn">z</i>'; }}>deep</button>
+        <button class="state" onClick={() => {
+            $k = '__proto__';
+            $prefs[$k] = ['html' => 'kept'];
+            $rows[] = 'r';
+        }}>state</button>
+        <button class="read" onClick={() => {
+            $m = [];
+            $k = 'constructor';
+            $c = $m[$k] ?? 0;
+            $out = ($c + 1) . ',' . (isset($m['toString']) ? 'set' : 'unset') . ',' . (array_key_exists('constructor', $m) ? 'has' : 'no') . ',' . $prefs['__proto__']['html'];
+        }}>read</button>
+        <p class="out">{$out}</p>
+        <ul>{array_map(fn($r) => <li>{$r}</li>, $rows)}</ul>
+        <p class="keys">{implode(',', array_keys($prefs))}</p>
+    </div>;
+}
 PHP;
 
     /** component => [props, scenario JS (async body; has $, $$, errors, settle, assert, fetchCalls, nextFetch)] */
@@ -223,6 +260,41 @@ PHP;
             $('button[class="flip"]').click();
             await settle();
             both('b i span[p,q,r] s:width:12px | b span[z] s:width:22px', 'and back, with the parts after it updated');
+        JS],
+        'IslandKeys' => [[], <<<'JS'
+            const clean = (why) => {
+              assert.strictEqual(({}).html, undefined, 'Object.prototype has no html after ' + why);
+              assert.strictEqual(Object.prototype.hasOwnProperty('html'), false, why);
+              assert.strictEqual(({}).constructor, Object, 'constructor is untouched after ' + why);
+              assert.strictEqual(document.body.querySelectorAll('i').length, 0, 'no injected markup after ' + why);
+            };
+            $('button[class="local"]').click();
+            await settle();
+            clean('a local array given __proto__ and constructor keys');
+            assert.strictEqual($('p[class="out"]').textContent, '__proto__,constructor,ui|<i class="pwn">x</i>|4|__proto__,x', 'they are keys like any other, as in PHP');
+
+            // On state: $prefs['__proto__'] isn't the array's key yet, so it's missing, as a missing key is
+            $('button[class="nested"]').click();
+            await settle();
+            clean('a state array written through __proto__');
+            $('button[class="deep"]').click();
+            await settle();
+            clean('a state array written through constructor.prototype');
+            assert.strictEqual(errors.length, 2, 'both are reported as writes into a missing key');
+
+            $('button[class="state"]').click();
+            await settle();
+            clean('a state array given a __proto__ key, and rows rendered after it');
+            assert.strictEqual($('p[class="keys"]').textContent, 'ui,__proto__', 'the state keeps __proto__ as its key');
+            assert.strictEqual($('ul').querySelectorAll('li').length, 1, 'and renders after it');
+
+            $('button[class="read"]').click();
+            await settle();
+            assert.strictEqual($('p[class="out"]').textContent, '1,unset,no,kept', "reads see the array's own keys only");
+            $('button[class="nested"]').click();
+            await settle();
+            clean('a write into the state key __proto__, now that it is one');
+            assert.strictEqual(errors.length, 2, 'which is a key like any other');
         JS],
         'IslandRows' => [[], <<<'JS'
             const ems = () => $('ul').querySelectorAll('em');
@@ -432,7 +504,7 @@ PHP;
         Assert::contains('<option value="y" selected>Y</option>', $editor, 'the server marks the option a select value names');
         Assert::notContains('<select class="pick" value=', $editor);
         Assert::contains('<textarea class="note"></textarea>', $editor, 'a textarea value is its content');
-        Assert::contains('<div class="pv" data-pe-e="0"><p>start</p></div>', (string) ComponentRegistry::render('IslandPreview', []), 'html= is the content, unescaped');
+        Assert::contains('<div class="pv" data-pe-html data-pe-e="0"><p>start</p></div>', (string) ComponentRegistry::render('IslandPreview', []), 'html= is the content, unescaped');
         Assert::throws(fn () => Lyn::compileSource("<?php\nfunction Bad(): mixed {\n    return <div html={'<b>x</b>'}>child</div>;\n}\n"), "can't also have children");
 
         try {

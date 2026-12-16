@@ -757,6 +757,26 @@ PHP;
         assert.deepStrictEqual(php.put({ a: null }, ['a'], 2, true), { a: 2 });
         assert.throws(() => php.put({ a: 'str' }, ['a', 'b'], 1), /Cannot use a scalar value as an array/);
 
+        // Keys every JS object has are data in a PHP array: never Object.prototype, or a way to it
+        const polluting = php.put({}, ['__proto__', 'html'], '<i>x</i>');
+        assert.strictEqual(({}).html, undefined, "$a['__proto__']['html'] = ... changes no other object");
+        assert.deepStrictEqual(Object.keys(polluting), ['__proto__'], '__proto__ is a key like any other');
+        assert.strictEqual(polluting['__proto__'].html, '<i>x</i>');
+        php.put({}, ['constructor', 'prototype', 'html'], 'x');
+        assert.strictEqual(({}).html, undefined, "nor does $a['constructor']['prototype']['html'] = ...");
+        assert.deepStrictEqual(Object.keys(php.put([1], ['__proto__'], 2)), ['0', '__proto__'], 'a list given __proto__ becomes a map with it');
+        assert.deepStrictEqual(Object.keys(php.copy(JSON.parse('{"__proto__": {"x": 1}}'))), ['__proto__'], 'a copy keeps it');
+        assert.deepStrictEqual(Object.keys(php.add({ a: 1 }, JSON.parse('{"__proto__": 2, "a": 3}'))), ['a', '__proto__'], '+ adds it, and keeps a key that is set');
+        assert.strictEqual(php.at({ a: 1 }, 'a'), 1);
+        assert.strictEqual(php.at({}, '__proto__'), undefined, "$a['__proto__'] on an array without that key is null");
+        assert.strictEqual(php.at({}, 'constructor'), undefined);
+        assert.strictEqual(php.at([], 'toString'), undefined);
+        assert.strictEqual(php.at([7], 'length'), undefined, "a list's length isn't one of its keys");
+        assert.strictEqual(php.at([7], 0), 7);
+        assert.strictEqual(php.at('abc', 1), 'b', "a string's characters");
+        assert.strictEqual(php.at(null, 'a', true), undefined, 'in isset() or ??, null has no keys');
+        assert.throws(() => php.at(null, 'a'), TypeError, 'elsewhere, reading into null fails as before');
+
         // unset($a[k])
         assert.strictEqual(php.unset(null, 'a'), null);
         const keep = [1, 2];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kanban\Ui\Api;
 
 use Kanban\App\BoardEngine;
+use Lyn\Admin;
 use Lyn\Auth;
 use Lyn\Db\Db;
 use Lyn\Http\Response;
@@ -13,9 +14,11 @@ use Lyn\Queue\Queue;
 use Lyn\Route;
 use Lyn\Storage\Storage;
 
+#[Admin(group: 'Dashboard', type: Admin::STATS, title: 'Workspace Health', description: 'Live database record counts and queue depth', order: 1)]
 #[Route('/api/health')]
 function health(): Response
 {
+    Queue::ensureTables();
     return Response::json([
         'ok' => true,
         'app' => 'SprintFlow',
@@ -26,6 +29,14 @@ function health(): Response
     ]);
 }
 
+#[Admin(
+    group: 'Dashboard',
+    type: Admin::STATS,
+    title: 'Project Metrics & WIP',
+    description: 'Story-point completion, overdue counts, and per-column WIP status',
+    order: 2,
+    fields: ['project' => ['type' => 'select', 'label' => 'Project', 'options' => ['SFL', 'API', 'MOB']]],
+)]
 #[Route('/api/projects/metrics')]
 function project_metrics(string $project = 'SFL'): Response
 {
@@ -173,7 +184,9 @@ function download_attachment(int $id): Response
 function download_export(int $jobId): Response
 {
     $prog = Queue::progress($jobId);
-    if ($prog === null || ($prog['status'] ?? '') !== 'completed') {
+    // Only the user who ran the export gets it: anyone else, the same 404 as a job that isn't ready
+    $me = Auth::user()['id'] ?? null;
+    if ($me === null || !Queue::isOwner($jobId, $me) || $prog === null || ($prog['status'] ?? '') !== 'completed') {
         return Response::json(['error' => 'Export job is not ready yet.'], 404);
     }
     $res = is_array($prog['result'] ?? null) ? $prog['result'] : [];

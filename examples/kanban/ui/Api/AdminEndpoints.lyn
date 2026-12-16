@@ -1,0 +1,499 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kanban\Ui\Api;
+
+use Kanban\App\BoardEngine;
+use Lyn\Admin;
+use Lyn\Auth;
+use Lyn\Db\Db;
+use Lyn\Http\UploadedFile;
+use Lyn\Live\Live;
+use Lyn\Permission;
+use Lyn\Queue\Queue;
+use Lyn\Route;
+use Lyn\Runtime\RpcError;
+
+#[Admin(
+    group: 'Dashboard',
+    type: Admin::CHART,
+    title: 'Tasks by Column',
+    description: 'Visual distribution of cards across board columns',
+    order: 3,
+    fields: ['project' => ['type' => 'select', 'label' => 'Project', 'options' => ['SFL', 'API', 'MOB']]],
+)]
+function admin_column_chart(string $project = 'SFL'): array
+{
+    $code = strtoupper(trim($project));
+    $proj = Db::table('projects')->where('code', $code)->first()
+        ?? Db::table('projects')->orderBy('id', 'asc')->first();
+    if ($proj === null) {
+        return [];
+    }
+    $cols = Db::table('columns')->where('project_id', (int) $proj['id'])->orderBy('position', 'asc')->get();
+    $out = [];
+    foreach ($cols as $c) {
+        $out[] = [
+            'label' => (string) $c['name'],
+            'value' => Db::table('tasks')->where('column_id', (int) $c['id'])->count(),
+            'color' => (string) ($c['color'] ?? ''),
+        ];
+    }
+    return $out;
+}
+
+#[Admin(
+    group: 'Users & Team',
+    type: Admin::TABLE,
+    title: 'Workspace Members',
+    description: 'Browse and filter all registered SprintFlow accounts',
+    order: 1,
+    columns: ['id', 'name', 'email', 'role', 'title'],
+    fields: [
+        'role' => ['type' => 'select', 'label' => 'Role', 'options' => ['admin', 'lead', 'member']],
+        'search' => ['type' => 'text', 'label' => 'Search', 'placeholder' => 'Name or email...'],
+    ],
+)]
+#[Route('/api/admin/users')]
+function list_admin_users(string $role = '', string $search = ''): array
+{
+    $rows = Db::table('users')->orderBy('id', 'asc')->get();
+    $roleFilter = strtolower(trim($role));
+    $q = strtolower(trim($search));
+    $out = [];
+    foreach ($rows as $r) {
+        unset($r['password_hash']);
+        if ($roleFilter !== '' && strtolower((string) ($r['role'] ?? '')) !== $roleFilter) {
+            continue;
+        }
+        if ($q !== '' && !str_contains(strtolower((string) $r['name'] . ' ' . (string) $r['email']), $q)) {
+            continue;
+        }
+        $out[] = [
+            'id' => (int) $r['id'],
+            'name' => (string) $r['name'],
+            'email' => (string) $r['email'],
+            'role' => (string) $r['role'],
+            'title' => (string) ($r['title'] ?? ''),
+        ];
+    }
+    return $out;
+}
+
+#[Admin(
+    group: 'Users & Team',
+    type: Admin::FORM,
+    title: 'Create Member',
+    description: 'Provision a new SprintFlow workspace member (password defaults to demo1234)',
+    order: 2,
+    submitLabel: 'Create Member',
+    fields: [
+        'name' => ['placeholder' => 'Ada Lovelace'],
+        'email' => ['type' => 'email', 'placeholder' => 'ada@sprintflow.io'],
+        'role' => ['type' => 'select', 'options' => ['member', 'lead', 'admin']],
+        'title' => ['placeholder' => 'Staff Engineer'],
+    ],
+)]
+#[Auth('admin_workspace')]
+#[Permission('users.manage', label: 'Manage Workspace Users', group: 'Users', description: 'Create, import, and change roles for workspace accounts', enforce: false)]
+function create_admin_member(string $name, string $email, string $role = 'member', string $title = 'Engineer'): array
+{
+    $clean = validate(
+        ['name' => trim($name), 'email' => strtolower(trim($email)), 'role' => strtolower(trim($role))],
+        ['name' => 'required|min:2', 'email' => 'required|email', 'role' => 'required|in:admin,lead,member'],
+    );
+    if (Db::table('users')->where('email', $clean['email'])->first() !== null) {
+        throw new RpcError("An account with email {$clean['email']} already exists.", 409);
+    }
+    $colors = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'];
+    $id = (int) Db::table('users')->insertGetId([
+        'name' => $clean['name'],
+        'email' => $clean['email'],
+        'password_hash' => Auth::hash('demo1234'),
+        'role' => $clean['role'],
+        'title' => trim($title) !== '' ? trim($title) : 'Engineer',
+        'avatar_color' => $colors[array_rand($colors)],
+        'capacity_pts' => 16,
+    ]);
+    BoardEngine::logActivity(1, null, (string) (Auth::user()['name'] ?? 'Admin'), 'member_created', "Created {$clean['name']} ({$clean['role']})");
+    return [
+        'id' => $id,
+        'name' => $clean['name'],
+        'email' => $clean['email'],
+        'role' => $clean['role'],
+        'title' => trim($title) !== '' ? trim($title) : 'Engineer',
+    ];
+}
+
+#[Admin(
+    group: 'Users & Team',
+    type: Admin::FORM,
+    title: 'Update Member Role',
+    description: 'Change an existing user role via PATCH /api/admin/users/{userId}/role',
+    order: 3,
+    submitLabel: 'Update Role',
+    fields: [
+        'userId' => ['label' => 'User ID', 'min' => 1],
+        'role' => ['type' => 'select', 'options' => ['admin', 'lead', 'member']],
+    ],
+)]
+#[Auth('admin_workspace')]
+#[Route('/api/admin/users/{userId}/role', method: 'PATCH')]
+function update_admin_user_role(int $userId, string $role = 'member'): array
+{
+    $cleanRole = strtolower(trim($role));
+    if (!in_array($cleanRole, ['admin', 'lead', 'member'], true)) {
+        throw new RpcError('Role must be admin, lead, or member.', 422);
+    }
+    $user = Db::table('users')->where('id', $userId)->first();
+    if ($user === null) {
+        throw new RpcError("User #{$userId} not found.", 404);
+    }
+    Db::table('users')->where('id', $userId)->update(['role' => $cleanRole]);
+    BoardEngine::logActivity(1, null, (string) (Auth::user()['name'] ?? 'Admin'), 'role_updated', "Updated {$user['name']} role to {$cleanRole}");
+    return ['id' => $userId, 'name' => $user['name'], 'email' => $user['email'], 'role' => $cleanRole];
+}
+
+#[Admin(
+    group: 'Users & Team',
+    type: Admin::IMPORT,
+    title: 'Import Members CSV',
+    description: 'Bulk import workspace members from a CSV file (upload or paste CSV with live preview)',
+    icon: 'upload',
+    order: 4,
+    columns: ['name', 'email', 'role', 'title'],
+    submitLabel: 'Import Members CSV',
+    fields: [
+        'dryRun' => ['type' => 'checkbox', 'label' => 'Dry run (validate only, do not write)', 'default' => false],
+    ],
+)]
+#[Auth('admin_workspace')]
+#[Route('/api/admin/users/import', method: 'POST')]
+function import_admin_users(UploadedFile $file, bool $dryRun = false): array
+{
+    $file->validate(maxBytes: 2_097_152, allowedExtensions: ['csv', 'txt'], field: 'file');
+    $rows = parse_admin_csv($file->contents());
+    if ($rows === []) {
+        throw new RpcError('CSV file contained no data rows.', 422);
+    }
+    $imported = 0;
+    $skipped = 0;
+    $errors = [];
+    $created = [];
+    $colors = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'];
+    $pwHash = Auth::hash('demo1234');
+
+    foreach ($rows as $idx => $r) {
+        $line = $idx + 2;
+        $name = trim((string) ($r['name'] ?? ''));
+        $email = strtolower(trim((string) ($r['email'] ?? '')));
+        $role = strtolower(trim((string) ($r['role'] ?? 'member'))) ?: 'member';
+        $title = trim((string) ($r['title'] ?? 'Engineer')) ?: 'Engineer';
+
+        if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $errors[] = ['row' => $line, 'email' => $email, 'reason' => 'Name and valid email are required'];
+            $skipped++;
+            continue;
+        }
+        if (!in_array($role, ['admin', 'lead', 'member'], true)) {
+            $errors[] = ['row' => $line, 'email' => $email, 'reason' => "Invalid role '{$role}'"];
+            $skipped++;
+            continue;
+        }
+        if (Db::table('users')->where('email', $email)->first() !== null) {
+            $errors[] = ['row' => $line, 'email' => $email, 'reason' => 'Duplicate email (already exists)'];
+            $skipped++;
+            continue;
+        }
+        if (!$dryRun) {
+            $id = (int) Db::table('users')->insertGetId([
+                'name' => $name,
+                'email' => $email,
+                'password_hash' => $pwHash,
+                'role' => $role,
+                'title' => $title,
+                'avatar_color' => $colors[$imported % count($colors)],
+                'capacity_pts' => 16,
+            ]);
+            $created[] = ['id' => $id, 'name' => $name, 'email' => $email, 'role' => $role, 'title' => $title];
+        } else {
+            $created[] = ['name' => $name, 'email' => $email, 'role' => $role, 'title' => $title];
+        }
+        $imported++;
+    }
+
+    if (!$dryRun && $imported > 0) {
+        BoardEngine::logActivity(1, null, (string) (Auth::user()['name'] ?? 'Admin'), 'csv_import', "Imported {$imported} member(s) from {$file->name}");
+    }
+
+    return [
+        'dryRun' => $dryRun,
+        'totalRows' => count($rows),
+        'imported' => $imported,
+        'skipped' => $skipped,
+        'created' => $created,
+        'errors' => $errors,
+    ];
+}
+
+#[Admin(
+    group: 'Tasks & Audit',
+    type: Admin::TABLE,
+    title: 'Tasks Directory',
+    description: 'Searchable cross-column task inventory',
+    order: 1,
+    columns: ['code', 'title', 'priority', 'story_points', 'due_date'],
+    fields: [
+        'project' => ['type' => 'select', 'label' => 'Project', 'options' => ['SFL', 'API', 'MOB']],
+        'priority' => ['type' => 'select', 'label' => 'Priority', 'options' => ['urgent', 'high', 'medium', 'low']],
+    ],
+)]
+#[Route('/api/admin/tasks')]
+function list_admin_tasks(string $project = 'SFL', string $priority = ''): array
+{
+    $code = strtoupper(trim($project));
+    $proj = $code !== '' ? Db::table('projects')->where('code', $code)->first() : null;
+    $q = Db::table('tasks')->orderBy('id', 'asc');
+    if ($proj !== null) {
+        $q = $q->where('project_id', (int) $proj['id']);
+    }
+    $rows = $q->get();
+    $prio = strtolower(trim($priority));
+    $out = [];
+    foreach ($rows as $t) {
+        if ($prio !== '' && strtolower((string) ($t['priority'] ?? '')) !== $prio) {
+            continue;
+        }
+        $out[] = [
+            'id' => (int) $t['id'],
+            'code' => (string) $t['code'],
+            'title' => (string) $t['title'],
+            'priority' => (string) $t['priority'],
+            'story_points' => (int) $t['story_points'],
+            'due_date' => $t['due_date'] ?? null,
+        ];
+    }
+    return $out;
+}
+
+#[Admin(
+    group: 'Tasks & Audit',
+    type: Admin::IMPORT,
+    title: 'Import Tasks CSV',
+    description: 'Bulk import tasks into a project Ready column from CSV',
+    icon: 'upload',
+    order: 2,
+    columns: ['title', 'priority', 'story_points', 'due_date'],
+    submitLabel: 'Import Tasks CSV',
+    fields: [
+        'project' => ['type' => 'select', 'label' => 'Target Project', 'options' => ['SFL', 'API', 'MOB']],
+        'dryRun' => ['type' => 'checkbox', 'label' => 'Dry run (validate only)', 'default' => false],
+    ],
+)]
+#[Auth('admin_workspace')]
+#[Route('/api/admin/tasks/import', method: 'POST')]
+function import_admin_tasks(UploadedFile $file, string $project = 'SFL', bool $dryRun = false): array
+{
+    $file->validate(maxBytes: 2_097_152, allowedExtensions: ['csv', 'txt'], field: 'file');
+    $code = strtoupper(trim($project)) ?: 'SFL';
+    $proj = Db::table('projects')->where('code', $code)->first();
+    if ($proj === null) {
+        throw new RpcError("Project '{$code}' not found.", 404);
+    }
+    $cols = Db::table('columns')->where('project_id', (int) $proj['id'])->orderBy('position', 'asc')->get();
+    $targetCol = $cols[1] ?? $cols[0] ?? null;
+    if ($targetCol === null) {
+        throw new RpcError("Project '{$code}' has no columns.", 400);
+    }
+    $rows = parse_admin_csv($file->contents());
+    if ($rows === []) {
+        throw new RpcError('CSV file contained no data rows.', 422);
+    }
+    $seq = (int) $proj['next_seq'];
+    $now = time();
+    $imported = 0;
+    $skipped = 0;
+    $errors = [];
+    $created = [];
+    $pos = Db::table('tasks')->where('column_id', (int) $targetCol['id'])->count();
+
+    foreach ($rows as $idx => $r) {
+        $line = $idx + 2;
+        $title = trim((string) ($r['title'] ?? ''));
+        $prio = strtolower(trim((string) ($r['priority'] ?? 'medium'))) ?: 'medium';
+        $pts = max(1, min(21, (int) ($r['story_points'] ?? 3)));
+        $due = trim((string) ($r['due_date'] ?? '')) ?: null;
+
+        if ($title === '') {
+            $errors[] = ['row' => $line, 'reason' => 'Title is required'];
+            $skipped++;
+            continue;
+        }
+        if (!in_array($prio, ['urgent', 'high', 'medium', 'low'], true)) {
+            $errors[] = ['row' => $line, 'reason' => "Invalid priority '{$prio}'"];
+            $skipped++;
+            continue;
+        }
+        $taskCode = $code . '-' . $seq++;
+        if (!$dryRun) {
+            Db::table('tasks')->insertGetId([
+                'project_id' => (int) $proj['id'],
+                'column_id' => (int) $targetCol['id'],
+                'sprint_id' => null,
+                'code' => $taskCode,
+                'title' => $title,
+                'description' => '',
+                'priority' => $prio,
+                'type' => 'feature',
+                'story_points' => $pts,
+                'assignee_id' => null,
+                'reporter_id' => isset(Auth::user()['id']) ? (int) Auth::user()['id'] : null,
+                'due_date' => $due,
+                'labels' => 'csv-import',
+                'position' => $pos++,
+                'checklist_json' => '[]',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+        $created[] = ['code' => $taskCode, 'title' => $title, 'priority' => $prio, 'story_points' => $pts, 'due_date' => $due];
+        $imported++;
+    }
+
+    if (!$dryRun && $imported > 0) {
+        Db::table('projects')->where('id', (int) $proj['id'])->update(['next_seq' => $seq]);
+        BoardEngine::logActivity((int) $proj['id'], null, (string) (Auth::user()['name'] ?? 'Admin'), 'csv_import', "Imported {$imported} task(s) into {$code}");
+    }
+
+    return [
+        'project' => $code,
+        'dryRun' => $dryRun,
+        'totalRows' => count($rows),
+        'imported' => $imported,
+        'skipped' => $skipped,
+        'created' => $created,
+        'errors' => $errors,
+    ];
+}
+
+#[Admin(
+    group: 'Tasks & Audit',
+    type: Admin::LOG,
+    title: 'Workspace Audit Log',
+    description: 'Chronological stream of board, queue, and admin activity',
+    order: 3,
+    fields: ['limit' => ['label' => 'Max Entries', 'min' => 5, 'max' => 200]],
+)]
+#[Route('/api/admin/audit')]
+function admin_activity_log(int $limit = 30): array
+{
+    $lim = max(1, min(200, $limit));
+    $rows = Db::table('activities')->orderBy('id', 'desc')->limit($lim)->get();
+    return array_map(static fn (array $r): array => [
+        'id' => (int) $r['id'],
+        'actor' => (string) ($r['actor_name'] ?? 'System'),
+        'action' => (string) ($r['action'] ?? ''),
+        'summary' => (string) ($r['summary'] ?? ''),
+        'created_at' => !empty($r['created_at']) ? date('Y-m-d H:i:s', (int) $r['created_at']) : '',
+    ], $rows);
+}
+
+#[Admin(
+    group: 'Operations',
+    type: Admin::DETAIL,
+    title: 'Workspace Diagnostics',
+    description: 'Runtime environment, database driver, and queue summary',
+    order: 1,
+)]
+function admin_workspace_info(): array
+{
+    Queue::ensureTables();
+    return [
+        'application' => 'SprintFlow Kanban',
+        'php_version' => PHP_VERSION,
+        'db_driver' => Db::driver(),
+        'projects' => Db::table('projects')->count(),
+        'sprints' => Db::table('sprints')->count(),
+        'tasks' => Db::table('tasks')->count(),
+        'users' => Db::table('users')->count(),
+        'activities' => Db::table('activities')->count(),
+        'queue_stats' => Queue::stats(),
+    ];
+}
+
+#[Admin(
+    group: 'Operations',
+    type: Admin::ACTION,
+    title: 'Run Overdue Task Audit',
+    description: 'Scan all projects for overdue tasks and write an audit log entry',
+    order: 2,
+    submitLabel: 'Run Audit Now',
+)]
+#[Route('/api/admin/ops/overdue-audit', method: 'POST')]
+function admin_run_overdue_audit(): array
+{
+    $today = date('Y-m-d');
+    $overdue = Db::table('tasks')->where('due_date', '<', $today)->count();
+    BoardEngine::logActivity(1, null, (string) (Auth::user()['name'] ?? 'Admin Console'), 'overdue_audit', "Manual admin audit found {$overdue} overdue task(s)");
+    return ['ok' => true, 'date' => $today, 'overdueTasks' => $overdue];
+}
+
+#[Admin(
+    group: 'Operations',
+    type: Admin::ACTION,
+    title: 'Prune Live Event Cursors',
+    description: 'Delete expired realtime live() cursor records older than the retention window',
+    order: 3,
+    confirm: 'Prune expired realtime live() cursor events now?',
+    danger: true,
+    submitLabel: 'Prune Live Events',
+    fields: ['olderThanSeconds' => ['label' => 'Older Than (seconds)', 'min' => 0]],
+)]
+#[Auth('admin_workspace')]
+function admin_prune_live_events(int $olderThanSeconds = 3600): array
+{
+    $pruned = Live::prune(max(0, $olderThanSeconds));
+    return ['ok' => true, 'pruned' => $pruned, 'olderThanSeconds' => max(0, $olderThanSeconds)];
+}
+
+/** @return list<array<string, string>> */
+function parse_admin_csv(string $content): array
+{
+    $clean = preg_replace('/^\xEF\xBB\xBF/', '', $content) ?? $content;
+    $fh = fopen('php://temp', 'r+b');
+    if ($fh === false) {
+        return [];
+    }
+    fwrite($fh, $clean);
+    rewind($fh);
+    $headers = fgetcsv($fh, 0, ',', '"', '');
+    if (!is_array($headers) || $headers === []) {
+        fclose($fh);
+        return [];
+    }
+    $headers = array_map(static fn ($h): string => strtolower(trim((string) $h)), $headers);
+    $rows = [];
+    while (($line = fgetcsv($fh, 0, ',', '"', '')) !== false) {
+        if ($line === [null] || $line === []) {
+            continue;
+        }
+        $nonEmpty = false;
+        $assoc = [];
+        foreach ($headers as $i => $h) {
+            if ($h === '') {
+                continue;
+            }
+            $val = trim((string) ($line[$i] ?? ''));
+            if ($val !== '') {
+                $nonEmpty = true;
+            }
+            $assoc[$h] = $val;
+        }
+        if ($nonEmpty) {
+            $rows[] = $assoc;
+        }
+    }
+    fclose($fh);
+    return $rows;
+}

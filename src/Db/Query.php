@@ -31,8 +31,14 @@ final class Query
     /** @var array<string, int|string> simple AND equality wheres (for live() row-channel tracking) */
     private array $eqWheres = [];
 
+    /** Set once any condition is joined with OR: the equalities above then no longer bound the rows touched. */
+    private bool $hasOr = false;
+
     /** @var list<string> */
     private array $groups = [];
+
+    /** @var list<string> the groupBy() columns as given, unquoted */
+    private array $groupNames = [];
 
     /** @var list<array{column: string, direction: string}> */
     private array $orders = [];
@@ -86,8 +92,11 @@ final class Query
     {
         $bool = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
         $clone = clone $this;
+        $clone->hasOr = $this->hasOr || $bool === 'OR';
 
         if ($column instanceof Closure) {
+            // A group ANDed on only narrows the rows, so the equalities tracked so far still hold; an ORed
+            // group sets hasOr above
             $sub = new self($this->table, $this->connection);
             $returned = $column($sub);
             if ($returned instanceof self) {
@@ -111,6 +120,10 @@ final class Query
         }
 
         $qCol = Db::quoteIdentifier($column, $this->connection);
+        if (is_array($value)) {
+            // PDO would bind the string "Array" (with a warning) and match nothing, or the wrong rows
+            throw new InvalidArgumentException("where('{$column}') was given an array: use whereIn() to match a list of values");
+        }
         if ($value === null && ($op === '=' || $op === '!=' || $op === '<>')) {
             $clone->wheres[] = ['bool' => $bool, 'sql' => $qCol . ($op === '=' ? ' IS NULL' : ' IS NOT NULL'), 'bindings' => []];
             return $clone;
@@ -137,6 +150,7 @@ final class Query
     {
         $bool = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
         $clone = clone $this;
+        $clone->hasOr = $this->hasOr || $bool === 'OR';
         $qCol = Db::quoteIdentifier($column, $this->connection);
 
         if ($values === []) {
@@ -162,6 +176,7 @@ final class Query
     {
         $bool = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
         $clone = clone $this;
+        $clone->hasOr = $this->hasOr || $bool === 'OR';
         $qCol = Db::quoteIdentifier($column, $this->connection);
         $clone->wheres[] = ['bool' => $bool, 'sql' => $qCol . ($not ? ' IS NOT NULL' : ' IS NULL'), 'bindings' => []];
         return $clone;
@@ -203,6 +218,7 @@ final class Query
         $clone = clone $this;
         foreach ($columns as $col) {
             $clone->groups[] = Db::quoteIdentifier($col, $this->connection);
+            $clone->groupNames[] = $col;
         }
         return $clone;
     }
@@ -250,7 +266,7 @@ final class Query
     }
 
     /**
-     * Pessimistic row-level shared lock (emits `FOR SHARE` on PostgreSQL/MySQL 8+).
+     * Pessimistic row-level shared lock (emits `FOR SHARE` on PostgreSQL, `LOCK IN SHARE MODE` on MySQL/MariaDB).
      */
     public function sharedLock(): self
     {
@@ -263,7 +279,7 @@ final class Query
     public function get(): array
     {
         if (Live::isTrackingReads()) {
-            Live::recordRead($this->table, $this->eqWheres);
+            Live::recordRead($this->table, $this->trackedWheres());
         }
         [$sql, $bindings] = $this->toSql();
         return Db::select($sql, $bindings, $this->connection);
@@ -318,14 +334,32 @@ final class Query
     public function count(string $column = '*'): int
     {
         if (Live::isTrackingReads()) {
-            Live::recordRead($this->table, $this->eqWheres);
+            Live::recordRead($this->table, $this->trackedWheres());
         }
-        $qCol = $column === '*' ? '*' : Db::quoteIdentifier($column, $this->connection);
-        [$whereSql, $bindings] = $this->compileWheres();
-        $sql = 'SELECT COUNT(' . $qCol . ') AS _lyn_count FROM ' . Db::quoteIdentifier($this->table, $this->connection);
-        $sql .= $this->compileJoins();
-        if ($whereSql !== '') {
-            $sql .= ' WHERE ' . $whereSql;
+        if ($this->distinct || $this->groups !== []) {
+            // COUNT(*) on the same FROM would count the rows before DISTINCT or GROUP BY, so paginate() totals
+            // came out too high: count the rows the query itself returns instead
+            $sub = clone $this;
+            $sub->orders = [];
+            $sub->limitValue = null;
+            $sub->offsetValue = null;
+            $sub->lockMode = null;
+            if ($this->columns === ['*'] && $this->groups !== []) {
+                // SELECT * with GROUP BY is refused by PostgreSQL and MySQL's ONLY_FULL_GROUP_BY: one row per group
+                $sub->columns = $this->groupNames;
+            } elseif ($column !== '*' && $this->columns === ['*']) {
+                $sub->columns = [$column];
+            }
+            [$subSql, $bindings] = $sub->toSql();
+            $sql = 'SELECT COUNT(*) AS _lyn_count FROM (' . $subSql . ') AS ' . Db::quoteIdentifier('_lyn_sub', $this->connection);
+        } else {
+            $qCol = $column === '*' ? '*' : Db::quoteIdentifier($column, $this->connection);
+            [$whereSql, $bindings] = $this->compileWheres();
+            $sql = 'SELECT COUNT(' . $qCol . ') AS _lyn_count FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+            $sql .= $this->compileJoins();
+            if ($whereSql !== '') {
+                $sql .= ' WHERE ' . $whereSql;
+            }
         }
         $row = Db::selectOne($sql, $bindings, $this->connection);
         return (int) ($row['_lyn_count'] ?? 0);
@@ -344,7 +378,8 @@ final class Query
     public function paginate(int $perPage = 15, int $page = 1): array
     {
         $perPage = max(1, min(1000, $perPage));
-        $page = max(1, $page);
+        // A page past PHP_INT_MAX / perPage would overflow the offset to a float (a TypeError), e.g. ?page=9223372036854775807
+        $page = max(1, min($page, intdiv(PHP_INT_MAX, $perPage)));
         $total = $this->count();
         $lastPage = max(1, (int) ceil($total / $perPage));
         $items = $this->limit($perPage)->offset(($page - 1) * $perPage)->get();
@@ -441,8 +476,8 @@ final class Query
         $affected = Db::statement($sql, array_merge($bindings, $whereBindings), $this->connection);
         if ($affected > 0 && Live::hasWatchers()) {
             $ctx = ['rows' => $affected];
-            if ($this->eqWheres !== []) {
-                $ctx['where'] = $this->eqWheres;
+            if ($this->trackedWheres() !== []) {
+                $ctx['where'] = $this->trackedWheres();
             }
             Live::notifyTable($this->table, 'update', $ctx, $this->connection);
         }
@@ -460,8 +495,8 @@ final class Query
         $affected = Db::statement($sql, array_merge([$amount], $whereBindings), $this->connection);
         if ($affected > 0 && Live::hasWatchers()) {
             $ctx = ['rows' => $affected];
-            if ($this->eqWheres !== []) {
-                $ctx['where'] = $this->eqWheres;
+            if ($this->trackedWheres() !== []) {
+                $ctx['where'] = $this->trackedWheres();
             }
             Live::notifyTable($this->table, 'update', $ctx, $this->connection);
         }
@@ -483,8 +518,8 @@ final class Query
         $affected = Db::statement($sql, $whereBindings, $this->connection);
         if ($affected > 0 && Live::hasWatchers()) {
             $ctx = ['rows' => $affected];
-            if ($this->eqWheres !== []) {
-                $ctx['where'] = $this->eqWheres;
+            if ($this->trackedWheres() !== []) {
+                $ctx['where'] = $this->trackedWheres();
             }
             Live::notifyTable($this->table, 'delete', $ctx, $this->connection);
         }
@@ -537,6 +572,11 @@ final class Query
                 $q = Db::quoteIdentifier($c, $this->connection);
                 return "{$q} = VALUES({$q})";
             }, $updateCols);
+            if ($updates === []) {
+                // Nothing to update, like ON CONFLICT DO NOTHING: MySQL has no such clause, so set a key to itself
+                $q = Db::quoteIdentifier($uniqueBy[0], $this->connection);
+                $updates = ["{$q} = {$q}"];
+            }
             $sql .= ' ON DUPLICATE KEY UPDATE ' . implode(', ', $updates);
         } else {
             $qUnique = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $uniqueBy);
@@ -602,11 +642,23 @@ final class Query
                 $sql .= ' OFFSET ' . $this->offsetValue;
             }
             if ($this->lockMode !== null && $driver !== 'sqlite') {
-                $sql .= ' ' . $this->lockMode;
+                // MariaDB has no FOR SHARE; LOCK IN SHARE MODE works there and on every MySQL
+                $sql .= ' ' . ($driver === 'mysql' && $this->lockMode === 'FOR SHARE' ? 'LOCK IN SHARE MODE' : $this->lockMode);
             }
         }
 
         return [$sql, $bindings];
+    }
+
+    /**
+     * The column = value pairs that bound every row this query reads or writes, for live() row channels.
+     * Empty once an OR is involved: `id = 1 OR id = 2` touches row 2 too, so only the table channel is safe.
+     *
+     * @return array<string, int|string>
+     */
+    private function trackedWheres(): array
+    {
+        return $this->hasOr ? [] : $this->eqWheres;
     }
 
     private function compileJoins(): string

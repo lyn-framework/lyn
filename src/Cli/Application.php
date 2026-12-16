@@ -49,6 +49,7 @@ final class Application
                 'schedule:run' => $this->handleScheduleRun($rest),
                 'schedule:work' => $this->handleScheduleWork($rest),
                 'split:plan' => $this->handleSplitPlan($rest),
+                'service:keygen' => $this->handleServiceKeygen($rest),
                 'lsp' => $this->handleLsp($rest),
                 'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
@@ -230,6 +231,12 @@ final class Application
         $rootComponent = $flags['root'] ?? 'App';
         $title = $flags['title'] ?? 'Lyn Dev Server';
         $hot = !isset($flags['no-hot']);
+        if ($hot && filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) === false) {
+            // Lyn Studio answers only to localhost and IP addresses unless told otherwise (against DNS
+            // rebinding); a name given with --host is the developer's own, so Studio answers to it too
+            $studioHosts = getenv(\Lyn\Dev\Studio::HOSTS_ENV);
+            putenv(\Lyn\Dev\Studio::HOSTS_ENV . '=' . ltrim((is_string($studioHosts) ? $studioHosts : '') . ',' . $host, ','));
+        }
 
         $target = $positional[0] ?? (Project::findConfig((string) getcwd()) !== null ? null : 'examples/app.lyn');
         [$project, $file, $projectCode] = $this->open($target, preferProject: true);
@@ -276,6 +283,13 @@ final class Application
         if ($serviceFlag !== null) {
             putenv('LYN_SERVICE=' . $serviceFlag);
             echo "Lyn service node '{$serviceFlag}' starting on http://{$host}:{$port}\n";
+            $key = getenv('INTERNAL_SERVICE_KEY');
+            if (!is_string($key) || trim($key) === '') {
+                $key = \Lyn\Config\Env::get('INTERNAL_SERVICE_KEY');
+            }
+            if ((!is_string($key) || trim($key) === '') && !\Lyn\Service\ServiceAuth::hasPublicKeys()) {
+                fwrite(STDERR, "[lyn] Warning: INTERNAL_SERVICE_KEY is not set, so this node refuses every call. Set the gateway's key in its environment or .env.\n");
+            }
         } elseif ($splitFlag && $project !== null) {
             $discovered = \Lyn\Service\Mesh::discoverServices($project);
             if ($discovered === []) {
@@ -347,6 +361,7 @@ final class Application
             . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . $reload . ")\n";
         if ($hot && $project !== null && $rootComponent === null) {
             echo "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
+            echo "Lyn Admin UI:  http://{$host}:{$port}/_lyn/admin\n";
         }
         if ($hot && $binary === null && !isset($flags['poll'])) {
             echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
@@ -361,6 +376,8 @@ final class Application
             }
             $server[] = $routerPath;
             $hmr = new Hmr($project ?? (string) realpath((string) $file), $docRoot);
+            // The binary starts PHP, which inherits this: its router takes the client's address from the binary
+            putenv(HmrBinary::PROXY_ENV . '=1');
             $exitCode = HmrBinary::run(HmrBinary::command($binary, $hmr, "{$host}:{$port}", $internal, $server));
             @unlink($routerPath);
             return $exitCode;
@@ -388,6 +405,23 @@ final class Application
      * Inspects `#[Service('...')]` functions and prints a ready-to-run split cluster plan
      * (worker commands + `LYN_SPLIT_SERVICES` env var for production or local scaling).
      */
+    /** Prints a new Ed25519 keypair for a mesh caller named $name, as the two env lines to set. */
+    private function handleServiceKeygen(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $name = trim((string) ($positional[0] ?? 'gateway'));
+        if ($name === '' || preg_match('/^[A-Za-z0-9_.-]+$/', $name) !== 1) {
+            fwrite(STDERR, "[lyn] service:keygen: the service name may use letters, digits, '.', '_' and '-'.\n");
+            return 1;
+        }
+        $pair = \Lyn\Service\ServiceAuth::generateKeypair();
+        fwrite(STDERR, "# On '{$name}' only (keep it secret):\n");
+        echo "LYN_SERVICE_SIGNING_KEY={$pair['secret']}\n";
+        fwrite(STDERR, "# On every service '{$name}' calls (add to the list, comma-separated):\n");
+        echo "LYN_SERVICE_PUBLIC_KEYS={$name}:{$pair['public']}\n";
+        return 0;
+    }
+
     private function handleSplitPlan(array $args): int
     {
         [$positional, $flags] = $this->parseArgs($args);
@@ -443,10 +477,12 @@ final class Application
 <?php
 require_once %s;
 \Lyn\Autoloader::register();
+// Behind the lyn-hmr binary: the client's own address, not the binary's 127.0.0.1
+\Lyn\Dev\HmrBinary::trustProxiedClient();
 
 // Files in public/ (images, CSS) are served as they are
 if (%s && ($_SERVER['REQUEST_URI'] ?? '/') !== '/') {
-    $file = realpath($_SERVER['DOCUMENT_ROOT'] . (parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/'));
+    $file = realpath($_SERVER['DOCUMENT_ROOT'] . \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI']));
     if ($file !== false && is_file($file) && str_starts_with($file, realpath($_SERVER['DOCUMENT_ROOT']) . DIRECTORY_SEPARATOR)) {
         return false;
     }
@@ -489,8 +525,10 @@ PHP,
 <?php
 require_once %s;
 \Lyn\Autoloader::register();
+// Behind the lyn-hmr binary: the client's own address, not the binary's 127.0.0.1
+\Lyn\Dev\HmrBinary::trustProxiedClient();
 
-$uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$uri = \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI'] ?? '/');
 // Development: components' code readable, each its own script with a source map to its .lyn file
 \Lyn\Runtime\ComponentRegistry::debug();
 $source = %s;
@@ -989,6 +1027,10 @@ Usage:
 
   lyn split:plan [target] [--port=8080] [--replicas=1]
       Show discovered #[Service('...')] workers and production LYN_SPLIT_SERVICES configuration.
+
+  lyn service:keygen [name]
+      Make an Ed25519 keypair for the mesh caller [name] (default: gateway): its LYN_SERVICE_SIGNING_KEY,
+      and the LYN_SERVICE_PUBLIC_KEYS entry for the services it calls.
 
   lyn hmr [install] [--release=v1.0.0] [--to=dir]
       Show the lyn-hmr binary in use, or download this machine's build (macOS, Linux, Windows).

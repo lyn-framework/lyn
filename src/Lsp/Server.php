@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Lsp;
 
 use JsonException;
+use Throwable;
 
 /**
  * Standard Language Server Protocol (LSP 3.17) server over JSON-RPC 2.0 stdio streams.
@@ -18,7 +19,12 @@ use JsonException;
  */
 final class Server
 {
-    public const VERSION = '0.8.0';
+    public const VERSION = '0.8.1';
+
+    /** JSON-RPC 2.0 error codes */
+    private const PARSE_ERROR = -32700;
+    private const INVALID_REQUEST = -32600;
+    private const INTERNAL_ERROR = -32603;
 
     /** @var array<string, string> document URI => current unsaved text */
     private array $documents = [];
@@ -39,9 +45,15 @@ final class Server
     public function serve($in = STDIN, $out = STDOUT): int
     {
         while (true) {
-            $msg = self::readMessage($in);
+            $msg = self::readFrame($in);
             if ($msg === null) {
                 return $this->shutdownRequested ? 0 : 0;
+            }
+            if (is_int($msg)) {
+                // A bad message is one client mistake, not the end of the session: answer it and keep serving.
+                // Its id can't be known, so the error carries none, as JSON-RPC 2.0 asks.
+                self::writeMessage($out, $this->error(null, $msg, $msg === self::PARSE_ERROR ? 'Parse error' : 'Invalid Request'));
+                continue;
             }
             $method = $msg['method'] ?? null;
             if ($method === 'exit') {
@@ -68,6 +80,24 @@ final class Server
         $method = isset($msg['method']) && is_string($msg['method']) ? $msg['method'] : '';
         $params = isset($msg['params']) && is_array($msg['params']) ? $msg['params'] : [];
 
+        try {
+            return $this->dispatch($id, $hasId, $method, $params);
+        } catch (Throwable $e) {
+            // The analyzer compiles whatever the editor holds (and reads lyn.json, which may be half-written), so
+            // one request can fail. That request gets an error; the server and its open documents carry on.
+            $message = 'Lyn language server: ' . $method . ' failed: ' . $e->getMessage();
+            return $hasId
+                ? [$this->error($id, self::INTERNAL_ERROR, $message)]
+                : [['jsonrpc' => '2.0', 'method' => 'window/logMessage', 'params' => ['type' => 1, 'message' => $message]]];
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return list<array<string, mixed>>
+     */
+    private function dispatch(mixed $id, bool $hasId, string $method, array $params): array
+    {
         return match ($method) {
             'initialize' => [$this->result($id, [
                 'capabilities' => [
@@ -110,6 +140,20 @@ final class Server
      */
     public static function readMessage($in): ?array
     {
+        $frame = self::readFrame($in);
+        return is_array($frame) ? $frame : null;
+    }
+
+    /**
+     * Reads one framed message: the decoded message, null at the end of the stream, or a JSON-RPC error code
+     * (PARSE_ERROR, INVALID_REQUEST) for a frame that arrived whole but isn't a message, which the loop answers
+     * and then reads on from.
+     *
+     * @param resource $in
+     * @return array<string, mixed>|int|null
+     */
+    private static function readFrame($in): array|int|null
+    {
         $contentLength = null;
         while (true) {
             $line = fgets($in);
@@ -128,7 +172,8 @@ final class Server
             }
         }
         if ($contentLength <= 0) {
-            return null;
+            // A header block with a length that isn't a positive number: there is no body to skip
+            return self::INVALID_REQUEST;
         }
         $body = '';
         while (strlen($body) < $contentLength) {
@@ -140,10 +185,11 @@ final class Server
         }
         try {
             $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-            return is_array($decoded) ? $decoded : null;
         } catch (JsonException) {
-            return null;
+            return self::PARSE_ERROR;
         }
+        // A message is a JSON object; LSP doesn't send batches (lists) or bare values
+        return is_array($decoded) && ($decoded === [] || !array_is_list($decoded)) ? $decoded : self::INVALID_REQUEST;
     }
 
     /**
@@ -154,7 +200,8 @@ final class Server
      */
     public static function writeMessage($out, array $message): void
     {
-        $json = json_encode($message, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        // Substitute: a hover or diagnostic can quote a file that isn't valid UTF-8, which would otherwise throw here
+        $json = json_encode($message, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
         fwrite($out, 'Content-Length: ' . strlen($json) . "\r\n\r\n" . $json);
         fflush($out);
     }

@@ -382,7 +382,19 @@ final class JsxParser
                 if ($expr === null) {
                     throw $this->error("Attribute '{$name}' has an empty {} value", $braceAt);
                 }
-                $attrs[] = new JsxAttributeNode($name, JsxAttributeNode::KIND_EXPR, '', $expr, $this->base + $nameStart);
+                $attr = new JsxAttributeNode($name, JsxAttributeNode::KIND_EXPR, '', $expr, $this->base + $nameStart);
+                // On an element, onclick={...} isn't an event handler (that's onClick): it would render its value as
+                // the inline JavaScript of the attribute (browsers read attribute names in any case), where escaping
+                // doesn't help. A component's props are its own, so a prop such as online={...} stays allowed.
+                if (!ctype_upper($tag[0]) && !$attr->isEventHandler() && preg_match('/^on[a-z]/i', $name)) {
+                    $suggest = 'on' . ucfirst(strtolower(substr($name, 2)));
+                    throw $this->error(
+                        "'{$name}={...}' on <{$tag}> isn't an event handler: write {$suggest}={...} (on plus a capital letter)."
+                        . " Written as '{$name}', the value would become inline JavaScript in the page",
+                        $nameStart,
+                    );
+                }
+                $attrs[] = $attr;
             } else {
                 throw $this->error("The value of '{$name}' must be in quotes or in {...}", $i);
             }

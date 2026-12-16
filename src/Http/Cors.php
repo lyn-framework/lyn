@@ -42,10 +42,44 @@ final class Cors
         }
 
         $response = $next($request);
-        if ($allowOrigin === null) {
-            return $response;
+        $headers = $response->headers;
+        if ($allowOrigin !== null) {
+            foreach ($this->corsHeaders($allowOrigin) as $name => $value) {
+                if ($name !== 'Vary') {
+                    $headers[$name] ??= $value;
+                }
+            }
         }
-        return new Response($response->status, $response->headers + $this->corsHeaders($allowOrigin), $response->body);
+        // The answer depends on Origin whenever the allowed origins are a list: a cache must keep one copy per
+        // Origin, or it serves one site's Access-Control-Allow-Origin to another (and to requests without one)
+        if ($allowOrigin !== '*' && ($this->allowCredentials || !in_array('*', $this->allowedOrigins, true))) {
+            $headers = self::addVary($headers, 'Origin');
+        }
+        return new Response($response->status, $headers, $response->body);
+    }
+
+    /**
+     * Adds $field to the Vary header, keeping what is there ('X-Lyn-Navigate' becomes 'X-Lyn-Navigate, Origin').
+     *
+     * @param array<string, string> $headers
+     * @return array<string, string>
+     */
+    public static function addVary(array $headers, string $field): array
+    {
+        foreach ($headers as $name => $value) {
+            if (strcasecmp((string) $name, 'Vary') === 0) {
+                $fields = array_map('trim', explode(',', $value));
+                foreach ($fields as $existing) {
+                    if ($existing === '*' || strcasecmp($existing, $field) === 0) {
+                        return $headers;
+                    }
+                }
+                $headers[$name] = trim($value) === '' ? $field : $value . ', ' . $field;
+                return $headers;
+            }
+        }
+        $headers['Vary'] = $field;
+        return $headers;
     }
 
     private function matchOrigin(?string $origin): ?string

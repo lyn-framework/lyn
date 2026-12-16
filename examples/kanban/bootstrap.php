@@ -3,11 +3,13 @@
 declare(strict_types=1);
 
 use Kanban\App\BoardEngine;
+use Lyn\Admin;
 use Lyn\Auth;
 use Lyn\Db\Db;
 use Lyn\Db\Migrator;
 use Lyn\Live\Live;
 use Lyn\Mail\Mailer;
+use Lyn\Permissions;
 use Lyn\Queue\Queue;
 use Lyn\Schedule\Schedule;
 use Lyn\Storage\LocalDisk;
@@ -51,6 +53,14 @@ Auth::configure(
     currentUserResolver: static function (): ?array {
         if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
             @session_start();
+        }
+        $authId = Auth::id();
+        if ($authId !== null) {
+            $row = Db::table('users')->where('id', (int) $authId)->first();
+            if ($row !== null) {
+                unset($row['password_hash']);
+                return $row;
+            }
         }
         $signedOut = !empty($_SESSION['kanban_signed_out']);
         $uid = $_SESSION['lyn_auth_id'] ?? $_SESSION['kanban_uid'] ?? null;
@@ -107,7 +117,8 @@ $authed = static fn (?array $u): bool => $u !== null;
 foreach (['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities'] as $ch) {
     Live::channel($ch, $authed);
 }
-Live::channel('job:{id}', static fn (?array $u, string $id): bool => $u !== null);
+// Job progress: only the user who started the job (jobs are dispatched with owner: their id)
+Live::channel('job:{id}', Queue::jobGuard());
 
 // Register Durable Background Queue Handlers
 Queue::register('auto_balance_sprint', [BoardEngine::class, 'runAutoBalanceJob']);
@@ -129,4 +140,44 @@ if (Schedule::all() === []) {
         ->weekdays()
         ->withoutOverlapping()
         ->description('Log weekday morning overdue-task audit');
+}
+
+// Configure group tabs for `/_lyn/admin` (SVG icon keys only)
+Admin::group('Dashboard', icon: 'dashboard', order: 1, description: 'Real-time workspace health, KPIs, and column distribution');
+Admin::group('Users & Team', icon: 'users', order: 2, description: 'Browse members, invite accounts, manage roles, and bulk import CSV');
+Admin::group('Tasks & Audit', icon: 'tasks', order: 3, description: 'Inspect cross-project tasks, bulk import CSV, and view audit logs');
+Admin::group('Operations', icon: 'settings', order: 4, description: 'Workspace diagnostics, live cursor maintenance, and audit triggers');
+
+// Seed default Granular RBAC Roles & User Groups (editable live in `/_lyn/admin#rbac/roles`)
+if (Db::hasConnection()) {
+    Permissions::ensureTables();
+    if (Permissions::listRoles() === []) {
+        $adminRole = Permissions::createRole('Administrator', 'admin', 'Full unrestricted access to all workspace features and admin endpoints', ['*'], isSystem: true);
+        $leadRole = Permissions::createRole('Team Lead', 'lead', 'Manage board columns, create/edit/delete tasks, export CSV, and run cron', [
+            'tasks.create', 'tasks.edit', 'tasks.delete',
+            'board.manage_columns',
+            'insights.view', 'insights.export_csv', 'insights.run_cron',
+            'users.manage',
+        ]);
+        $memberRole = Permissions::createRole('Workspace Member', 'member', 'Create and edit tasks, view insights, and export CSV reports', [
+            'tasks.create', 'tasks.edit',
+            'insights.view', 'insights.export_csv',
+        ]);
+        $viewerRole = Permissions::createRole('Read-Only Viewer', 'viewer', 'Browse boards and insights without write permissions', [
+            'insights.view',
+        ]);
+
+        if (Permissions::listUserGroups() === []) {
+            $usersByRole = ['admin' => [], 'lead' => [], 'member' => []];
+            foreach (Db::table('users')->orderBy('id', 'asc')->get() as $u) {
+                $r = strtolower((string) ($u['role'] ?? 'member'));
+                if (isset($usersByRole[$r])) {
+                    $usersByRole[$r][] = (string) $u['id'];
+                }
+            }
+            Permissions::createUserGroup('Workspace Admins', 'workspace_admins', 'Administrators with full system access', [(int) $adminRole['id']], $usersByRole['admin']);
+            Permissions::createUserGroup('Engineering Leads', 'engineering_leads', 'Tech leads managing sprint boards, columns, and task triage', [(int) $leadRole['id']], $usersByRole['lead']);
+            Permissions::createUserGroup('Product & QA Team', 'product_qa', 'Product, platform, and QA contributors', [(int) $memberRole['id']], $usersByRole['member']);
+        }
+    }
 }

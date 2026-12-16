@@ -61,8 +61,17 @@ A route on a function with a lowercase name is an endpoint; on a component (capi
   endpoint, as with pages.
 - **`POST`, `PUT` and `PATCH` take JSON only**, sent with `Content-Type: application/json` (or another
   `+json` type); anything else is a 415. Browsers can't send that from another site without asking first, so
-  a form on another site can't post to your endpoints. Bodies are limited like server function calls (1 MB by
-  default, `ServerRegistry::configure(maxBodyBytes: ...)`).
+  a form on another site can't post JSON to your endpoints. Bodies are limited like server function calls
+  (1 MB by default, `ServerRegistry::configure(maxBodyBytes: ...)`).
+- **An endpoint with a `Lyn\Http\Request` or `Lyn\Http\UploadedFile` parameter** also takes other bodies: forms,
+  [uploads](uploads-and-storage.md) (`multipart/form-data`, up to 50 MB) and text. A form on another site can
+  send those, with your visitor's cookies, so they are taken only from your own site: a browser request whose
+  `Sec-Fetch-Site` isn't `same-origin` (or `none`), or whose `Origin` isn't the `Host` it was sent to, is a
+  `403`, as for server functions. Requests without these headers (`curl`, another server) aren't browsers
+  carrying someone's cookies, and are let through.
+- **The `Request`** is the one the browser sent: its `uri` and `path` are the real URL (`/api/loans/7`, not
+  the route), with the cookies, headers and the visitor's address, and what global middleware added with
+  `withAttribute()`.
 
 ## What comes back
 

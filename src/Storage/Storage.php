@@ -55,8 +55,7 @@ final class Storage
             return self::$disks[$key];
         }
         if ($key === 'local') {
-            $dir = getcwd() . '/storage';
-            return self::$disks['local'] = new LocalDisk($dir);
+            return self::$disks['local'] = new LocalDisk(self::defaultRoot());
         }
         throw new InvalidArgumentException("Storage disk '{$key}' is not configured");
     }
@@ -101,6 +100,21 @@ final class Storage
     public static function temporaryUrl(string $path, int $ttlSeconds = 900, string $method = 'GET', ?string $disk = null): string
     {
         return self::disk($disk)->temporaryUrl($path, $ttlSeconds, $method);
+    }
+
+    /**
+     * Where the 'local' disk keeps files when none is configured: <project>/storage, beside public/ and never
+     * inside it. Under PHP-FPM or Apache the working directory is public/, and a folder there is served by the
+     * web server as it is: an uploaded .php file would run. To serve uploads, configure a LocalDisk yourself.
+     */
+    public static function defaultRoot(): string
+    {
+        $source = \Lyn\Runtime\Loader::source();
+        if ($source instanceof \Lyn\Project && $source->basePath() !== '') {
+            return $source->basePath() . '/storage';
+        }
+        $cwd = getcwd() ?: '.';
+        return (basename($cwd) === 'public' ? dirname($cwd) : $cwd) . '/storage';
     }
 
     public static function reset(): void

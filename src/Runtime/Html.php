@@ -38,6 +38,29 @@ final class Html
         'novalidate' => true,
     ];
 
+    /**
+     * Attributes that hold a URL the browser loads or goes to. A javascript: URL there runs as script on the page,
+     * so a value in a scheme not in SAFE_SCHEMES becomes about:blank (see safeUrl()).
+     */
+    private const URL_ATTRS = [
+        'href' => true,
+        'xlink:href' => true,
+        'src' => true,
+        'action' => true,
+        'formaction' => true,
+        'poster' => true,
+        'cite' => true,
+    ];
+
+    /** blob: URLs are made by the page's own script; data: is kept for images only (see safeUrl()). */
+    private const SAFE_SCHEMES = ['http' => true, 'https' => true, 'mailto' => true, 'tel' => true, 'sms' => true, 'blob' => true];
+
+    /**
+     * Attributes whose values are the strings "true" and "false" rather than present or absent: aria-expanded="false"
+     * says something, and spellcheck or draggable left out means the browser's default, not false.
+     */
+    private const STRING_BOOLEANS = ['draggable' => true, 'spellcheck' => true, 'contenteditable' => true];
+
     public static function escape(mixed $value): string
     {
         if ($value === null || is_bool($value)) {
@@ -76,11 +99,16 @@ final class Html
     {
         $lowerTag = strtolower($tag);
         unset($attrs['key']); // key={...} identifies list rows in the browser; it is not an attribute
-        // html={...}: trusted HTML as the element's content, not escaped
+        // html={...}: trusted HTML as the element's content, not escaped. data-pe-html marks it, so that the browser
+        // never takes island markers inside it for its own (sanitized HTML keeps data-* attributes)
         if (array_key_exists('html', $attrs)) {
             $html = $attrs['html'];
             $children = [$html instanceof RawHtml ? $html : new RawHtml($html === null || $html === false ? '' : (string) $html)];
-            unset($attrs['html']);
+            $marked = [];
+            foreach ($attrs as $name => $value) { // where html was, as the browser sets it
+                $marked += $name === 'html' ? ['data-pe-html' => true] : [$name => $value];
+            }
+            $attrs = $marked;
         }
         // value={...} works on <textarea> and <select> as in the browser: the text, or the option to select
         if ($lowerTag === 'textarea' && array_key_exists('value', $attrs)) {
@@ -173,38 +201,82 @@ final class Html
 
     /**
      * One attribute as it is written in a tag, with the space before it: ` name="value"`, ` name` for true (or a
-     * boolean attribute such as disabled that is truthy), nothing for null or false. A style or class given as an
-     * array is joined. The compiler writes static markup with this, and calls it for values known only at runtime.
+     * boolean attribute such as disabled that is truthy), nothing for null or false. A style given as an array is
+     * joined into declarations; any other array is a space-separated list, as class takes it. aria-* and the
+     * attributes in STRING_BOOLEANS write true and false out. A URL attribute keeps only safe URLs (safeUrl()). The
+     * compiler writes static markup with this, and calls it for values known only at runtime; the browser's
+     * applyAttr() in runtime/lyn.js does the same.
      */
     public static function attribute(string $name, mixed $value): string
     {
+        $name = self::normalizeAttrName($name);
+        $lower = strtolower($name);
+        if (is_bool($value) && (isset(self::STRING_BOOLEANS[$lower]) || str_starts_with($lower, 'aria-'))) {
+            return ' ' . $name . '="' . ($value ? 'true' : 'false') . '"';
+        }
         if ($value === null || $value === false) {
             return '';
         }
-        $name = self::normalizeAttrName($name);
         if (is_array($value)) {
-            if ($name === 'style') {
-                $chunks = [];
-                foreach ($value as $prop => $propVal) {
-                    if ($propVal !== null && $propVal !== false) {
-                        $chunks[] = $prop . ':' . $propVal;
-                    }
-                }
-                $value = implode(';', $chunks);
-            } elseif ($name === 'class') {
-                $classes = [];
-                foreach ($value as $k => $v) {
-                    if ($v) {
-                        $classes[] = is_int($k) ? (string) $v : (string) $k;
-                    }
-                }
-                $value = implode(' ', $classes);
-            }
+            $value = $name === 'style' ? self::styleDeclarations($value) : self::tokenList($value);
         }
-        if ($value === true || (isset(self::BOOLEAN_ATTRS[strtolower($name)]) && $value)) {
+        if ($value === true || (isset(self::BOOLEAN_ATTRS[$lower]) && $value)) {
             return ' ' . $name;
         }
-        return ' ' . $name . '="' . htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
+        $value = (string) $value;
+        if (isset(self::URL_ATTRS[$lower])) {
+            $value = self::safeUrl($value);
+        }
+        return ' ' . $name . '="' . htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
+    }
+
+    /**
+     * $url, or about:blank when its scheme could run script on the page (javascript:, vbscript:) or open a page of
+     * its own (data:text/html): kept are URLs without a scheme (/path, ?q, #id, //host/path), the schemes in
+     * SAFE_SCHEMES and data:image/. The scheme is read as a browser reads it: after leading spaces and control
+     * characters, with tabs and line breaks anywhere taken out ("java\tscript:" is javascript:).
+     */
+    public static function safeUrl(string $url): string
+    {
+        $bare = str_replace(["\t", "\n", "\r"], '', ltrim($url, "\x00..\x20"));
+        if (!preg_match('/^([a-z][a-z0-9+.\-]*):/i', $bare, $m)) {
+            return $url;
+        }
+        $scheme = strtolower($m[1]);
+        return isset(self::SAFE_SCHEMES[$scheme]) || ($scheme === 'data' && stripos($bare, 'data:image/') === 0) ? $url : 'about:blank';
+    }
+
+    /**
+     * style={['color' => $c]}: each property and value escaped for CSS, so that a ; { or } in a value stays part of
+     * it ("red;position:fixed" can't add a declaration). Escapes already in a value (\201C, \;) are kept.
+     */
+    private static function styleDeclarations(array $map): string
+    {
+        $chunks = [];
+        foreach ($map as $prop => $propVal) {
+            if ($propVal !== null && $propVal !== false) {
+                $chunks[] = self::cssEscape((string) $prop) . ':' . self::cssEscape((string) $propVal);
+            }
+        }
+        return implode(';', $chunks);
+    }
+
+    /** Puts a backslash before ; { } and before a backslash that ends $css (it would escape the ; after it). */
+    private static function cssEscape(string $css): string
+    {
+        return (string) preg_replace_callback('/\\\\[\s\S]?|[;{}]/', static fn (array $m): string => strlen($m[0]) === 2 ? $m[0] : '\\' . $m[0], $css);
+    }
+
+    /** class={['a', 'b' => $on]} and any other attribute given an array: the values, and the keys whose value is truthy. */
+    private static function tokenList(array $value): string
+    {
+        $tokens = [];
+        foreach ($value as $k => $v) {
+            if ($v) {
+                $tokens[] = is_int($k) ? (string) $v : (string) $k;
+            }
+        }
+        return implode(' ', $tokens);
     }
 
     /**

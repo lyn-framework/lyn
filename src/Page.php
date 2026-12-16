@@ -6,6 +6,7 @@ namespace Lyn;
 
 use Lyn\Routing\NotFound;
 use Lyn\Runtime\ComponentRegistry;
+use Lyn\Runtime\Html;
 use Lyn\Routing\Redirect;
 use Lyn\Routing\RouteTable;
 
@@ -52,6 +53,17 @@ final class Page
     public static function head(string $html): void
     {
         self::$head[$html] = true;
+    }
+
+    /**
+     * Adds <meta name="$name" content="$content"> to the <head>, both escaped: for values from data (a post's title
+     * or summary), which Page::head() would take as HTML. Open Graph names (og:title, article:author, fb:app_id)
+     * are written as property="...", as that protocol asks.
+     */
+    public static function meta(string $name, string $content): void
+    {
+        $key = preg_match('/^(og|article|book|profile|music|video|fb):/i', $name) ? 'property' : 'name';
+        self::head((string) Html::element('meta', [$key => $name, 'content' => $content]));
     }
 
     public static function redirect(string $url, int $status = 302): never

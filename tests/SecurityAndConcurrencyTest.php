@@ -123,6 +123,52 @@ final class SecurityAndConcurrencyTest
             ], '', [], '127.0.0.1');
             Assert::same(403, $studio->handle($crossOrigin)->status, 'Studio rejects cross-origin Origin header');
 
+            // DNS rebinding: attacker.example re-pointed at 127.0.0.1 is same-origin with itself, so the request
+            // comes from loopback with Studio's header, Sec-Fetch-Site: same-origin and Origin matching Host
+            $rebound = static fn (string $method, string $path, string $body = ''): Request => new Request($method, Studio::PREFIX . $path, [], [
+                'x-lyn-studio' => '1',
+                'content-type' => 'application/json',
+                'sec-fetch-site' => 'same-origin',
+                'origin' => 'http://rebind.attacker.example:8080',
+                'host' => 'rebind.attacker.example:8080',
+            ], $body, [], '127.0.0.1');
+            $createTable = $studio->handle($rebound('POST', '/api/db/query', (string) json_encode(['sql' => 'CREATE TABLE pwned (x)', 'allowWrite' => true])));
+            Assert::same(403, $createTable->status, 'Studio refuses a write from a DNS-rebinding host name');
+            Assert::contains('LYN_STUDIO_HOSTS=rebind.attacker.example', $createTable->body, 'the refusal says how to allow a host name');
+            Assert::same(403, $studio->handle($rebound('GET', '/api/db/tables'))->status, 'Studio refuses a read from a DNS-rebinding host name');
+            Assert::same(403, $studio->handle($rebound('GET', ''))->status, 'Studio refuses its page to a DNS-rebinding host name');
+            Assert::same(403, $studio->handle(new Request('GET', Studio::PREFIX, [], ['host' => 'localhost.attacker.example'], '', [], '127.0.0.1'))->status, 'a name merely starting with localhost is refused');
+            Assert::same(403, $studio->handle(new Request('GET', Studio::PREFIX, [], ['host' => '[::1'], '', [], '127.0.0.1'))->status, 'a malformed IPv6 Host is refused');
+
+            // Names that can't be re-pointed: localhost, *.localhost, IP addresses, any port; no Host (not a browser)
+            foreach (['localhost', 'localhost:8080', 'LocalHost:8080', 'myapp.localhost:8080', '127.0.0.1:8080', '[::1]:8080', '192.168.1.20:8080', null] as $host) {
+                $headers = $host === null ? [] : ['host' => $host];
+                $resp = $studio->handle(new Request('GET', Studio::PREFIX, [], $headers, '', [], '127.0.0.1'));
+                Assert::same(200, $resp->status, 'Studio answers to host ' . ($host ?? '(none)'));
+            }
+
+            // Names the developer allows: as a constructor list, or LYN_STUDIO_HOSTS (what lyn serve --host sets)
+            $named = new Request('GET', Studio::PREFIX, [], ['host' => 'MyApp.test:8080'], '', [], '127.0.0.1');
+            Assert::same(403, $studio->handle($named)->status, 'an unlisted /etc/hosts name is refused');
+            Assert::same(200, (new Studio($project, $profiler, allowedHosts: ['myapp.test']))->handle($named)->status, 'allowedHosts adds a name');
+            putenv(Studio::HOSTS_ENV . '=other.test, myapp.test:9000');
+            try {
+                Assert::same(200, $studio->handle($named)->status, 'LYN_STUDIO_HOSTS adds names, ignoring case and port');
+            } finally {
+                putenv(Studio::HOSTS_ENV);
+            }
+
+            // Behind a guard (Studio opened at a real domain), Host is checked only when names are listed
+            $staging = new Request('GET', Studio::PREFIX, [], ['host' => 'studio.example.com'], '', [], '203.0.113.9');
+            $allowAll = static fn (): bool => true;
+            Assert::same(200, (new Studio($project, $profiler, guard: $allowAll))->handle($staging)->status, 'a guard without allowedHosts answers to any name');
+            $listed = new Studio($project, $profiler, guard: $allowAll, allowedHosts: ['studio.example.com']);
+            Assert::same(200, $listed->handle($staging)->status, 'a guard with allowedHosts answers to a listed name');
+            $other = new Request('GET', Studio::PREFIX, [], ['host' => 'rebind.attacker.example'], '', [], '203.0.113.9');
+            Assert::same(403, $listed->handle($other)->status, 'a guard with allowedHosts refuses other names');
+            $ipHost = new Request('GET', Studio::PREFIX, [], ['host' => '127.0.0.1:8080'], '', [], '127.0.0.1');
+            Assert::same(403, $listed->handle($ipHost)->status, 'a guard with allowedHosts answers only to them');
+
             // ui/export blocks non-.lyn files like .env
             $exportEnv = new Request('POST', Studio::PREFIX . '/api/ui/export', [], [
                 'x-lyn-studio' => '1',

@@ -14,6 +14,15 @@ use InvalidArgumentException;
  *
  * Supports `*`, `* / n`, ranges (`1-5`), stepped ranges (`0-30/5`), comma lists (`1,15`),
  * Sunday as `0` or `7`, and standard aliases (`@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`).
+ *
+ * Follows Vixie cron where cron implementations differ:
+ *  - When both day-of-month and day-of-week are restricted (neither starts with `*`), a day matches if
+ *    EITHER matches: `0 0 1 * 1` runs on the 1st and on every Monday.
+ *  - Daylight-saving changes only affect fixed-time entries (minute and hour both not starting with `*`).
+ *    When clocks go back, the repeated hour doesn't run them a second time. When clocks go forward, entries
+ *    whose time fell in the skipped hour run in the first minute after the change. Entries whose minute or
+ *    hour starts with `*` (every few minutes, hourly) keep following the real clock, so they run in both
+ *    copies of a repeated hour and not at all in a skipped one.
  */
 final class CronExpression
 {
@@ -41,6 +50,12 @@ final class CronExpression
     /** @var array<int, true> */
     private readonly array $weekdays;
 
+    /** Day-of-month or day-of-week starts with `*`: the two day fields are then ANDed, as in Vixie cron. */
+    private readonly bool $dayStar;
+
+    /** Minute and hour are both pinned (don't start with `*`), so the entry gets the DST rules above. */
+    private readonly bool $fixedTime;
+
     public function __construct(string $expression)
     {
         $clean = trim($expression);
@@ -63,16 +78,107 @@ final class CronExpression
             unset($dow[7]);
         }
         $this->weekdays = $dow;
+        $this->dayStar = str_starts_with($parts[2], '*') || str_starts_with($parts[4], '*');
+        $this->fixedTime = !str_starts_with($parts[0], '*') && !str_starts_with($parts[1], '*');
     }
 
+    /**
+     * True if the entry should run in the minute containing `$at`, read as wall-clock time in `$at`'s own
+     * timezone (see the class comment for the daylight-saving rules).
+     */
     public function isDue(?DateTimeInterface $at = null): bool
     {
         $dt = $at ?? new DateTimeImmutable('now');
-        return isset($this->minutes[(int) $dt->format('i')])
-            && isset($this->hours[(int) $dt->format('G')])
-            && isset($this->days[(int) $dt->format('j')])
-            && isset($this->months[(int) $dt->format('n')])
-            && isset($this->weekdays[(int) $dt->format('w')]);
+        if ($this->matchesWallClock(
+            (int) $dt->format('i'),
+            (int) $dt->format('G'),
+            (int) $dt->format('j'),
+            (int) $dt->format('n'),
+            (int) $dt->format('w'),
+        )) {
+            // The second pass through a repeated hour: a fixed-time entry already ran in the first one
+            return !($this->fixedTime && self::inRepeatedHour($dt));
+        }
+        return $this->fixedTime && $this->matchesSkippedTime($dt);
+    }
+
+    private function matchesWallClock(int $minute, int $hour, int $day, int $month, int $weekday): bool
+    {
+        return isset($this->minutes[$minute])
+            && isset($this->hours[$hour])
+            && isset($this->months[$month])
+            && $this->matchesDay($day, $weekday);
+    }
+
+    private function matchesDay(int $day, int $weekday): bool
+    {
+        if ($this->dayStar) {
+            return isset($this->days[$day]) && isset($this->weekdays[$weekday]);
+        }
+        return isset($this->days[$day]) || isset($this->weekdays[$weekday]);
+    }
+
+    /**
+     * The clocks went back within the last 3 hours and `$dt` is in the stretch they repeat, i.e. the same
+     * wall-clock time already happened once with the earlier offset.
+     */
+    private static function inRepeatedHour(DateTimeInterface $dt): bool
+    {
+        $ts = $dt->getTimestamp();
+        foreach (self::transitionsBefore($dt) as [$at, $delta]) {
+            if ($delta < 0 && $ts >= $at && $ts < $at - $delta) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * In the first minute after the clocks went forward, true if the entry's time fell in the wall-clock
+     * minutes that were skipped, so it runs late rather than not at all that day.
+     */
+    private function matchesSkippedTime(DateTimeInterface $dt): bool
+    {
+        $ts = $dt->getTimestamp();
+        foreach (self::transitionsBefore($dt) as [$at, $delta, $offsetBefore]) {
+            if ($delta <= 0 || $ts < $at || $ts >= $at + 60) {
+                continue;
+            }
+            // The skipped wall-clock minutes, read as the UTC fields of (instant + old offset)
+            for ($wall = $at + $offsetBefore, $end = $wall + $delta; $wall < $end; $wall += 60) {
+                if ($this->matchesWallClock(
+                    (int) gmdate('i', $wall),
+                    (int) gmdate('G', $wall),
+                    (int) gmdate('j', $wall),
+                    (int) gmdate('n', $wall),
+                    (int) gmdate('w', $wall),
+                )) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Offset changes of `$dt`'s timezone in the 3 hours up to `$dt` (the window Vixie cron uses).
+     *
+     * @return list<array{0: int, 1: int, 2: int}> [instant, offset change in seconds, offset before]
+     */
+    private static function transitionsBefore(DateTimeInterface $dt): array
+    {
+        $ts = $dt->getTimestamp();
+        $tz = $dt->getTimezone();
+        $transitions = $tz !== false ? $tz->getTransitions($ts - 10800, $ts) : false;
+        if (!is_array($transitions) || count($transitions) < 2) {
+            return []; // fixed-offset zones (`+02:00`) and zones with no change in the window
+        }
+        $out = [];
+        for ($i = 1, $n = count($transitions); $i < $n; $i++) {
+            $before = (int) $transitions[$i - 1]['offset'];
+            $out[] = [(int) $transitions[$i]['ts'], (int) $transitions[$i]['offset'] - $before, $before];
+        }
+        return $out;
     }
 
     /** Computes the next matching DateTimeImmutable strictly after `$from` (minute precision). */
@@ -88,7 +194,7 @@ final class CronExpression
                 $cur = $cur->modify('first day of next month')->setTime(0, 0, 0);
                 continue;
             }
-            if (!isset($this->days[(int) $cur->format('j')]) || !isset($this->weekdays[(int) $cur->format('w')])) {
+            if (!$this->matchesDay((int) $cur->format('j'), (int) $cur->format('w'))) {
                 $cur = $cur->add(new DateInterval('P1D'))->setTime(0, 0, 0);
                 continue;
             }

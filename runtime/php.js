@@ -4,7 +4,7 @@
 // dist/php.json, where Lyn\Runtime\BrowserFunctions picks them from, so keep this file's shape: helpers as
 // `function name(...)` blocks, then one `name(...) { ... },` entry per function in the returned object, at the
 // indentation used here.
-(({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, toNumber, typeName, utf8Length, valuesOf }) => {
+(({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, setKey, toNumber, typeName, utf8Length, valuesOf }) => {
   function phpRound(value, precision) {
     const p = precision || 0;
     const m = Math.pow(10, p);
@@ -53,7 +53,7 @@
     for (const k of Object.keys(arr)) delete arr[k];
     let i = 0;
     for (; i < values.length; i++) arr[i] = values[i];
-    for (const [k, v] of rest) arr[typeof k === 'number' ? i++ : k] = v;
+    for (const [k, v] of rest) setKey(arr, typeof k === 'number' ? i++ : k, v);
   }
 
   function zState() {
@@ -64,6 +64,20 @@
       };
     }
     return global.__lynZ;
+  }
+
+  function lynPermissions() {
+    if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
+    if (global.document && typeof global.document.querySelector === 'function') {
+      const meta = global.document.querySelector('meta[name="lyn-permissions"]');
+      if (meta) {
+        try {
+          const parsed = JSON.parse(meta.getAttribute('content') || '[]');
+          if (Array.isArray(parsed)) return parsed;
+        } catch {}
+      }
+    }
+    return [];
   }
 
   return {
@@ -386,7 +400,7 @@
       for (const a of arrays) {
         for (const [k, v] of entriesOf(a)) {
           if (typeof k === 'number') out[next++] = v;
-          else out[k] = v;
+          else setKey(out, k, v);
         }
       }
       return fromEntries(Object.keys(out).map((k) => [/^(0|[1-9]\d*)$/.test(k) ? Number(k) : k, out[k]]), true);
@@ -443,7 +457,7 @@
         if (value === undefined) continue;
         if (!useIndex) { out.push(value); continue; }
         const key = row[indexKey] === undefined ? next : row[indexKey];
-        out[key] = value;
+        setKey(out, key, value);
         if (/^(0|-?[1-9]\d*)$/.test(String(key))) next = Math.max(next, Number(key) + 1);
       }
       return out;
@@ -630,6 +644,26 @@
       if (idx === -1) return false;
       stack.splice(idx, 1);
       return true;
+    },
+
+    // --- Granular RBAC permissions
+    is_allowed(permission) {
+      const rawKey = String(permission === undefined || permission === null ? '' : permission).trim().toLowerCase();
+      if (!rawKey) return false;
+      const wanted = rawKey.split(/[|,]+/).map((s) => s.trim()).filter(Boolean);
+      if (!wanted.length) return false;
+      const grants = lynPermissions();
+      for (let i = 0; i < wanted.length; i++) {
+        const needle = wanted[i];
+        for (let j = 0; j < grants.length; j++) {
+          const g = String(grants[j] || '').trim().toLowerCase();
+          if (!g) continue;
+          if (g === '*' || g === needle) return true;
+          if (g.endsWith('.*') && needle.startsWith(g.slice(0, -1))) return true;
+          if (g.endsWith(':*') && needle.startsWith(g.slice(0, -1))) return true;
+        }
+      }
+      return false;
     },
   };
 })

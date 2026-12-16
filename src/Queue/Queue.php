@@ -7,9 +7,11 @@ namespace Lyn\Queue;
 use Closure;
 use InvalidArgumentException;
 use Lyn\Db\Db;
+use Lyn\Db\Query;
 use Lyn\Db\Schema;
 use Lyn\Db\Table;
 use Lyn\Live\Live;
+use PDOException;
 use RuntimeException;
 use Throwable;
 
@@ -17,8 +19,10 @@ use Throwable;
  * Zero-dependency durable database-backed job queue with:
  *  - Atomic race-safe job claiming (BEGIN IMMEDIATE on SQLite / conditional atomic update)
  *  - Priority ordering + delayed scheduling (`dispatchAfter`)
- *  - Unique job deduplication (`uniqueKey`)
- *  - Crash recovery via worker leases (`leaseSeconds`)
+ *  - Unique job deduplication (`uniqueKey`), enforced by a unique index so concurrent dispatches can't both insert
+ *  - Crash recovery via worker leases (`leaseSeconds`), renewed with `$job->extendLease()`; a worker that lost its
+ *    lease can't delete, retry or dead-letter the job another worker now holds
+ *  - Optional job owner (`owner:`) so `job:{id}` live channels and progress reads can be limited to that user
  *  - Exponential backoff retries + dead-letter `_lyn_failed_jobs` table
  *  - Named closure handlers OR invokable / `handle(array $payload)` job classes
  */
@@ -27,6 +31,8 @@ final class Queue
     public const JOBS_TABLE = '_lyn_jobs';
     public const FAILED_TABLE = '_lyn_failed_jobs';
     public const PROGRESS_TABLE = '_lyn_job_progress';
+    /** One row per live `uniqueKey`: its unique index is what makes deduplication safe under concurrency. */
+    public const UNIQUE_TABLE = '_lyn_job_unique_keys';
     public const MAX_PAYLOAD_BYTES = 1_048_576; // 1 MiB safety cap
 
     /** @var array<string, Closure(array<string, mixed>, Job): void> */
@@ -90,6 +96,25 @@ final class Queue
         if (isset(self::$ensured[$conn])) {
             return;
         }
+        if (Db::driver($conn) === 'mysql' && Db::pdo($conn)->inTransaction()) {
+            // MySQL commits the open transaction on any CREATE or ALTER TABLE, even CREATE TABLE IF NOT EXISTS of a
+            // table that is there, which would take the caller's rollback away: only look
+            $tables = Schema::tables($conn);
+            $missing = array_values(array_diff([self::JOBS_TABLE, self::UNIQUE_TABLE, self::FAILED_TABLE, self::PROGRESS_TABLE], $tables));
+            foreach ([self::JOBS_TABLE, self::PROGRESS_TABLE] as $table) {
+                if (!in_array($table, $missing, true)
+                    && !in_array('owner', array_map('strtolower', array_column(Schema::columns($table, $conn), 'name')), true)) {
+                    $missing[] = $table . '.owner';
+                }
+            }
+            if ($missing !== []) {
+                throw new RuntimeException('Queue: ' . implode(', ', $missing) . ' must be created first, and creating them '
+                    . 'inside a transaction would commit the transaction on MySQL. Call Queue::ensureTables() once outside a '
+                    . 'transaction (at deploy time, in a migration or at boot).');
+            }
+            self::$ensured[$conn] = true;
+            return;
+        }
         Schema::create(self::JOBS_TABLE, static function (Table $t): void {
             $t->id();
             $t->string('queue', 64)->default('default');
@@ -104,8 +129,20 @@ final class Queue
             $t->string('unique_key', 191)->nullable();
             $t->text('last_error')->nullable();
             $t->integer('created_at');
+            $t->string('owner', 191)->nullable();
             $t->index(['queue', 'available_at', 'reserved_at']);
             $t->index(['queue', 'unique_key']);
+        }, ifNotExists: true, connection: $conn);
+
+        // A separate table rather than a unique index on _lyn_jobs: SQL Server lets a unique index hold only one
+        // NULL, and most jobs have no key
+        Schema::create(self::UNIQUE_TABLE, static function (Table $t): void {
+            $t->id();
+            $t->string('queue', 64);
+            $t->string('unique_key', 191);
+            $t->integer('job_id');
+            $t->integer('created_at');
+            $t->unique(['queue', 'unique_key']);
         }, ifNotExists: true, connection: $conn);
 
         Schema::create(self::FAILED_TABLE, static function (Table $t): void {
@@ -133,17 +170,30 @@ final class Queue
             $t->text('error')->nullable();
             $t->integer('updated_at');
             $t->integer('expires_at');
+            $t->string('owner', 191)->nullable();
             $t->index(['status', 'updated_at']);
             $t->index(['expires_at']);
         }, ifNotExists: true, connection: $conn);
 
-        self::$ensured[$conn] = true;
+        // Tables created before job owners existed
+        self::addMissingColumn(self::JOBS_TABLE, 'owner', $conn);
+        self::addMissingColumn(self::PROGRESS_TABLE, 'owner', $conn);
+
+        // Inside a transaction the CREATEs can still be rolled back (SQLite and PostgreSQL DDL is transactional),
+        // so only remember them once they can't be
+        if (!Db::pdo($conn)->inTransaction()) {
+            self::$ensured[$conn] = true;
+        }
     }
 
     /**
      * Persists a durable job onto $queue and returns its job ID.
      * If $uniqueKey is provided and a job with that key is already pending/reserved on $queue,
      * returns the existing job ID without inserting a duplicate.
+     *
+     * $owner (usually the user's id) is recorded with the job and its progress, so `Queue::jobGuard()` and
+     * `Queue::isOwner()` can keep other users from reading it. Owned jobs always get a progress row, so their
+     * final status stays readable after they finish.
      *
      * @param array<string, mixed> $payload
      */
@@ -157,6 +207,7 @@ final class Queue
         int $priority = 0,
         ?string $connection = null,
         ?int $now = null,
+        int|string|null $owner = null,
     ): int {
         $conn = $connection ?? self::$connection;
         self::ensureTables($conn);
@@ -175,8 +226,12 @@ final class Queue
             throw new InvalidArgumentException('Job payload exceeds maximum size of ' . self::MAX_PAYLOAD_BYTES . ' bytes');
         }
 
-        return Db::transaction(static function () use ($conn, $queue, $job, $encoded, $maxAttempts, $priority, $availableAt, $uniqueKey, $ts): int {
-            if ($uniqueKey !== null && $uniqueKey !== '') {
+        $uniqueKey = $uniqueKey !== '' ? $uniqueKey : null;
+        $ownerId = $owner !== null && $owner !== '' ? (string) $owner : null;
+
+        return Db::transaction(static function () use ($conn, $queue, $job, $encoded, $maxAttempts, $priority, $availableAt, $uniqueKey, $ts, $ownerId): int {
+            if ($uniqueKey !== null) {
+                // Cheap check first; claimUniqueKey() below is what settles two dispatches racing each other
                 $existing = Db::table(self::JOBS_TABLE, $conn)
                     ->where('queue', $queue)
                     ->where('unique_key', $uniqueKey)
@@ -186,7 +241,7 @@ final class Queue
                 }
             }
 
-            return (int) Db::table(self::JOBS_TABLE, $conn)->insertGetId([
+            $id = (int) Db::table(self::JOBS_TABLE, $conn)->insertGetId([
                 'queue' => $queue,
                 'name' => $job,
                 'payload' => $encoded,
@@ -196,10 +251,38 @@ final class Queue
                 'available_at' => $availableAt,
                 'reserved_at' => null,
                 'reserved_by' => null,
-                'unique_key' => $uniqueKey !== '' ? $uniqueKey : null,
+                'unique_key' => $uniqueKey,
                 'last_error' => null,
                 'created_at' => $ts,
+                'owner' => $ownerId,
             ]);
+
+            if ($uniqueKey !== null) {
+                $holder = self::claimUniqueKey($conn, $queue, $uniqueKey, $id, $ts);
+                if ($holder !== $id) {
+                    Db::table(self::JOBS_TABLE, $conn)->where('id', $id)->delete();
+                    return $holder;
+                }
+            }
+
+            if ($ownerId !== null) {
+                Db::table(self::PROGRESS_TABLE, $conn)->insert([
+                    'job_id' => $id,
+                    'queue' => $queue,
+                    'name' => $job,
+                    'status' => 'pending',
+                    'progress' => 0,
+                    'message' => null,
+                    'result' => null,
+                    'error' => null,
+                    'updated_at' => $ts,
+                    // Counted from when the job can first run, so a long delay doesn't prune it before it starts
+                    'expires_at' => $availableAt + self::$progressTtlSeconds,
+                    'owner' => $ownerId,
+                ]);
+            }
+
+            return $id;
         }, $conn);
     }
 
@@ -218,8 +301,9 @@ final class Queue
         int $priority = 0,
         ?string $connection = null,
         ?int $now = null,
+        int|string|null $owner = null,
     ): int {
-        return self::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority, $connection, $now);
+        return self::dispatch($job, $payload, $queue, $delaySeconds, $maxAttempts, $uniqueKey, $priority, $connection, $now, $owner);
     }
 
     /**
@@ -240,28 +324,32 @@ final class Queue
         $staleBefore = $ts - max(1, $leaseSeconds);
         $worker = $workerId ?? (gethostname() . ':' . getmypid());
 
-        return Db::transaction(static function () use ($conn, $queue, $ts, $staleBefore, $worker): ?Job {
-            $rows = Db::select(
-                'SELECT * FROM "' . self::JOBS_TABLE . '"'
-                . ' WHERE "queue" = ? AND "available_at" <= ? AND ("reserved_at" IS NULL OR "reserved_at" <= ?)'
-                . ' ORDER BY "priority" DESC, "available_at" ASC, "id" ASC LIMIT 1',
-                [$queue, $ts, $staleBefore],
-                $conn,
-            );
-            if ($rows === []) {
+        // Free, or held by a worker whose lease ran out
+        $claimable = static fn (Query $q): Query => $q->whereNull('reserved_at')->orWhere('reserved_at', '<=', $staleBefore);
+
+        return Db::transaction(static function () use ($conn, $queue, $ts, $worker, $claimable): ?Job {
+            // Built with the query builder so identifiers and the row limit come out in the connection's dialect
+            // (MySQL backticks, SQL Server's OFFSET ... FETCH)
+            $row = Db::table(self::JOBS_TABLE, $conn)
+                ->where('queue', $queue)
+                ->where('available_at', '<=', $ts)
+                ->where($claimable)
+                ->orderBy('priority', 'desc')
+                ->orderBy('available_at', 'asc')
+                ->orderBy('id', 'asc')
+                ->first();
+            if ($row === null) {
                 return null;
             }
-            $row = $rows[0];
             $id = (int) $row['id'];
             $nextAttempts = ((int) $row['attempts']) + 1;
 
-            $affected = Db::statement(
-                'UPDATE "' . self::JOBS_TABLE . '"'
-                . ' SET "reserved_at" = ?, "reserved_by" = ?, "attempts" = ?'
-                . ' WHERE "id" = ? AND ("reserved_at" IS NULL OR "reserved_at" <= ?)',
-                [$ts, $worker, $nextAttempts, $id, $staleBefore],
-                $conn,
-            );
+            // Conditional, so a worker that read the same row concurrently claims nothing. attempts goes up on
+            // every claim, which makes (id, reserved_by, attempts) identify this one reservation: see ownedBy()
+            $affected = Db::table(self::JOBS_TABLE, $conn)
+                ->where('id', $id)
+                ->where($claimable)
+                ->update(['reserved_at' => $ts, 'reserved_by' => $worker, 'attempts' => $nextAttempts]);
             if ($affected !== 1) {
                 return null;
             }
@@ -271,6 +359,27 @@ final class Queue
             $row['attempts'] = $nextAttempts;
             return Job::fromRow($row, $conn);
         }, $conn);
+    }
+
+    /**
+     * Renews a reserved job's lease, so a job that runs longer than `leaseSeconds` isn't handed to a second
+     * worker while it is still running. Call it (or `$job->extendLease()`, or report progress, which renews it
+     * too) more often than the lease length.
+     *
+     * Returns false if this worker no longer holds the job: the lease ran out and another worker took it, or
+     * the job was cleared. The handler should then stop, since its result won't be recorded.
+     */
+    public static function extendLease(Job $job, ?int $now = null): bool
+    {
+        if ($job->reservedBy === null) {
+            return false; // not a reserved job (e.g. one from Queue::list()): don't mark it reserved
+        }
+        $updated = self::ownedBy($job)->update(['reserved_at' => $now ?? time()]);
+        if ($updated > 0) {
+            return true;
+        }
+        // MySQL counts only changed rows, so a second renewal in the same second reports 0: look again
+        return self::ownedBy($job)->exists();
     }
 
     /**
@@ -346,29 +455,16 @@ final class Queue
         self::ensureTables($conn);
         $ts = $now ?? time();
 
-        $pending = (int) (Db::select(
-            'SELECT COUNT(*) AS c FROM "' . self::JOBS_TABLE . '" WHERE "reserved_at" IS NULL AND "available_at" <= ?',
-            [$ts],
-            $conn,
-        )[0]['c'] ?? 0);
-        $delayed = (int) (Db::select(
-            'SELECT COUNT(*) AS c FROM "' . self::JOBS_TABLE . '" WHERE "reserved_at" IS NULL AND "available_at" > ?',
-            [$ts],
-            $conn,
-        )[0]['c'] ?? 0);
-        $reserved = (int) (Db::select(
-            'SELECT COUNT(*) AS c FROM "' . self::JOBS_TABLE . '" WHERE "reserved_at" IS NOT NULL',
-            [],
-            $conn,
-        )[0]['c'] ?? 0);
-        $failed = (int) (Db::select(
-            'SELECT COUNT(*) AS c FROM "' . self::FAILED_TABLE . '"',
-            [],
-            $conn,
-        )[0]['c'] ?? 0);
+        $jobs = static fn (): Query => Db::table(self::JOBS_TABLE, $conn);
+        $pending = $jobs()->whereNull('reserved_at')->where('available_at', '<=', $ts)->count();
+        $delayed = $jobs()->whereNull('reserved_at')->where('available_at', '>', $ts)->count();
+        $reserved = $jobs()->whereNotNull('reserved_at')->count();
+        $failed = Db::table(self::FAILED_TABLE, $conn)->count();
 
         $queues = [];
-        foreach (Db::select('SELECT "queue", COUNT(*) AS c FROM "' . self::JOBS_TABLE . '" GROUP BY "queue"', [], $conn) as $row) {
+        $qQueue = Db::quoteIdentifier('queue', $conn);
+        $sql = "SELECT {$qQueue}, COUNT(*) AS c FROM " . Db::quoteIdentifier(self::JOBS_TABLE, $conn) . " GROUP BY {$qQueue}";
+        foreach (Db::select($sql, [], $conn) as $row) {
             $queues[(string) $row['queue']] = (int) $row['c'];
         }
 
@@ -473,11 +569,16 @@ final class Queue
     {
         $conn = $connection ?? self::$connection;
         self::ensureTables($conn);
-        $q = Db::table(self::JOBS_TABLE, $conn);
-        if ($queue !== null && $queue !== '') {
-            $q = $q->where('queue', $queue);
-        }
-        return $q->delete();
+        return Db::transaction(static function () use ($conn, $queue): int {
+            $jobs = Db::table(self::JOBS_TABLE, $conn);
+            $keys = Db::table(self::UNIQUE_TABLE, $conn);
+            if ($queue !== null && $queue !== '') {
+                $jobs = $jobs->where('queue', $queue);
+                $keys = $keys->where('queue', $queue);
+            }
+            $keys->delete();
+            return $jobs->delete();
+        }, $conn);
     }
 
     /**
@@ -593,11 +694,48 @@ final class Queue
         $conn = $connection ?? self::$connection;
         self::ensureTables($conn);
         $ts = $now ?? time();
-        return Db::statement(
-            'DELETE FROM "' . self::PROGRESS_TABLE . '" WHERE "expires_at" <= ?',
-            [$ts],
-            $conn,
-        );
+        return Db::table(self::PROGRESS_TABLE, $conn)->where('expires_at', '<=', $ts)->delete();
+    }
+
+    /** The owner recorded when the job was dispatched (as a string), or null if it has none or is unknown. */
+    public static function ownerOf(int $jobId, ?string $connection = null): ?string
+    {
+        $conn = $connection ?? self::$connection;
+        self::ensureTables($conn);
+        $owner = Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $jobId)->value('owner')
+            ?? Db::table(self::JOBS_TABLE, $conn)->where('id', $jobId)->value('owner');
+        return $owner !== null ? (string) $owner : null;
+    }
+
+    /** True if $userId is the owner recorded for the job. Jobs dispatched without an owner belong to nobody. */
+    public static function isOwner(int $jobId, int|string|null $userId, ?string $connection = null): bool
+    {
+        if ($userId === null || $userId === '') {
+            return false;
+        }
+        $owner = self::ownerOf($jobId, $connection);
+        return $owner !== null && hash_equals($owner, (string) $userId);
+    }
+
+    /**
+     * A ready-made guard for job progress channels that lets only the job's owner subscribe:
+     *
+     *     Live::channel('job:{id}', Queue::jobGuard());
+     *
+     * Dispatch with `owner: Auth::id()` for it to match. $userKey is the field of the signed-in user array
+     * holding the id compared with the owner.
+     *
+     * @return Closure(?array<string, mixed>, string): bool
+     */
+    public static function jobGuard(string $userKey = 'id', ?string $connection = null): Closure
+    {
+        return static function (?array $user, string $id = '') use ($userKey, $connection): bool {
+            if ($user === null || preg_match('/^[1-9][0-9]{0,17}$/', $id) !== 1) {
+                return false;
+            }
+            $userId = $user[$userKey] ?? null;
+            return (is_int($userId) || is_string($userId)) && self::isOwner((int) $id, $userId, $connection);
+        };
     }
 
     /** Resets in-memory handler registry & ensured-table cache (for tests). */
@@ -609,6 +747,102 @@ final class Queue
         self::$progressTtlSeconds = 3600;
         self::$ensured = [];
         self::$trackedProgress = [];
+    }
+
+    /** Adds a nullable string column to a table that predates it (tables are only ever created, never migrated). */
+    private static function addMissingColumn(string $table, string $column, string $conn): void
+    {
+        $has = static function () use ($table, $column, $conn): bool {
+            foreach (Schema::columns($table, $conn) as $c) {
+                if (strcasecmp($c['name'], $column) === 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if ($has()) {
+            return;
+        }
+        $driver = Db::driver($conn);
+        $definition = (new Table($table, $conn))->string($column, 191)->nullable()->toSql($driver, $conn);
+        try {
+            Db::statement(
+                'ALTER TABLE ' . Db::quoteIdentifier($table, $conn) . ($driver === 'sqlsrv' ? ' ADD ' : ' ADD COLUMN ') . $definition,
+                [],
+                $conn,
+            );
+        } catch (Throwable $e) {
+            if (!$has()) { // another process adding it at the same time is fine
+                throw $e;
+            }
+        }
+    }
+
+    /**
+     * Records $uniqueKey for job $id and returns $id, or returns the job that already holds the key.
+     * The unique index on (queue, unique_key) is what decides between two dispatches racing each other.
+     */
+    private static function claimUniqueKey(string $conn, string $queue, string $uniqueKey, int $id, int $ts): int
+    {
+        $keys = static fn (): Query => Db::table(self::UNIQUE_TABLE, $conn)->where('queue', $queue)->where('unique_key', $uniqueKey);
+        for ($try = 1; ; $try++) {
+            try {
+                // In a savepoint: on PostgreSQL a failed insert would otherwise abort the whole dispatch
+                Db::transaction(static fn (): int => Db::table(self::UNIQUE_TABLE, $conn)->insert([
+                    'queue' => $queue,
+                    'unique_key' => $uniqueKey,
+                    'job_id' => $id,
+                    'created_at' => $ts,
+                ]), $conn);
+                return $id;
+            } catch (PDOException $e) {
+                if ($try > 1 || !in_array((string) $e->getCode(), ['23000', '23505'], true)) {
+                    throw $e;
+                }
+            }
+            // Locking reads: under MySQL's repeatable read a plain SELECT wouldn't see the other dispatch's
+            // rows, committed after this transaction began
+            $holder = $keys()->lockForUpdate()->value('job_id');
+            if ($holder !== null
+                && Db::table(self::JOBS_TABLE, $conn)->where('id', (int) $holder)->lockForUpdate()->value('id') !== null) {
+                return (int) $holder;
+            }
+            // The key outlived its job (deleted outside Queue): free it and try once more
+            $keys()->delete();
+        }
+    }
+
+    /** Frees the job's unique key once it has left `_lyn_jobs`, so the same key can be dispatched again. */
+    private static function releaseUniqueKey(Job $job, string $conn): void
+    {
+        if ($job->uniqueKey === null) {
+            return;
+        }
+        Db::table(self::UNIQUE_TABLE, $conn)
+            ->where('queue', $job->queue)
+            ->where('unique_key', $job->uniqueKey)
+            ->where('job_id', $job->id)
+            ->delete();
+    }
+
+    /**
+     * The job's row, only while this reservation still holds it. attempts goes up on every claim, so a
+     * worker whose lease ran out (and whose job another worker claimed) matches nothing, even if both
+     * workers use the same worker id.
+     */
+    private static function ownedBy(Job $job): Query
+    {
+        $q = Db::table(self::JOBS_TABLE, $job->connection)
+            ->where('id', $job->id)
+            ->where('attempts', $job->attempts);
+        return $job->reservedBy !== null ? $q->where('reserved_by', $job->reservedBy) : $q->whereNull('reserved_by');
+    }
+
+    private static function reportLostLease(Job $job, string $outcome): void
+    {
+        error_log("[lyn] Queue: job #{$job->id} ({$job->name}) {$outcome} after its lease ran out and another worker "
+            . 'took it over, so this result was not recorded. Renew the lease with $job->extendLease() (or report '
+            . 'progress) during long jobs, or reserve with a longer leaseSeconds.');
     }
 
     /**
@@ -636,73 +870,115 @@ final class Queue
 
     private static function executeReserved(Job $job, string $conn, ?int $now): bool
     {
-        $ts = $now ?? time();
         unset(self::$trackedProgress[$conn][$job->id]);
+        if ($job->owner !== null) {
+            self::$trackedProgress[$conn][$job->id] = true; // owned jobs got a progress row at dispatch
+        }
         try {
-            $handler = self::resolveHandler($job->name);
-            $handler($job->payload, $job);
-            Db::table(self::JOBS_TABLE, $conn)->where('id', $job->id)->delete();
-            if (!empty(self::$trackedProgress[$conn][$job->id])) {
+            try {
+                $handler = self::resolveHandler($job->name);
+                $handler($job->payload, $job);
+            } catch (Throwable $e) {
+                // Only the handler's own errors count as a failed attempt; bookkeeping errors below propagate
+                self::recordFailure($job, $conn, $now ?? time(), $e);
+                return false;
+            }
+            self::recordSuccess($job, $conn, $now ?? time());
+            return true;
+        } finally {
+            unset(self::$trackedProgress[$conn][$job->id]);
+            // Live notifications held back for transactions the job ran
+            Live::flushDeferred();
+        }
+    }
+
+    private static function recordSuccess(Job $job, string $conn, int $ts): void
+    {
+        $delete = static function () use ($job, $conn): bool {
+            if (self::ownedBy($job)->delete() === 0) {
+                return false;
+            }
+            self::releaseUniqueKey($job, $conn);
+            return true;
+        };
+        $owned = $job->uniqueKey !== null ? Db::transaction($delete, $conn) : $delete();
+        if (!$owned) {
+            self::reportLostLease($job, 'finished');
+            return;
+        }
+        if (!empty(self::$trackedProgress[$conn][$job->id])) {
+            Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
+                'status' => 'completed',
+                'progress' => 100,
+                'error' => null,
+                'updated_at' => $ts,
+                'expires_at' => $ts + self::$progressTtlSeconds,
+            ]);
+            self::publishProgressLive($job->id, $conn, $ts);
+        }
+    }
+
+    private static function recordFailure(Job $job, string $conn, int $ts, Throwable $e): void
+    {
+        $errText = get_class($e) . ': ' . $e->getMessage();
+        $tracked = !empty(self::$trackedProgress[$conn][$job->id]);
+
+        if ($job->attempts < $job->maxAttempts) {
+            $delay = self::$backoffBaseSeconds > 0
+                ? min(3600, self::$backoffBaseSeconds * (1 << max(0, $job->attempts - 1)))
+                : 0;
+            $released = self::ownedBy($job)->update([
+                'reserved_at' => null,
+                'reserved_by' => null,
+                'available_at' => $ts + $delay,
+                'last_error' => $errText,
+            ]);
+            if ($released === 0) {
+                self::reportLostLease($job, 'failed');
+                return;
+            }
+            if ($tracked) {
                 Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
-                    'status' => 'completed',
-                    'progress' => 100,
-                    'error' => null,
+                    'status' => 'pending',
+                    'error' => $errText,
                     'updated_at' => $ts,
                     'expires_at' => $ts + self::$progressTtlSeconds,
                 ]);
-                unset(self::$trackedProgress[$conn][$job->id]);
                 self::publishProgressLive($job->id, $conn, $ts);
+            }
+            return;
+        }
+
+        $owned = Db::transaction(static function () use ($conn, $job, $e, $ts, $errText, $tracked): bool {
+            if (self::ownedBy($job)->delete() === 0) {
+                return false;
+            }
+            self::releaseUniqueKey($job, $conn);
+            Db::table(self::FAILED_TABLE, $conn)->insert([
+                'queue' => $job->queue,
+                'name' => $job->name,
+                'payload' => json_encode($job->payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                'attempts' => $job->attempts,
+                'exception_class' => get_class($e),
+                'error_message' => $e->getMessage(),
+                'trace' => $e->getTraceAsString(),
+                'failed_at' => $ts,
+            ]);
+            if ($tracked) {
+                Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
+                    'status' => 'failed',
+                    'error' => $errText,
+                    'updated_at' => $ts,
+                    'expires_at' => $ts + self::$progressTtlSeconds,
+                ]);
             }
             return true;
-        } catch (Throwable $e) {
-            $errText = get_class($e) . ': ' . $e->getMessage();
-            if ($job->attempts < $job->maxAttempts) {
-                $delay = self::$backoffBaseSeconds > 0
-                    ? min(3600, self::$backoffBaseSeconds * (1 << max(0, $job->attempts - 1)))
-                    : 0;
-                Db::table(self::JOBS_TABLE, $conn)->where('id', $job->id)->update([
-                    'reserved_at' => null,
-                    'reserved_by' => null,
-                    'available_at' => $ts + $delay,
-                    'last_error' => $errText,
-                ]);
-                if (!empty(self::$trackedProgress[$conn][$job->id])) {
-                    Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
-                        'status' => 'pending',
-                        'error' => $errText,
-                        'updated_at' => $ts,
-                        'expires_at' => $ts + self::$progressTtlSeconds,
-                    ]);
-                    unset(self::$trackedProgress[$conn][$job->id]);
-                    self::publishProgressLive($job->id, $conn, $ts);
-                }
-            } else {
-                Db::transaction(static function () use ($conn, $job, $e, $ts, $errText): void {
-                    Db::table(self::FAILED_TABLE, $conn)->insert([
-                        'queue' => $job->queue,
-                        'name' => $job->name,
-                        'payload' => json_encode($job->payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
-                        'attempts' => $job->attempts,
-                        'exception_class' => get_class($e),
-                        'error_message' => $e->getMessage(),
-                        'trace' => $e->getTraceAsString(),
-                        'failed_at' => $ts,
-                    ]);
-                    Db::table(self::JOBS_TABLE, $conn)->where('id', $job->id)->delete();
-                    if (!empty(self::$trackedProgress[$conn][$job->id])) {
-                        Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $job->id)->update([
-                            'status' => 'failed',
-                            'error' => $errText,
-                            'updated_at' => $ts,
-                            'expires_at' => $ts + self::$progressTtlSeconds,
-                        ]);
-                        unset(self::$trackedProgress[$conn][$job->id]);
-                    }
-                }, $conn);
-                self::publishProgressLive($job->id, $conn, $ts);
-            }
-            return false;
+        }, $conn);
+        if (!$owned) {
+            self::reportLostLease($job, 'failed');
+            return;
         }
+        self::publishProgressLive($job->id, $conn, $ts);
     }
 
     private static function publishProgressLive(int $jobId, string $conn, int $ts): void
@@ -711,9 +987,15 @@ final class Queue
         if (!Live::hasChannels() || !Live::hasChannelMatching($channel)) {
             return;
         }
-        $snap = self::progress($jobId, $conn);
-        if ($snap !== null) {
-            Live::publish($channel, $snap, 'progress', $conn, $ts);
+        try {
+            $snap = self::progress($jobId, $conn);
+            if ($snap !== null) {
+                Live::publish($channel, $snap, 'progress', $conn, $ts);
+            }
+        } catch (Throwable $e) {
+            // The progress is already stored, and pages can still poll it: a Redis or Mercure outage
+            // mustn't fail (and so retry) the job
+            error_log("[lyn] Queue: publishing progress for job #{$jobId} failed: " . get_class($e) . ': ' . $e->getMessage());
         }
     }
 

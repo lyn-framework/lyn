@@ -7,7 +7,12 @@ namespace Lyn\Auth;
 use Closure;
 
 /**
- * Fixed-window rate limiter with in-memory storage (and optional file persistence across PHP-FPM workers).
+ * Fixed-window rate limiter.
+ *
+ * Buckets are files under a folder, so that they outlive the request: PHP-FPM, mod_php and `php -S` start every
+ * request with nothing in memory, and a limit kept there would never be reached. The folder is the one given
+ * to useDirectory(), else the project's cache folder (App sets it), else one in the system's temp folder. Only
+ * the command line (tests, scripts, a single long-running worker) keeps buckets in memory by default.
  */
 final class RateLimiter
 {
@@ -16,13 +21,45 @@ final class RateLimiter
 
     private static ?string $storageDir = null;
 
-    /** Enables file-backed rate-limit buckets (shared across PHP-FPM workers). */
+    /** Whether useDirectory() chose where buckets live (null there: in memory) */
+    private static bool $configured = false;
+
+    private static ?string $defaultDir = null;
+
+    /**
+     * Keeps buckets as files in $dir, shared by every PHP process on this machine; null keeps them in memory,
+     * which only works when one process answers every request. Several machines need a shared folder.
+     */
     public static function useDirectory(?string $dir): void
     {
         self::$storageDir = $dir;
+        self::$configured = true;
         if ($dir !== null && !is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
+    }
+
+    /** The folder to use when useDirectory() wasn't called (App passes the project's cache folder). */
+    public static function useDefaultDirectory(?string $dir): void
+    {
+        self::$defaultDir = $dir;
+    }
+
+    /** Where buckets live: a folder, or null for memory. */
+    public static function directory(): ?string
+    {
+        if (self::$configured) {
+            return self::$storageDir;
+        }
+        if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
+            return null;
+        }
+        $dir = self::$defaultDir ?? sys_get_temp_dir() . '/lyn-ratelimit-'
+            . substr(hash('sha256', (string) ($_SERVER['DOCUMENT_ROOT'] ?? getcwd())), 0, 16);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        return $dir;
     }
 
     /**
@@ -31,7 +68,7 @@ final class RateLimiter
     public static function hit(string $key, int $decaySeconds = 60, ?int $now = null): int
     {
         $now ??= time();
-        if (self::$storageDir !== null) {
+        if (self::directory() !== null) {
             return self::withLockedBucket($key, $now, static function (?array $bucket) use ($now, $decaySeconds): array {
                 if ($bucket === null || $bucket['resetAt'] <= $now) {
                     $bucket = ['hits' => 1, 'resetAt' => $now + max(1, $decaySeconds)];
@@ -90,7 +127,7 @@ final class RateLimiter
     public static function attempt(string $key, int $maxAttempts, int $decaySeconds = 60, ?Closure $callback = null, ?int $now = null): bool
     {
         $now ??= time();
-        if (self::$storageDir !== null) {
+        if (self::directory() !== null) {
             $allowed = self::withLockedBucket($key, $now, static function (?array $bucket) use ($now, $maxAttempts, $decaySeconds): array {
                 if ($bucket !== null && $bucket['resetAt'] > $now && $bucket['hits'] >= $maxAttempts) {
                     return [$bucket, false];
@@ -124,7 +161,7 @@ final class RateLimiter
     public static function clear(string $key): void
     {
         unset(self::$buckets[$key]);
-        if (self::$storageDir !== null) {
+        if (self::directory() !== null) {
             $file = self::bucketFile($key);
             if (is_file($file)) {
                 @unlink($file);
@@ -136,12 +173,14 @@ final class RateLimiter
     {
         self::$buckets = [];
         self::$storageDir = null;
+        self::$configured = false;
+        self::$defaultDir = null;
     }
 
     /** @return array{hits: int, resetAt: int}|null */
     private static function read(string $key, int $now): ?array
     {
-        if (self::$storageDir !== null) {
+        if (self::directory() !== null) {
             $file = self::bucketFile($key);
             if (!is_file($file)) {
                 return null;
@@ -172,7 +211,7 @@ final class RateLimiter
     /** @param array{hits: int, resetAt: int} $bucket */
     private static function write(string $key, array $bucket): void
     {
-        if (self::$storageDir !== null) {
+        if (self::directory() !== null) {
             file_put_contents(self::bucketFile($key), json_encode($bucket), LOCK_EX);
             return;
         }
@@ -188,6 +227,9 @@ final class RateLimiter
      */
     private static function withLockedBucket(string $key, int $now, Closure $fn): mixed
     {
+        if (random_int(1, 1000) === 1) {
+            self::removeExpired($now);
+        }
         $file = self::bucketFile($key);
         $fp = fopen($file, 'c+b');
         if ($fp === false) {
@@ -215,8 +257,19 @@ final class RateLimiter
         }
     }
 
+    /** Deletes buckets whose window has ended, now and then: one file per visitor would otherwise pile up. */
+    private static function removeExpired(int $now): void
+    {
+        foreach (glob(rtrim((string) self::directory(), '/\\') . DIRECTORY_SEPARATOR . 'rl_*.json') ?: [] as $file) {
+            $data = json_decode((string) @file_get_contents($file), true);
+            if (!is_array($data) || (int) ($data['resetAt'] ?? 0) <= $now) {
+                @unlink($file);
+            }
+        }
+    }
+
     private static function bucketFile(string $key): string
     {
-        return rtrim((string) self::$storageDir, '/\\') . DIRECTORY_SEPARATOR . 'rl_' . hash('sha256', $key) . '.json';
+        return rtrim((string) self::directory(), '/\\') . DIRECTORY_SEPARATOR . 'rl_' . hash('sha256', $key) . '.json';
     }
 }

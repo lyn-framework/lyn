@@ -100,13 +100,15 @@ final class UploadAndStorageTest
         $this->dirs[] = $disk->root();
 
         $boundary = '----LynBoundary1234';
+        // A part's type is read from its bytes, not from its Content-Type line: these are a PNG's first bytes
+        $png = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0RAW_PNG_BYTES";
         $body = "--{$boundary}\r\n"
             . "Content-Disposition: form-data; name=\"caption\"\r\n\r\n"
             . "Team Photo\r\n"
             . "--{$boundary}\r\n"
             . "Content-Disposition: form-data; name=\"file\"; filename=\"team.png\"\r\n"
             . "Content-Type: image/png\r\n\r\n"
-            . "RAW_PNG_BYTES\r\n"
+            . "{$png}\r\n"
             . "--{$boundary}\r\n"
             . "Content-Disposition: form-data; name=\"gallery[]\"; filename=\"a.jpg\"\r\n"
             . "Content-Type: image/jpeg\r\n\r\n"
@@ -121,7 +123,7 @@ final class UploadAndStorageTest
         Assert::same('Team Photo', $req->input('caption'));
         Assert::true($req->hasFile('file'));
         Assert::same('team.png', $req->file('file')?->name);
-        Assert::same('RAW_PNG_BYTES', $req->file('file')?->contents());
+        Assert::same($png, $req->file('file')?->contents());
         Assert::same(2, count($req->files('gallery')));
         Assert::same('JPG_B', $req->files('gallery')[1]->contents());
 
@@ -179,7 +181,7 @@ PHP);
         $d1 = json_decode($res1->body, true);
         Assert::same('uploads/team.png', $d1['path'] ?? null);
         Assert::same('Team Photo', $d1['caption'] ?? null);
-        Assert::same('RAW_PNG_BYTES', Storage::get('uploads/team.png'));
+        Assert::same($png, Storage::get('uploads/team.png'));
 
         $res2 = $app->handle('POST', '/api/upload-req', ['content-type' => "multipart/form-data; boundary={$boundary}"], $body);
         Assert::same(200, $res2->status, "Request upload endpoint failed: {$res2->body}");

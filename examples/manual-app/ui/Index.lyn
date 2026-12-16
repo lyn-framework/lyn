@@ -1,0 +1,27 @@
+<?php
+
+namespace Site\ui;
+
+function App2(string $param, int $count, int $double):mixed{
+
+     return <span>{$param}: {$count} :{$double}</span>;
+}
+
+
+function App():mixed
+{
+    $current = state(0);
+    $double = ($current*2);
+    $increase = ()=>$current++;
+
+    function inc() {
+        $increase();
+    }
+    
+    return (
+        <section>
+            <button onClick={inc} >Increment</button>
+            <p><App2 param={"hello1"} count={$current} double={$double} /></p>
+        </section>
+    );
+}

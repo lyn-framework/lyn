@@ -1,6 +1,6 @@
 # Durable Job Queue & Progress Tracking
 
-Lyn includes a zero-dependency, database-backed durable job queue (`Lyn\Queue\Queue`) with atomic claiming, priority ordering, delayed scheduling, deduplication, crash-safe worker leases, exponential backoff retries, dead-letter storage, and opt-in progress tracking.
+Lyn includes a zero-dependency, database-backed durable job queue (`Lyn\Queue\Queue`) with atomic claiming, priority ordering, delayed scheduling, deduplication, crash-safe worker leases, exponential backoff retries, dead-letter storage, job owners, and opt-in progress tracking.
 
 ## Quickstart
 
@@ -106,6 +106,25 @@ $id2 = Queue::dispatch('sync_stripe', ['customer_id' => 9], uniqueKey: 'stripe:9
 // $id1 === $id2
 ```
 
+The key is held in `_lyn_job_unique_keys`, whose unique index decides between two dispatches that race each other, on every database. It is freed when the job completes, is dead-lettered or is cleared, so the same key can then be dispatched again.
+
+### Long Jobs and Leases
+
+A worker holds a job for `leaseSeconds` (default 60). If a job runs longer without renewing its lease, another worker assumes the first one crashed and runs it again. Renew the lease in long jobs; reporting progress renews it too:
+
+```php
+Queue::register('rebuild_index', function (array $payload, Job $job): void {
+    foreach (chunks() as $chunk) {
+        index($chunk);
+        if (!$job->extendLease()) {
+            return; // another worker took the job over: stop, this run's result won't be recorded
+        }
+    }
+});
+```
+
+A worker whose lease ran out can no longer complete, retry or dead-letter the job: those updates only apply while the row still belongs to that worker's reservation, and Lyn logs the late result instead.
+
 ### API Reference
 
 | Method | Purpose |
@@ -113,7 +132,10 @@ $id2 = Queue::dispatch('sync_stripe', ['customer_id' => 9], uniqueKey: 'stripe:9
 | `dispatch($job, $payload = [], $queue = 'default', ...)` | Global helper to enqueue a durable job and return its ID |
 | `Queue::dispatchAfter($delaySec, $job, $payload, ...)` | Schedule a delayed job |
 | `Queue::register($name, $handler)` | Register a closure handler `fn (array $payload, Job $job)` |
-| `$job->progress($pct, $msg = null, $result = null)` | Report progress (`0–100`) for tracked jobs (0 overhead if unused) |
+| `$job->progress($pct, $msg = null, $result = null)` | Report progress (`0–100`) for tracked jobs (0 overhead if unused); also renews the lease |
+| `$job->extendLease()` / `Queue::extendLease($job)` | Renew a running job's lease; `false` if another worker has taken it over |
+| `Queue::dispatch(..., owner: Auth::id())` | Record who the job belongs to |
+| `Queue::isOwner($jobId, $userId)` / `Queue::jobGuard()` | Check the owner; ready-made `Live::channel('job:{id}', ...)` guard |
 | `job_progress($jobId)` / `Queue::progress($jobId)` | Read `{status, progress, message, result, error}` for a job |
 | `Queue::stats()` / `Queue::failed()` / `Queue::retry($id)` | Inspect queue metrics and manage dead-lettered jobs |
 | `Queue::useConnection($name)` | Isolate queue tables on a dedicated DB connection |
@@ -122,17 +144,24 @@ $id2 = Queue::dispatch('sync_stripe', ['customer_id' => 9], uniqueKey: 'stripe:9
 
 Calling `$job->progress(int $percent, ?string $message = null, mixed $result = null)` writes to `_lyn_job_progress` **only when called** — normal jobs that don't report progress incur zero extra queries.
 
-Query live status from a `#[Server]` function with `job_progress($jobId)`:
+Job ids are sequential, and a job's progress carries its result and error text, so check who is asking before returning it. Dispatch with an owner, then compare it:
 
 ```php
+function start_export(): int
+{
+    return Queue::dispatch('export_csv', ['report' => 'monthly'], owner: \Lyn\Auth::id());
+}
+
 #[Server]
 function get_export_progress(int $jobId): ?array
 {
-    return job_progress($jobId);
+    return Queue::isOwner($jobId, \Lyn\Auth::id()) ? job_progress($jobId) : null;
 }
 ```
 
-Or pair it with [`live()`](/docs/live) for automatic realtime UI updates (see `Live::channel('job:{id}', ...)`):
+Owned jobs always get a progress row, so their final `completed` or `failed` status stays readable after the job has finished (for `setProgressTtl()` seconds).
+
+Or pair it with [`live()`](/docs/live) for automatic realtime UI updates, guarded with `Live::channel('job:{id}', Queue::jobGuard())`:
 
 ```php
 function ExportStatus(int $jobId): mixed

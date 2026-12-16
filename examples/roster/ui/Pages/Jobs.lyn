@@ -6,12 +6,17 @@ namespace Roster\Ui\Pages;
 
 use Lyn\Page;
 use Lyn\Route;
+use function Roster\Ui\Actions\owns_job;
 use function Roster\Ui\Actions\process_queued_jobs;
 use function Roster\Ui\Components\JobProgressBar;
 
 #[Route('/jobs/{jobId}')]
 function Jobs(int $jobId): mixed
 {
+    // Another user's job (or one that doesn't exist) is not found: its messages and results are theirs
+    if (!owns_job($jobId)) {
+        Page::notFound();
+    }
     Page::title("Job #{$jobId} — ShiftGrid");
 
     // Automatically drain pending job in dev mode via call() (zero async/await, atomic with queue:work)

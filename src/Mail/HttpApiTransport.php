@@ -97,7 +97,11 @@ final class HttpApiTransport implements TransportInterface
             $payload['attachments'] = array_map(static fn (array $a): array => [
                 'filename' => $a['name'],
                 'content' => base64_encode($a['content']),
+                'content_type' => $a['mime'],
             ], $m->attachments);
+        }
+        if ($m->headers !== []) {
+            $payload['headers'] = $m->headers;
         }
         return [
             $this->endpoint ?? 'https://api.resend.com/emails',
@@ -139,6 +143,13 @@ final class HttpApiTransport implements TransportInterface
                 'Content' => base64_encode($a['content']),
             ], $m->attachments);
         }
+        if ($m->headers !== []) {
+            $payload['Headers'] = array_map(
+                static fn (string $name, string $value): array => ['Name' => $name, 'Value' => $value],
+                array_keys($m->headers),
+                array_values($m->headers),
+            );
+        }
         return [
             $this->endpoint ?? 'https://api.postmarkapp.com/email',
             [
@@ -170,14 +181,43 @@ final class HttpApiTransport implements TransportInterface
         if ($m->html !== null) {
             $fields['html'] = $m->html;
         }
+        // Mailgun takes any extra MIME header as an `h:Name` field, Reply-To included.
+        if ($m->replyTo !== null) {
+            $fields['h:Reply-To'] = Message::formatAddr($m->replyTo);
+        }
+        foreach ($m->headers as $name => $value) {
+            $fields['h:' . $name] = $value;
+        }
         $base = rtrim($this->endpoint ?? 'https://api.mailgun.net/v3', '/');
+        $url = "{$base}/{$this->domain}/messages";
+        $auth = 'Basic ' . base64_encode('api:' . $this->apiKey);
+        if ($m->attachments === []) {
+            return [
+                $url,
+                ['Authorization' => $auth, 'Content-Type' => 'application/x-www-form-urlencoded'],
+                http_build_query($fields, '', '&', PHP_QUERY_RFC3986),
+            ];
+        }
+
+        // Mailgun only accepts files as multipart/form-data `attachment` parts.
+        $boundary = 'lyn_form_' . bin2hex(random_bytes(12));
+        $body = '';
+        foreach ($fields as $name => $value) {
+            $body .= "--{$boundary}\r\nContent-Disposition: form-data; name=\"{$name}\"\r\n\r\n{$value}\r\n";
+        }
+        foreach ($m->attachments as $a) {
+            // Form-data escapes quotes in file names as %22, the way browsers do.
+            $file = str_replace(['"', '\\'], ['%22', '%5C'], $a['name']);
+            $body .= "--{$boundary}\r\n"
+                . "Content-Disposition: form-data; name=\"attachment\"; filename=\"{$file}\"\r\n"
+                . "Content-Type: {$a['mime']}\r\n\r\n"
+                . $a['content'] . "\r\n";
+        }
+        $body .= "--{$boundary}--\r\n";
         return [
-            "{$base}/{$this->domain}/messages",
-            [
-                'Authorization' => 'Basic ' . base64_encode('api:' . $this->apiKey),
-                'Content-Type' => 'application/x-www-form-urlencoded',
-            ],
-            http_build_query($fields, '', '&', PHP_QUERY_RFC3986),
+            $url,
+            ['Authorization' => $auth, 'Content-Type' => "multipart/form-data; boundary={$boundary}"],
+            $body,
         ];
     }
 

@@ -5,19 +5,20 @@ declare(strict_types=1);
 namespace Kanban\Ui\Pages;
 
 use Lyn\Page;
+use Lyn\Permission;
 use function Kanban\Ui\Actions\current_user;
 use function Kanban\Ui\Actions\dispatch_project_export;
 use function Kanban\Ui\Actions\load_insights;
 use function Kanban\Ui\Actions\process_kanban_jobs;
 use function Kanban\Ui\Actions\trigger_scheduled_tasks;
 
+#[Permission('insights.view', label: 'View Sprint Insights', group: 'Insights', description: 'Access sprint velocity charts, queue exports, and audit stream', enforce: false)]
 function Insights(string $project = 'SFL'): mixed
 {
     $user = current_user();
     if ($user === null) {
         Page::redirect('/login');
     }
-    $isLead = in_array((string) ($user['role'] ?? ''), ['admin', 'lead'], true);
 
     $data = live(load_insights($project));
     $toast = context('toast', '');
@@ -65,9 +66,11 @@ function Insights(string $project = 'SFL'): mixed
                             {$p['code']}
                         </a>
                     ), $data['projects'])}
-                    <button type="button" class="btn btn-primary" onClick={$runExport} disabled={$expLoad}>
-                        {$expLoad ? 'Exporting CSV...' : '⤓ Export Project CSV (Queue)'}
-                    </button>
+                    <div permission="insights.export_csv">
+                        <button type="button" class="btn btn-primary" onClick={$runExport} disabled={$expLoad}>
+                            {$expLoad ? 'Exporting CSV...' : '⤓ Export Project CSV (Queue)'}
+                        </button>
+                    </div>
                 </div>
             </header>
 
@@ -106,7 +109,7 @@ function Insights(string $project = 'SFL'): mixed
                 <section class="panel">
                     <div class="row-between">
                         <h2>Scheduled Cron Tasks</h2>
-                        {$isLead ? (
+                        {isAllowed('insights.run_cron') ? (
                             <button type="button" class="btn btn-sm btn-ghost" onClick={$doRunCron}>▶ Run Now</button>
                         ) : null}
                     </div>

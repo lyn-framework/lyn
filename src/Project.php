@@ -617,6 +617,30 @@ final class Project implements SymbolSource
     }
 
     /**
+     * Every plain (non-component) function declared in the project's .lyn files.
+     *
+     * @return array<string, array{path: string, line: int, params: list<array<string, mixed>>, route: ?string, method: ?string}>
+     */
+    public function functions(): array
+    {
+        $out = [];
+        foreach ($this->tableOrRefresh()->all() as $symbol) {
+            if ($symbol->isComponent()) {
+                continue;
+            }
+            $out[$symbol->fqn] = [
+                'path' => $this->display($symbol->path),
+                'line' => $this->lineOf($symbol),
+                'params' => $symbol->params,
+                'route' => $symbol->route,
+                'method' => $symbol->method,
+            ];
+        }
+        ksort($out);
+        return $out;
+    }
+
+    /**
      * Every function reachable from the browser, with where it is declared and which handlers call it.
      *
      * @return array<string, array{path: string, line: int, callers: list<string>}>

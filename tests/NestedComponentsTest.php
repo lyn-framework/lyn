@@ -278,7 +278,7 @@ PHP;
 
         ComponentRegistry::resetRenderSession();
         $html = (string) ComponentRegistry::render('Nested\Switcher');
-        Assert::contains('<div data-pe-s="{&quot;on&quot;:false}" style="display:contents"><em>first</em><button class="pair">off</button><span class="raw"></span></div>', $html, 'several roots: a wrapper carries the state');
+        Assert::contains('<div data-pe-s="{&quot;on&quot;:false}" style="display:contents"><em>first</em><button class="pair">off</button><span class="raw" data-pe-html></span></div>', $html, 'several roots: a wrapper carries the state');
     }
 
     private function compiledCode(string $js): void

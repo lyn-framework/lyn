@@ -130,14 +130,33 @@ final class Table
         $qTable = Db::quoteIdentifier($this->name, $this->connection);
         $defs = [];
 
+        // On MySQL a foreign key needs the same integer type on both sides, and id() is BIGINT UNSIGNED: an
+        // integer() column pointing at an id column gets that type too
+        $referencesId = [];
+        foreach ($this->foreignKeys as $fk) {
+            if ($fk['refColumn'] === 'id') {
+                $referencesId[$fk['column']] = true;
+            }
+        }
         foreach ($this->columns as $col) {
-            $defs[] = $col->toSql($driver, $this->connection);
+            $defs[] = $col->toSql($driver, $this->connection, isset($referencesId[$col->name]));
         }
         foreach ($this->foreignKeys as $fk) {
             $qCol = Db::quoteIdentifier($fk['column'], $this->connection);
             $qRefTable = Db::quoteIdentifier($fk['refTable'], $this->connection);
             $qRefCol = Db::quoteIdentifier($fk['refColumn'], $this->connection);
             $defs[] = "FOREIGN KEY ({$qCol}) REFERENCES {$qRefTable} ({$qRefCol}) ON DELETE {$fk['onDelete']}";
+        }
+
+        // MySQL has no CREATE INDEX IF NOT EXISTS (only MariaDB does): declare the indexes in the table, so
+        // CREATE TABLE IF NOT EXISTS covers them too
+        $inlineIndexes = $driver === 'mysql';
+        if ($inlineIndexes) {
+            foreach ($this->indexes as $idx) {
+                $qIdx = Db::quoteIdentifier($this->indexName($idx), $this->connection);
+                $qCols = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $idx['columns']);
+                $defs[] = ($idx['unique'] ? 'UNIQUE ' : '') . "INDEX {$qIdx} (" . implode(', ', $qCols) . ')';
+            }
         }
 
         if ($driver === 'sqlsrv' && $ifNotExists) {
@@ -151,8 +170,8 @@ final class Table
 
         $sqls = [$createSql];
 
-        foreach ($this->indexes as $idx) {
-            $idxName = $idx['name'] ?? ($this->name . '_' . implode('_', $idx['columns']) . ($idx['unique'] ? '_uniq' : '_idx'));
+        foreach ($inlineIndexes ? [] : $this->indexes as $idx) {
+            $idxName = $this->indexName($idx);
             $qIdx = Db::quoteIdentifier($idxName, $this->connection);
             $qCols = array_map(fn (string $c): string => Db::quoteIdentifier($c, $this->connection), $idx['columns']);
             $unique = $idx['unique'] ? 'UNIQUE ' : '';
@@ -167,6 +186,12 @@ final class Table
         }
 
         return $sqls;
+    }
+
+    /** @param array{columns: list<string>, unique: bool, name?: ?string} $idx */
+    private function indexName(array $idx): string
+    {
+        return $idx['name'] ?? ($this->name . '_' . implode('_', $idx['columns']) . ($idx['unique'] ? '_uniq' : '_idx'));
     }
 
     private function add(string $column, string $type, ?int $length = null): ColumnDef
@@ -220,7 +245,8 @@ final class ColumnDef
         return $this;
     }
 
-    public function toSql(string $driver, string $connection): string
+    /** @param bool $referencesId a foreign key from this column to an id() column (see Table::toSql()) */
+    public function toSql(string $driver, string $connection, bool $referencesId = false): string
     {
         $qName = Db::quoteIdentifier($this->name, $connection);
 
@@ -240,7 +266,7 @@ final class ColumnDef
                 default => 'VARCHAR(' . ($this->length ?? 255) . ')',
             },
             'text' => $driver === 'sqlsrv' ? 'NVARCHAR(MAX)' : 'TEXT',
-            'integer' => 'INTEGER',
+            'integer' => $driver === 'mysql' && $referencesId ? 'BIGINT UNSIGNED' : 'INTEGER',
             'float' => match ($driver) {
                 'pgsql' => 'DOUBLE PRECISION',
                 'sqlsrv' => 'FLOAT',
@@ -275,16 +301,20 @@ final class ColumnDef
         if ($this->defaultCurrent) {
             $parts[] = 'DEFAULT CURRENT_TIMESTAMP';
         } elseif ($this->hasDefault) {
-            $parts[] = 'DEFAULT ' . $this->formatDefault($this->default);
+            $parts[] = 'DEFAULT ' . $this->formatDefault($this->default, $driver);
         }
 
         return implode(' ', $parts);
     }
 
-    private function formatDefault(mixed $val): string
+    private function formatDefault(mixed $val, string $driver): string
     {
         if ($val === null) {
             return 'NULL';
+        }
+        if ($this->type === 'boolean' && $driver === 'pgsql' && (is_bool($val) || is_int($val) || is_string($val))) {
+            // PostgreSQL's BOOLEAN rejects DEFAULT 1 and DEFAULT 0
+            return in_array(strtolower(trim((string) $val)), ['', '0', 'false', 'f', 'off', 'no'], true) ? 'FALSE' : 'TRUE';
         }
         if (is_bool($val)) {
             return $val ? '1' : '0';

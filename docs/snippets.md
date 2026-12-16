@@ -102,7 +102,7 @@ function ContactForm(): mixed
 
 ## 3. Authentication, Login & Protected Pages
 
-Protect pages or server functions with `#[Auth]` (or `#[Auth(role: 'admin')]`) and reload after login/logout so session cookies apply cleanly:
+Protect pages or server functions with `#[Auth]` (or `#[Auth('admin')]`, which also requires the `admin` gate from `Auth::defineGate()`) and reload after login/logout so session cookies apply cleanly:
 
 ```php
 <?php
@@ -114,7 +114,7 @@ use Lyn\Runtime\RpcError;
 
 function sign_in(string $email, string $password): bool
 {
-    if (!Auth::attempt($email, $password)) {
+    if (!Auth::attempt(['email' => $email, 'password' => $password])) {
         throw new RpcError('Invalid email or password', 401);
     }
     return true;

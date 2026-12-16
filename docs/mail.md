@@ -25,6 +25,35 @@ Mailer::useResend(env('RESEND_API_KEY'), 'noreply@myapp.com', 'My App');
 // Mailer::useMailgun(env('MAILGUN_KEY'), 'mg.myapp.com', 'noreply@myapp.com');
 ```
 
+### SMTP encryption
+
+- `'tls'` (the default) upgrades the connection with STARTTLS. If the server doesn't offer STARTTLS, or the
+  handshake fails, `send()` throws and nothing is sent: falling back to plaintext would let anyone in the middle
+  strip STARTTLS from the reply and read the password and the message.
+- `'ssl'` connects with TLS from the start (usually port 465).
+- `'none'` sends in plaintext, password included. Use it only for a local mail catcher such as Mailpit
+  (`Mailer::useSmtp('127.0.0.1', 1025, encryption: 'none')`), which doesn't offer STARTTLS.
+
+Any other value throws when the transport is created.
+
+### When no mailer is configured
+
+If `Mailer::send()` runs before any `Mailer::use*()` call, what happens depends on `APP_ENV`:
+
+| `APP_ENV` | What happens |
+|---|---|
+| `local`, `dev`, `development`, `testing`, `test` | The whole message is written to PHP's error log, so you can copy links from it |
+| `production`, `prod` | `send()` throws: a production server must not put reset links in its log instead of sending them |
+| unset or anything else | Only the recipients and subject are logged, not the body, and nothing is sent |
+
+To keep mail in a file on purpose, call `Mailer::useLog(__DIR__ . '/storage/mail.log')`.
+
+### What each HTTP API receives
+
+Resend, Postmark and Mailgun all get the From, To, Cc, Bcc and Reply-To addresses, the text and HTML bodies,
+attachments, and headers set with `->header()`. Mailgun gets Reply-To and custom headers as `h:` fields, and
+attachments as a `multipart/form-data` request.
+
 ## Sending & Queueing Emails (with `.lyn` Components)
 
 ```php
@@ -43,6 +72,12 @@ Mailer::send($msg);
 // Non-blocking durable Queue delivery (processed by `lyn queue:work --queue=mail`):
 $jobId = Mailer::queue($msg, queue: 'mail');
 ```
+
+Names passed to `to()`, `from()`, `replyTo()`, `cc()` and `bcc()` can come from users. Lyn writes a name with
+commas, quotes, angle brackets or other special characters as a quoted string (`"Smith, Jo" <jo@x.com>`) and a
+non-ASCII name as RFC 2047 encoded words, so a name like `Bob <attacker@evil.com>, Bob` stays one display name and
+can't add a recipient. Addresses with a quoted local part (`"a,b"@x.com`) and header names containing `:` or spaces
+are refused.
 
 ## Testing Emails
 

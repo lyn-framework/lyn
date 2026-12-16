@@ -129,11 +129,7 @@ final class Mesh
             return;
         }
 
-        $secret = getenv('INTERNAL_SERVICE_KEY');
-        if (!is_string($secret) || trim($secret) === '') {
-            $secret = Env::get('INTERNAL_SERVICE_KEY');
-        }
-        $secretStr = is_string($secret) && trim($secret) !== '' ? trim($secret) : null;
+        $secretStr = self::serviceSecret();
 
         $parsed = self::parseSplitMap(trim($rawMap));
         foreach ($parsed as $svcName => $urls) {
@@ -281,6 +277,28 @@ final class Mesh
     }
 
     /**
+     * The name of $functionName as it is declared, for guards: PHP matches function names in any case, so a
+     * guard checking a prefix must not see the caller's spelling. When the function isn't loaded here, the
+     * matching service prefix is given its registered spelling.
+     */
+    public static function canonicalName(string $functionName): string
+    {
+        $norm = ltrim($functionName, '\\');
+        if (function_exists($norm)) {
+            return (new ReflectionFunction($norm))->getName();
+        }
+        foreach (self::$services as $svc) {
+            foreach ($svc['prefixes'] as $prefix) {
+                $p = ltrim($prefix, '\\');
+                if ($p !== '' && stripos($norm, $p) === 0) {
+                    return $p . substr($norm, strlen($p));
+                }
+            }
+        }
+        return $norm;
+    }
+
+    /**
      * Resolves which registered microservice owns $functionName (by namespace prefix or #[Service] attribute).
      */
     public static function resolveServiceFor(string $functionName): ?string
@@ -317,16 +335,20 @@ final class Mesh
             throw new RpcError("Microservice forwarding loop detected (max hops: " . self::MAX_HOPS . ')', 508);
         }
         $cfg = self::$services[$service];
-        $secret = $cfg['secret'] ?? (string) (Env::get('INTERNAL_SERVICE_KEY') ?? Env::get('APP_KEY', ''));
+        // With its own Ed25519 key (LYN_SERVICE_SIGNING_KEY) this process signs with that, and needs no shared
+        // secret. Otherwise only INTERNAL_SERVICE_KEY (or the secret given to register()), never APP_KEY: the
+        // service nodes check with that key, and user tokens signed with APP_KEY must not double as service calls
+        $secret = ServiceAuth::hasSigningKey() ? null : ($cfg['secret'] ?? self::serviceSecret());
+        if (!ServiceAuth::hasSigningKey() && ($secret === null || $secret === '')) {
+            throw self::failure(
+                $service,
+                "Microservice '{$service}' has no signing secret: set INTERNAL_SERVICE_KEY (or LYN_SERVICE_SIGNING_KEY) or pass secret: to Mesh::register()",
+                500,
+            );
+        }
 
         $user = $userOverride ?? (is_array(Auth::user()) ? Auth::user() : null);
-        $claims = ['svc' => self::$selfName];
-        if ($user !== null) {
-            $claims['user'] = $user;
-            if (isset($user['id'])) {
-                $claims['sub'] = $user['id'];
-            }
-        }
+        $body = json_encode(['fn' => $function, 'args' => $args], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         $headers = [
             'Content-Type' => 'application/json',
@@ -334,12 +356,10 @@ final class Mesh
             'X-Lyn-Rpc' => '1',
             'X-Lyn-Service' => self::$selfName,
             'X-Lyn-Hop' => (string) (self::$currentHop + 1),
+            // The token names the target service and hashes this exact body, so it can't be replayed elsewhere
+            // ...and carries the visitor's address, so the node's #[RateLimit] counts per visitor, not per gateway
+            'Authorization' => 'Bearer ' . ServiceAuth::issue($service, $body, $user, $secret, self::$selfName, clientIp: \Lyn\Http\Request::clientIp()),
         ];
-        if ($secret !== '') {
-            $headers['Authorization'] = 'Bearer ' . Auth::issueToken($claims, ttlSeconds: 60, secret: $secret);
-        }
-
-        $body = json_encode(['fn' => $function, 'args' => $args], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $urls = $cfg['urls'];
         $urlCount = count($urls);
         $startIdx = self::$rrIndex[$service] ?? 0;
@@ -374,7 +394,8 @@ final class Mesh
             } catch (RpcError $e) {
                 throw $e;
             } catch (\Throwable $e) {
-                $lastError = new RpcError("Microservice '{$service}' unreachable: {$e->getMessage()}", 502, $e);
+                // The transport's message names the internal URL: only debug mode shows it to the browser
+                $lastError = self::failure($service, "Microservice '{$service}' unreachable: {$e->getMessage()}", 502, $e);
                 if ($try < $attempts) {
                     usleep(20000 * $try);
                     continue;
@@ -394,7 +415,7 @@ final class Mesh
     {
         $out = [];
         foreach (self::$services as $svc) {
-            $hasSecret = ($svc['secret'] ?? '') !== '' || (string) (Env::get('INTERNAL_SERVICE_KEY') ?? Env::get('APP_KEY', '')) !== '';
+            $hasSecret = ($svc['secret'] ?? '') !== '' || self::serviceSecret() !== null || ServiceAuth::hasSigningKey();
             $out[] = [
                 'name' => $svc['name'],
                 'url' => $svc['url'],
@@ -428,6 +449,18 @@ final class Mesh
         self::$rrIndex = [];
         self::$envBooted = false;
         self::$transport = null;
+    }
+
+    /**
+     * An error for a failed call: the details go to the log, and to the browser only in debug mode.
+     */
+    private static function failure(string $service, string $detail, int $status, ?\Throwable $previous = null): RpcError
+    {
+        if (\Lyn\Runtime\ServerRegistry::isDebug()) {
+            return new RpcError($detail, $status, $previous);
+        }
+        error_log("[lyn] {$detail}");
+        return new RpcError("Microservice '{$service}' is unavailable", $status, $previous);
     }
 
     /**

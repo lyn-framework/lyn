@@ -32,15 +32,21 @@ use Throwable;
  *  - On-demand `lyn check` Diagnostics panel
  *
  * Security: disabled in production by default; mutating Studio API calls require POST + X-Lyn-Studio: 1
- * + same-origin verification.
+ * + same-origin verification. Calls that fetch remote components also need X-Lyn-Studio: 1, and the remote
+ * demo page (which runs the fetched code) needs Sec-Fetch-Site: same-origin.
  */
 final class Studio
 {
     public const PREFIX = '/_lyn/studio';
     public const HEADER = 'X-Lyn-Studio';
 
+    /** Extra host names Studio answers to, comma-separated (for `lyn serve`, which calls `$app->hot()` itself) */
+    public const HOSTS_ENV = 'LYN_STUDIO_HOSTS';
+
     /**
      * @param (Closure(): list<string>)|null $globalMiddlewares
+     * @param list<string> $allowedHosts host names Studio answers to besides localhost, *.localhost and IP
+     *     addresses (with a guard: the only ones it answers to, when given)
      */
     public function __construct(
         private readonly Project $project,
@@ -48,6 +54,7 @@ final class Studio
         private readonly ?string $migrationsDir = null,
         private readonly ?Closure $guard = null,
         private readonly ?Closure $globalMiddlewares = null,
+        private readonly array $allowedHosts = [],
     ) {
     }
 
@@ -58,8 +65,14 @@ final class Studio
 
     public function handle(Request $request): Response
     {
+        $refused = $this->hostError($request);
+        if ($refused !== null) {
+            return $refused;
+        }
         if ($this->guard !== null) {
-            if (($this->guard)($request) === false) {
+            // Only true lets a request in: a guard returning null or a user (fn () => Auth::user()) must not
+            // open Studio, which can run SQL and impersonate users, to guests
+            if (($this->guard)($request) !== true) {
                 return Response::json(['error' => 'Forbidden'], 403);
             }
         } elseif (!self::isLoopbackIp($request->ip)) {
@@ -114,9 +127,11 @@ final class Studio
                     return Response::json(['ok' => true]);
                 }),
                 'ui/catalog' => $this->apiUiCatalog(),
-                'ui/remote' => $this->apiUiRemote($request),
-                'ui/remote/preview' => $this->apiUiRemotePreview($request),
-                'ui/remote/demo' => $this->apiUiRemoteDemo($request),
+                // These fetch code from GitHub (and the demo runs it), so a GET from another site must not
+                // reach them: an <img> or <script> on any page can send one to 127.0.0.1.
+                'ui/remote' => $this->requireStudioCall($request, fn (): Response => $this->apiUiRemote($request)),
+                'ui/remote/preview' => $this->requireStudioCall($request, fn (): Response => $this->apiUiRemotePreview($request)),
+                'ui/remote/demo' => $this->requireSameOriginFrame($request, fn (): Response => $this->apiUiRemoteDemo($request)),
                 'ui/remote/install' => $this->requireMutation($request, fn (): Response => $this->apiUiRemoteInstall($request)),
                 'ui/add' => $this->requireMutation($request, fn (): Response => $this->apiUiAdd($request)),
                 'ui/crud' => $this->requireMutation($request, fn (): Response => $this->apiUiCrud($request)),
@@ -135,6 +150,16 @@ final class Studio
         if ($request->method !== 'POST') {
             return Response::json(['error' => 'Method Not Allowed'], 405, ['Allow' => 'POST']);
         }
+        return $this->requireStudioCall($request, $fn);
+    }
+
+    /**
+     * A call made by Studio's own page: it carries the X-Lyn-Studio header, which another site can't add to a
+     * cross-site request without a CORS preflight that Studio never answers, and nothing says it came from
+     * another site.
+     */
+    private function requireStudioCall(Request $request, Closure $fn): Response
+    {
         if ($request->header(self::HEADER) !== '1') {
             return Response::json(['error' => 'Missing ' . self::HEADER . ' header'], 403);
         }
@@ -142,15 +167,110 @@ final class Studio
         if ($site !== null && !in_array(strtolower($site), ['same-origin', 'none'], true)) {
             return Response::json(['error' => 'Cross-site requests to Lyn Studio are not allowed'], 403);
         }
+        $error = self::crossOriginError($request);
+        return $error ?? $fn();
+    }
+
+    /**
+     * A page that Studio loads into its own iframe, which can't carry a header: the browser must say the
+     * request came from the same origin. Without Sec-Fetch-Site (a browser too old to send it, or a script
+     * that isn't a browser) the page is refused rather than trusted, because it runs code.
+     */
+    private function requireSameOriginFrame(Request $request, Closure $fn): Response
+    {
+        if (strtolower((string) $request->header('sec-fetch-site')) !== 'same-origin') {
+            return Response::text('Lyn Studio only shows this page inside Studio itself (it needs a browser that sends Sec-Fetch-Site: same-origin).', 403);
+        }
+        $error = self::crossOriginError($request);
+        return $error ?? $fn();
+    }
+
+    private static function crossOriginError(Request $request): ?Response
+    {
         $origin = $request->header('origin');
-        if ($origin !== null && $origin !== 'null') {
-            $originHost = self::hostOf($origin);
-            $host = strtolower((string) $request->header('host'));
-            if ($originHost === null || $host === '' || $originHost !== self::normalizeHost($host, $origin)) {
-                return Response::json(['error' => 'Cross-origin requests to Lyn Studio are not allowed'], 403);
+        if ($origin === null || $origin === 'null') {
+            return null;
+        }
+        $originHost = self::hostOf($origin);
+        $host = strtolower((string) $request->header('host'));
+        if ($originHost === null || $host === '' || $originHost !== self::normalizeHost($host, $origin)) {
+            return Response::json(['error' => 'Cross-origin requests to Lyn Studio are not allowed'], 403);
+        }
+        return null;
+    }
+
+    /**
+     * DNS rebinding: a page on attacker.example re-points its own name at 127.0.0.1, so its requests reach
+     * Studio from a loopback address and count as same-origin (Origin and Host are both attacker.example).
+     * Only the Host header gives it away, so Studio answers only to names that can't be re-pointed: localhost,
+     * *.localhost (browsers resolve those to loopback themselves), IP addresses (no DNS at all), and names the
+     * developer allowed. Behind a guard (Studio opened to a real domain), Host is checked only when allowed
+     * hosts are configured.
+     */
+    private function hostError(Request $request): ?Response
+    {
+        $allowed = $this->allowedHostNames();
+        if ($this->guard !== null && $allowed === []) {
+            return null;
+        }
+        $raw = $request->header('host');
+        if ($raw === null || trim($raw) === '') {
+            // Every browser sends Host, so a request without one isn't a rebinding page
+            return null;
+        }
+        $name = self::hostName($raw);
+        if ($name !== null && in_array($name, $allowed, true)) {
+            return null;
+        }
+        if ($name !== null && $this->guard === null
+            && ($name === 'localhost' || str_ends_with($name, '.localhost') || filter_var($name, FILTER_VALIDATE_IP) !== false)) {
+            return null;
+        }
+        $shown = $name ?? trim($raw);
+        return Response::json([
+            'error' => "Lyn Studio doesn't answer to the host name '{$shown}': only to localhost, *.localhost, IP addresses"
+                . ' and the names you allow, so that a page on another site can\'t reach it through DNS rebinding.'
+                . ' To open Studio at this name, add ' . self::HOSTS_ENV . "={$shown} to .env"
+                . ' (or pass allowedHosts to $app->studio()).',
+        ], 403);
+    }
+
+    /** @return list<string> */
+    private function allowedHostNames(): array
+    {
+        // .env's value, and the process environment's (where `lyn serve --host=<name>` puts its name)
+        $all = $this->allowedHosts;
+        foreach ([\Lyn\Config\Env::get(self::HOSTS_ENV), getenv(self::HOSTS_ENV)] as $list) {
+            if (is_string($list)) {
+                $all = array_merge($all, explode(',', $list));
             }
         }
-        return $fn();
+        $names = [];
+        foreach ($all as $host) {
+            $name = is_string($host) && trim($host) !== '' ? self::hostName($host) : null;
+            if ($name !== null) {
+                $names[] = $name;
+            }
+        }
+        return array_values(array_unique($names));
+    }
+
+    /** The name in a Host header, lowercased, without its port or IPv6 brackets: "[::1]:8080" is "::1" */
+    private static function hostName(string $host): ?string
+    {
+        $host = strtolower(trim($host));
+        if (str_starts_with($host, '[')) {
+            $end = strpos($host, ']');
+            return $end === false || $end === 1 ? null : substr($host, 1, $end - 1);
+        }
+        if (substr_count($host, ':') > 1) {
+            return $host; // a bare IPv6 address
+        }
+        $colon = strrpos($host, ':');
+        if ($colon !== false) {
+            $host = substr($host, 0, $colon);
+        }
+        return $host === '' ? null : $host;
     }
 
     private static function isLoopbackIp(string $ip): bool
@@ -342,7 +462,7 @@ final class Studio
         return Response::json([
             'global' => $this->globalMiddlewares !== null ? ($this->globalMiddlewares)() : [],
             'builtin' => [
-                ['name' => 'Lyn\\Http\\SecurityHeaders', 'usage' => '$app->use(new SecurityHeaders())', 'description' => 'Adds X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy'],
+                ['name' => 'Lyn\\Http\\SecurityHeaders', 'usage' => '$app->use(new SecurityHeaders())', 'description' => 'Adds X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy, a baseline CSP, and HSTS over HTTPS'],
                 ['name' => 'Lyn\\Http\\Cors', 'usage' => '$app->use(new Cors(allowedOrigins: [\'*\']))', 'description' => 'Configurable CORS headers & OPTIONS preflight'],
                 ['name' => '#[Auth]', 'usage' => '#[Auth] or #[Auth(\'admin\')]', 'description' => 'Requires signed-in user & optional authorization gate (302 on pages, 401/403 on API/RPC)'],
                 ['name' => '#[RateLimit]', 'usage' => '#[RateLimit(max: 60, decaySeconds: 60)]', 'description' => 'Per-IP rate limiter with HTTP 429 & Retry-After'],
@@ -778,13 +898,18 @@ final class Studio
         if ($file === '') {
             return Response::json(['error' => 'Component file is required'], 400);
         }
+        // Install the commit the user looked at, not whatever the branch points to by now
+        $commit = $payload['commit'] ?? null;
+        $commit = is_string($commit) && preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/', $commit) === 1 ? $commit : null;
         [$compDir, $compNs] = $this->componentsTarget();
-        $path = RemoteRegistry::install($file, $compDir, $compNs, $repo, $branch, overwrite: $force);
+        $installed = RemoteRegistry::installPinned($file, $compDir, $compNs, $repo, $branch, overwrite: $force, commit: $commit);
         $this->project->refresh();
         return Response::json([
             'ok' => true,
-            'path' => ltrim(str_replace($this->project->basePath(), '', $path), '/\\'),
+            'path' => ltrim(str_replace($this->project->basePath(), '', $installed['path']), '/\\'),
             'namespace' => $compNs,
+            'commit' => $installed['commit'],
+            'sha256' => $installed['sha256'],
         ]);
     }
 
@@ -1034,6 +1159,7 @@ final class Studio
     <button class="pill" id="tb-db" onclick="switchTab('db','tables')" title="Database status">DB: —</button>
     <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
     <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
+    <a class="pill" href="/_lyn/admin" title="Application Admin Console">Admin ↗</a>
     <a class="pill" href="/">App ↗</a>
   </div>
 </header>
@@ -1920,7 +2046,8 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
   if (!item) return;
   const targetFile = item[section] || item.file;
   const repo = cache.remoteRepo || 'lyn-framework/components';
-  const branch = cache.remoteBranch || 'main';
+  // The commit the listing was read at, so the preview and demo show what the list showed
+  const branch = cache.remoteData?.commit || cache.remoteBranch || 'main';
   const box = document.getElementById('rem-preview');
   box.innerHTML = '<div class="card"><div class="pad muted">Fetching ' + esc(targetFile) + '...</div></div>';
   const res = await api(`ui/remote/preview?file=${encodeURIComponent(targetFile)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`);
@@ -1973,10 +2100,11 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
 window.installRemoteComponent = async (file, force) => {
   const repo = cache.remoteRepo || 'lyn-framework/components';
   const branch = cache.remoteBranch || 'main';
-  const res = await api('ui/remote/install', {method:'POST', body: JSON.stringify({file, repo, branch, force})});
+  const commit = cache.remoteData?.commit || null;
+  const res = await api('ui/remote/install', {method:'POST', body: JSON.stringify({file, repo, branch, commit, force})});
   const msg = document.getElementById('rem-msg');
   msg.innerHTML = res.ok
-    ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:var(--ok-text)">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})</div></div>`
+    ? `<div class="card" style="border-left:3px solid var(--ok)"><div class="pad" style="color:var(--ok-text)">Installed <code>${esc(res.path)}</code> (${esc(res.namespace)})${res.commit ? ` at <code>${esc(String(res.commit).slice(0, 12))}</code>` : ''}</div></div>`
     : `<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)">${esc(res.error)}</div></div>`;
   if (res.ok) loadRemoteCatalog(false);
 };

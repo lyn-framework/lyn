@@ -129,7 +129,7 @@ JS;
 
     Page::title('Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework');
     Page::head(<<<'HEAD'
-<meta name="description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta name="description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, /_lyn/admin + Granular RBAC, and Lyn Studio.">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#4f5b93">
 <link rel="canonical" href="https://lynphp.com/">
@@ -137,13 +137,13 @@ JS;
 <meta property="og:site_name" content="Lyn Framework">
 <meta property="og:url" content="https://lynphp.com/">
 <meta property="og:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework">
-<meta property="og:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta property="og:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, /_lyn/admin + Granular RBAC, and Lyn Studio.">
 <meta property="og:image" content="https://lynphp.com/og-image.png?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Lyn — Full-Stack Zero-Dependency PHP 8.2+ Framework">
-<meta name="twitter:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, and Lyn Studio.">
+<meta name="twitter:description" content="Component-based PHP 8.2+ framework with JSX-style .lyn syntax, built-in compiler, hot reload, zero JS on static pages, ORM, Auth, /_lyn/admin + Granular RBAC, and Lyn Studio.">
 <meta name="twitter:image" content="https://lynphp.com/og-image.png?v=2">
 <link rel="icon" href="/favicon.ico?v=2" sizes="any">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
@@ -168,6 +168,7 @@ HEAD);
                         <a class="nav-link" href="/">Home</a>
                         <a class="nav-link" href="/docs">Docs</a>
                         <a class="nav-link" href="/components">Components</a>
+                        <a class="nav-link" href="/llms.txt">llms.txt</a>
                         <a class="nav-link" href="https://lynjsx.com" target="_blank" rel="noopener noreferrer">LynJSX ↗</a>
                         <a class="nav-link" href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist ↗</a>
                         <a class="nav-link" href="https://github.com/lynjsx/lyn-php" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -191,6 +192,7 @@ HEAD);
                     <div style="display:flex;gap:16px">
                         <a href="https://lynjsx.com" target="_blank" rel="noopener noreferrer">LynJSX Ecosystem</a>
                         <a href="/docs">Documentation</a>
+                        <a href="/llms.txt">llms.txt</a>
                         <a href="/components">Components</a>
                         <a href="https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode" target="_blank" rel="noopener noreferrer">VS Code Ext</a>
                         <a href="https://packagist.org/packages/lyn-framework/lyn" target="_blank" rel="noopener noreferrer">Packagist</a>

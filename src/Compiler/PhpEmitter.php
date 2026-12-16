@@ -52,7 +52,39 @@ final class PhpEmitter
         if ($node->isComponent) {
             return [[self::DYNAMIC, $this->emitComponentCall($node, $state, $insideReactiveBlock) . '->html']];
         }
-        return $this->elementParts($node, $state, $insideReactiveBlock);
+        $permCond = $this->permissionConditionPhp($node, $state, $insideReactiveBlock);
+        $parts = $this->elementParts($node, $state, $insideReactiveBlock);
+        if ($permCond !== null) {
+            return [[self::DYNAMIC, "({$permCond} ? (" . self::concat($parts) . ") : '')"]];
+        }
+        return $parts;
+    }
+
+    private function permissionConditionPhp(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): ?string
+    {
+        foreach ($node->attributes as $attr) {
+            if ($attr->name !== 'permission') {
+                continue;
+            }
+            if ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                return '\\Lyn\\Permissions::allowed(' . var_export($attr->value, true) . ')';
+            }
+            if ($attr->expr !== null) {
+                $valPhp = $this->emitExprNodePhp($attr->expr, $state, $insideReactiveBlock);
+                return '\\Lyn\\Permissions::allowed((string) (' . $valPhp . '))';
+            }
+        }
+        return null;
+    }
+
+    private static function symbolHasPermissionParam(Symbol $symbol): bool
+    {
+        foreach ($symbol->params as $param) {
+            if ($param['name'] === 'permission') {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -83,13 +115,20 @@ final class PhpEmitter
 
     private function emitComponentCall(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): string
     {
-        $name = $this->resolveComponent($node, $state->env)->fqn;
+        $symbol = $this->resolveComponent($node, $state->env);
+        $name = $symbol->fqn;
+        $guardPerm = !self::symbolHasPermissionParam($symbol)
+            ? $this->permissionConditionPhp($node, $state, $insideReactiveBlock)
+            : null;
 
         $propsPairs = [];
         foreach ($node->attributes as $attr) {
             $key = var_export($attr->name, true);
             if ($attr->name === 'key') {
                 continue; // identifies list rows in the browser; not a prop
+            }
+            if ($attr->name === 'permission' && $guardPerm !== null) {
+                continue; // framework permission guard; not a prop
             }
             if ($attr->isEventHandler() && $insideReactiveBlock) {
                 // The browser renders this component and gives it the handler itself
@@ -126,7 +165,11 @@ final class PhpEmitter
         $namePhp = var_export($name, true);
         // Inside markup the browser re-renders, the browser takes the component over (see ComponentContext::$plain)
         $inBlock = $insideReactiveBlock ? ', true' : '';
-        return "\\Lyn\\Runtime\\ComponentRegistry::render({$namePhp}, {$propsPhp}, {$childrenArg}{$inBlock})";
+        $call = "\\Lyn\\Runtime\\ComponentRegistry::render({$namePhp}, {$propsPhp}, {$childrenArg}{$inBlock})";
+        if ($guardPerm !== null) {
+            return "({$guardPerm} ? {$call} : new " . self::RAW_HTML . "(''))";
+        }
+        return $call;
     }
 
     /**
@@ -185,7 +228,7 @@ final class PhpEmitter
         $given = [];
         foreach ($node->attributes as $attr) {
             $given[$attr->name] = true;
-            if (isset($byName[$attr->name]) || $variadic || $attr->name === 'key') {
+            if (isset($byName[$attr->name]) || $variadic || $attr->name === 'key' || $attr->name === 'permission') {
                 continue;
             }
             $props = array_values(array_filter(array_keys($byName), static fn (string $n): bool => $n !== 'children'));
@@ -257,6 +300,9 @@ final class PhpEmitter
 
         $forwarded = [];
         foreach ($node->attributes as $i => $attr) {
+            if ($attr->name === 'permission') {
+                continue; // handled as a permission visibility guard; never rendered to HTML
+            }
             if ($attr->isEventHandler() && $attr->expr !== null && self::isForwardedHandlerVar($attr->expr, $state)) {
                 // A handler received as a prop: the component that wrote it attaches it in the browser. Never
                 // inside markup that re-renders in the browser: the browser compiler rejects it there first.

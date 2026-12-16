@@ -71,6 +71,11 @@ final class Emitter
     /** Set while compiling the item of a path rowItemPath() recorded. */
     private bool $inRowPath = false;
 
+    /** The keys every JavaScript object has (Object.prototype's), which a PHP array has only if it says so */
+    private const OBJECT_KEYS = ['__proto__', 'constructor', 'prototype', 'toString', 'toLocaleString', 'valueOf',
+        'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', '__defineGetter__', '__defineSetter__',
+        '__lookupGetter__', '__lookupSetter__', 'length'];
+
     private int $tmpCounter = 0;
 
     /** @var array<string, string> server functions markup calls: lowercase FQN => FQN */
@@ -82,10 +87,46 @@ final class Emitter
     /** Whether the most recently compiled lambda became async (calls server functions). */
     private bool $lastLambdaAsync = false;
 
+    /**
+     * What browser code reads of each server-side value it reads (a component-body variable or parameter), so the
+     * page gets just that and not, say, every column of every row when a handler reads $row['id'] (see
+     * readPaths()). Each is true (all of it) or ['keys' => [key => what], 'each' => what]: what it reads under
+     * those keys, and under every key (an array it loops over, or reads with a key known only in the browser).
+     * [] is nothing but its being there.
+     *
+     * @var array<string, array<string, mixed>|true>
+     */
+    private array $reads = [];
+
+    /**
+     * Set while compiling the variable at the bottom of $v['a'][$i]->b (or a variable looped over): the keys read
+     * from it, null for any key, and whether all of what is under them is read. The next variable read takes it.
+     *
+     * @var array{steps: list<int|string|null>, whole: bool, tag: int|null}|null
+     */
+    private ?array $readPath = null;
+
+    /** @var array<int, array{0: string, 1: list<int|string|null>}> what the variable read with a tagged $readPath was part of */
+    private array $readTags = [];
+
+    private int $readTagCounter = 0;
+
+    /**
+     * Variables that hold a part of a server-side value: the parameter of fn($row) => ... given to array_map(), a
+     * foreach variable, a keyed list's row. What is read from them is read from that value, under each key.
+     *
+     * @var \WeakMap<Scope, array<string, array{0: string, 1: list<int|string|null>}>>
+     */
+    private \WeakMap $aliases;
+
+    /** @var array{0: string, 1: list<int|string|null>}|null what the first parameter of the next function compiled holds */
+    private ?array $pendingAlias = null;
+
     public function __construct(
         private readonly ClientEnv $env,
         private readonly ?ComponentDefinition $component,
     ) {
+        $this->aliases = new \WeakMap();
     }
 
     public function usesPagePath(): bool
@@ -259,6 +300,183 @@ final class Emitter
         $names = array_keys(array_pop($this->captureStack) ?? []);
         sort($names);
         return $names;
+    }
+
+    /**
+     * What browser code reads of the server-side values it reads, for those it doesn't read all of (see $reads):
+     * the page is sent only that. Values it reads whole, passes on, or reads in a way not followed here are left out
+     * (sent whole).
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public function readPaths(): array
+    {
+        $out = [];
+        foreach ($this->reads as $name => $what) {
+            $what = self::spreadEach($what);
+            if ($what !== true) {
+                $out[$name] = $what;
+            }
+        }
+        ksort($out);
+        return $out;
+    }
+
+    /** Notes that browser code reads $steps of the server-side value $name: all of what is there, or just its keys. */
+    private function noteRead(string $name, array $steps, bool $whole): void
+    {
+        $this->reads[$name] = self::addRead($this->reads[$name] ?? [], $steps, $whole);
+    }
+
+    /**
+     * @param array<string, mixed>|true $what
+     * @param list<int|string|null> $steps
+     * @return array<string, mixed>|true
+     */
+    private static function addRead(array|bool $what, array $steps, bool $whole): array|bool
+    {
+        if ($what === true) {
+            return true;
+        }
+        if ($steps === []) {
+            return $whole ? true : $what;
+        }
+        $step = array_shift($steps);
+        if ($step === null) {
+            $what['each'] = self::addRead($what['each'] ?? [], $steps, $whole);
+        } else {
+            $what['keys'][$step] = self::addRead($what['keys'][$step] ?? [], $steps, $whole);
+        }
+        return $what;
+    }
+
+    /**
+     * What is read under every key is read under each named key too: $rows[0]['name'] and a loop reading
+     * $row['id'] need both from row 0. A key whose reads come to all of it becomes true.
+     *
+     * @param array<string, mixed>|true $what
+     * @return array<string, mixed>|true
+     */
+    private static function spreadEach(array|bool $what): array|bool
+    {
+        if ($what === true) {
+            return true;
+        }
+        if (isset($what['each'])) {
+            $what['each'] = self::spreadEach($what['each']);
+            if ($what['each'] === true) {
+                return true; // all of every item is all of it
+            }
+            foreach ($what['keys'] ?? [] as $key => $sub) {
+                $what['keys'][$key] = self::mergeReads($sub, $what['each']);
+            }
+        }
+        foreach ($what['keys'] ?? [] as $key => $sub) {
+            $what['keys'][$key] = self::spreadEach($sub);
+        }
+        return $what;
+    }
+
+    /**
+     * @param array<string, mixed>|true $a
+     * @param array<string, mixed>|true $b
+     * @return array<string, mixed>|true
+     */
+    private static function mergeReads(array|bool $a, array|bool $b): array|bool
+    {
+        if ($a === true || $b === true) {
+            return true;
+        }
+        foreach ($b['keys'] ?? [] as $key => $sub) {
+            $a['keys'][$key] = isset($a['keys'][$key]) ? self::mergeReads($a['keys'][$key], $sub) : $sub;
+        }
+        if (isset($b['each'])) {
+            $a['each'] = isset($a['each']) ? self::mergeReads($a['each'], $b['each']) : $b['each'];
+        }
+        return $a;
+    }
+
+    /**
+     * The variable at the bottom of $v['a'][$i]->b and the keys read from it on the way (null for a key known only
+     * when the code runs); null for anything else, such as a call's result.
+     *
+     * @param array<string, mixed> $n
+     * @return array{0: array<string, mixed>, 1: list<int|string|null>}|null
+     */
+    private static function readChain(array $n): ?array
+    {
+        $steps = [];
+        while (true) {
+            if ($n['k'] === 'idx' && $n['index'] !== null) {
+                $index = $n['index'];
+                $key = null;
+                if ($index['k'] === 'str') {
+                    $key = preg_match('/^(0|-?[1-9][0-9]*)$/', $index['v']) === 1 && (string) (int) $index['v'] === $index['v'] ? (int) $index['v'] : $index['v'];
+                } elseif ($index['k'] === 'num' && preg_match('/^(0|[1-9][0-9]*)$/', (string) $index['v']) === 1) {
+                    $key = (int) $index['v'];
+                }
+                array_unshift($steps, $key);
+                $n = $n['obj'];
+            } elseif ($n['k'] === 'prop' && is_string($n['name'] ?? null) && is_array($n['obj'] ?? null)) {
+                array_unshift($steps, $n['name']);
+                $n = $n['obj'];
+            } elseif ($n['k'] === 'var') {
+                return [$n, $steps];
+            } else {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Compiles $n, a value whose $suffix is read (null for every key): what is read of the server-side value it
+     * may be part of is noted, and with $tag, what that value is ($readTags[$tag]).
+     *
+     * @param array<string, mixed> $n
+     * @param list<int|string|null> $suffix
+     * @return array{0: string, 1: string}
+     */
+    private function exprReading(array $n, Scope $scope, array $suffix, bool $whole, ?int $tag = null): array
+    {
+        $chain = self::readChain($n);
+        if ($chain === null) {
+            return $this->expr($n, $scope);
+        }
+        $this->readPath = ['steps' => [...$chain[1], ...$suffix], 'whole' => $whole, 'tag' => $tag];
+        try {
+            return $this->expr($n, $scope);
+        } finally {
+            $this->readPath = null;
+        }
+    }
+
+    /**
+     * Notes a read of $steps of the server-side value $name (see $reads), and for a tagged read, what was read.
+     *
+     * @param list<int|string|null> $steps
+     * @param array{steps: list<int|string|null>, whole: bool, tag: int|null}|null $path
+     */
+    private function readServerValue(string $name, array $steps, ?array $path): void
+    {
+        $this->noteRead($name, $steps, $path['whole'] ?? true);
+        if (($path['tag'] ?? null) !== null) {
+            $this->readTags[$path['tag']] = [$name, $steps];
+        }
+    }
+
+    /** @return array{0: string, 1: list<int|string|null>}|null the server-side value $name holds a part of here (see $aliases) */
+    private function aliasOf(Scope $scope, string $name): ?array
+    {
+        $owner = $scope->owner($name);
+        return $owner !== null ? ($this->aliases[$owner][$name] ?? null) : null;
+    }
+
+    /** Makes $name in $scope hold a part of a server-side value (see $aliases). */
+    private function alias(Scope $scope, string $name, array $of): void
+    {
+        $names = $this->aliases[$scope] ?? [];
+        $names[$name] = $of;
+        $this->aliases[$scope] = $names;
     }
 
     /** @return array<string, string> lowercase FQN => FQN of the server functions markup calls (see serverValue()) */
@@ -537,11 +755,16 @@ final class Emitter
                 $lines[] = $pad . '}';
                 return $lines;
             case 'foreach':
-                [$subject] = $this->expr($s['subject'], $scope);
+                // Looping over a server-side value reads its keys; its items are what the loop reads of $val
+                $tag = ++$this->readTagCounter;
+                [$subject] = $this->exprReading($s['subject'], $scope, [null], false, $tag);
                 $inner = $scope->child();
                 $val = Scope::phpVar($s['val']);
                 $this->checkLoopVar($s['val'], $scope, $s['p']);
                 $inner->declare($s['val'], 'php', $val);
+                if (isset($this->readTags[$tag])) {
+                    $this->alias($inner, $s['val'], $this->readTags[$tag]);
+                }
                 if ($s['key'] !== null) {
                     $this->checkLoopVar($s['key'], $scope, $s['p']);
                     $key = Scope::phpVar($s['key']);
@@ -756,17 +979,35 @@ final class Emitter
                 }
                 $path = $this->rowItemPath($n, $scope);
                 $this->inRowPath = $this->inRowPath || $path !== null;
+                // The outermost [...] of $v['a'][$i] says what is read of $v (the inner ones are part of it)
+                $chain = $this->readPath === null ? self::readChain($n) : null;
+                if ($chain !== null) {
+                    $this->readPath = ['steps' => $chain[1], 'whole' => true, 'tag' => null];
+                }
                 try {
                     [$obj] = $this->expr($n['obj'], $scope, $opt);
                 } finally {
                     if ($path !== null) {
                         $this->inRowPath = false;
                     }
+                    if ($chain !== null) {
+                        $this->readPath = null;
+                    }
                 }
                 [$key] = $this->expr($n['index'], $scope);
-                return [$obj . ($opt ? '?.' : '') . '[' . $key . ']', 'any'];
+                return [$this->readKey($obj, $key, $n['index'], $opt), 'any'];
             case 'prop':
-                [$obj] = $this->expr($n['obj'], $scope, $opt);
+                $chain = $this->readPath === null ? self::readChain($n) : null;
+                if ($chain !== null) {
+                    $this->readPath = ['steps' => $chain[1], 'whole' => true, 'tag' => null];
+                }
+                try {
+                    [$obj] = $this->expr($n['obj'], $scope, $opt);
+                } finally {
+                    if ($chain !== null) {
+                        $this->readPath = null;
+                    }
+                }
                 return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
             case 'call':
                 return $this->call($n, $scope);
@@ -916,8 +1157,15 @@ final class Emitter
         if (in_array($name, self::SUPERGLOBALS, true)) {
             throw new CompileError("\${$name} is not available in the browser; read it on the server and pass the value down", $pos);
         }
+        // What is read of it: the keys around it ($v['a']), or all of it
+        $path = $this->readPath;
+        $this->readPath = null;
         $hit = $scope->lookup($name);
         if ($hit !== null) {
+            $alias = $this->aliasOf($scope, $name);
+            if ($alias !== null) {
+                $this->readServerValue($alias[0], [...$alias[1], ...($path['steps'] ?? [])], $path);
+            }
             if ($this->rowReads !== []) {
                 $top = count($this->rowReads) - 1;
                 $row = $this->rowReads[$top];
@@ -981,6 +1229,7 @@ final class Emitter
             if ($top >= 0) {
                 $this->captureStack[$top][$name] = true;
             }
+            $this->readServerValue($name, $path['steps'] ?? [], $path);
             $this->rowRead('p.' . $name);
             return ['p.' . $name, 'any'];
         }
@@ -1101,15 +1350,18 @@ final class Emitter
      *
      * @param array<string, mixed> $n
      */
-    private function target(array $n, Scope $scope, string $verb): string
+    /**
+     * @param bool $base the array an outer [] or -> goes into ($a[$k1] in $a[$k1][$k2] = ...): read, not assigned
+     */
+    private function target(array $n, Scope $scope, string $verb, bool $base = false): string
     {
         if ($n['k'] === 'idx') {
-            $obj = $this->target($n['obj'], $scope, $verb);
+            $obj = $this->target($n['obj'], $scope, $verb, true);
             if ($n['index'] === null) {
                 throw new CompileError("Cannot {$verb} an append ([]) target", $n['p']);
             }
             [$key] = $this->expr($n['index'], $scope);
-            return "{$obj}[{$key}]";
+            return $base ? $this->readKey($obj, $key, $n['index'], false) : "{$obj}[{$key}]";
         }
         if ($n['k'] === 'prop') {
             // A property of a browser value: document.getElementById('x').innerHTML = ..., el.value = ...
@@ -1123,7 +1375,7 @@ final class Emitter
                     return $obj . '.' . $n['name'];
                 }
             }
-            $obj = $this->target($n['obj'], $scope, $verb);
+            $obj = $this->target($n['obj'], $scope, $verb, true);
             return $obj . '.' . $n['name'];
         }
         if ($n['k'] !== 'var') {
@@ -1135,6 +1387,11 @@ final class Emitter
         if ($hit !== null) {
             if ($hit['kind'] === 'js' || $hit['kind'] === 'error') {
                 return $hit['js'];
+            }
+            // Changing a row in place ($row['tags'][] = ...) needs what it holds: the page gets all of it
+            $alias = $this->aliasOf($scope, $name);
+            if ($alias !== null) {
+                $this->noteRead($alias[0], $alias[1], true);
             }
             if (!$this->frame()->allowAssign) {
                 throw new CompileError('Assignments are not allowed in markup that updates in the browser', $n['p']);
@@ -1171,6 +1428,23 @@ final class Emitter
         $frame->lets[$name] = $js;
         ($frame->letScope ?? $scope)->declare($name, 'php', $js);
         return $js;
+    }
+
+    /**
+     * $obj[$key] read in JavaScript. A key known at compile time that no JS object has (a number, 'name') is read
+     * directly; any other goes through php.at(), which reads only the array's own keys: a JS object also answers
+     * __proto__, constructor and toString, and writing into what those return changes every object on the page.
+     *
+     * @param array<string, mixed> $index the key's node
+     */
+    private function readKey(string $obj, string $key, array $index, bool $opt): string
+    {
+        $literal = $index['k'] === 'num'
+            || ($index['k'] === 'str' && !in_array($index['v'], self::OBJECT_KEYS, true));
+        if ($literal) {
+            return $obj . ($opt ? '?.' : '') . '[' . $key . ']';
+        }
+        return "__pe.php.at({$obj}, {$key}" . ($opt ? ', true' : '') . ')';
     }
 
     /**
@@ -1397,6 +1671,8 @@ final class Emitter
         $frame->async = $n['async'];
         $calledAtOnce = $this->calledAtOnce;
         $this->calledAtOnce = false;
+        $alias = $this->pendingAlias;
+        $this->pendingAlias = null;
         try {
             $inner = $scope->child();
             $frame->letScope = $inner;
@@ -1404,6 +1680,9 @@ final class Emitter
                 $this->readVar($use['name'], $use['p'], $scope);
             }
             $params = $this->params($n['params'], $inner);
+            if ($alias !== null) {
+                $this->alias($inner, $n['params'][0]['name'], $alias);
+            }
             $body = $n['expr'] ?? $n['stmts'];
             [$captured, $resets] = $n['style'] === 'php' ? $this->captures($n, $body, $scope, $inner, $frame) : [[], []];
             $copies = array_merge($resets, $this->paramCopies($n['params'], $body, ''));
@@ -1477,6 +1756,10 @@ final class Emitter
             if (!isset($written[$name])) {
                 $captured[$js] = "__pe.php.copy({$js})";
                 continue;
+            }
+            $alias = $this->aliasOf($outer, $name);
+            if ($alias !== null) {
+                $this->noteRead($alias[0], $alias[1], true); // its copy is a new variable, read in ways not followed
             }
             $captured[$js . '$'] = "__pe.php.copy({$js})";
             $inner->declare($name, 'php', $js);
@@ -1866,8 +2149,39 @@ final class Emitter
             throw new CompileError("{$n['name']}() takes {$expected} argument" . (in_array($expected, ['1', 'at least 1'], true) ? '' : 's') . ", {$count} given", $n['p']);
         }
 
+        // What is read of a server-side value: count($rows) reads only its keys, and array_map(fn($row) => ...,
+        // $rows) its keys and what the function reads of $row (see $reads)
+        $early = [];
+        $suffix = null;
+        if (!$hasSpread && ($lower === 'count' || $lower === 'sizeof') && $count === 1) {
+            $suffix = [null];
+        }
+        if (!$hasSpread && $lower === 'array_map' && $count === 2 && $args[0]['x']['k'] === 'lambda') {
+            $first = $args[0]['x']['params'][0] ?? null;
+            if ($first !== null && $first['php'] && !$first['variadic']) {
+                $tag = ++$this->readTagCounter;
+                $early[1] = $this->exprReading($args[1]['x'], $scope, [null], false, $tag)[0];
+                $this->pendingAlias = $this->readTags[$tag] ?? null;
+            }
+        }
         $out = [];
         foreach ($args as $i => $arg) {
+            if (isset($early[$i])) {
+                $out[] = $early[$i];
+                continue;
+            }
+            if ($suffix !== null) {
+                $out[] = $this->exprReading($arg['x'], $scope, $suffix, false)[0];
+                continue;
+            }
+            if ($i === 0 && $this->pendingAlias !== null) {
+                try {
+                    $out[] = $this->expr($arg['x'], $scope)[0];
+                } finally {
+                    $this->pendingAlias = null;
+                }
+                continue;
+            }
             if ($i === 0 && $mutates) {
                 $out[] = $this->target($arg['x'], $scope, "pass by reference to {$n['name']}()");
                 continue;
@@ -2035,7 +2349,16 @@ final class Emitter
         }
 
         $attrs = [];
+        $permJs = null;
         foreach ($node->attributes as $attr) {
+            if ($attr->name === 'permission') {
+                if ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                    $permJs = self::json($attr->value);
+                } elseif ($attr->expr !== null) {
+                    $permJs = $this->renderExpr($attr->expr, $scope);
+                }
+                continue;
+            }
             $key = self::json($attr->name);
             if ($attr->kind === JsxAttributeNode::KIND_BOOL) {
                 $attrs[] = "{$key}: true";
@@ -2049,7 +2372,8 @@ final class Emitter
         }
         $attrsJs = $attrs === [] ? 'null' : '{ ' . implode(', ', $attrs) . ' }';
 
-        return '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+        $h = '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+        return $permJs !== null ? "(__pe.php.is_allowed({$permJs}) ? {$h} : null)" : $h;
     }
 
     /**
@@ -2067,9 +2391,26 @@ final class Emitter
         $this->usedHelpers[$symbol->key()] = true;
         $this->rowImpure(); // (it may have state of its own)
 
+        $hasPermParam = false;
+        foreach ($symbol->params as $param) {
+            if ($param['name'] === 'permission') {
+                $hasPermParam = true;
+                break;
+            }
+        }
+
         $props = [];
         $key = 'undefined';
+        $permJs = null;
         foreach ($node->attributes as $attr) {
+            if ($attr->name === 'permission' && !$hasPermParam) {
+                if ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                    $permJs = self::json($attr->value);
+                } elseif ($attr->expr !== null) {
+                    $permJs = $this->renderExpr($attr->expr, $scope);
+                }
+                continue;
+            }
             $name = self::json($attr->name);
             if ($attr->name === 'key') {
                 $key = $attr->kind === JsxAttributeNode::KIND_STRING ? self::json($attr->value) : $this->renderExpr($attr->expr, $scope);
@@ -2112,11 +2453,12 @@ final class Emitter
         if ($key !== 'undefined') {
             $args[] = $key;
         }
-        return '__pe.c(' . implode(', ', $args) . ')';
+        $call = '__pe.c(' . implode(', ', $args) . ')';
+        return $permJs !== null ? "(__pe.php.is_allowed({$permJs}) ? {$call} : null)" : $call;
     }
 
     /** Attributes a template can't hold: they are set after the children, compared with the DOM, or run once. */
-    private const NOT_IN_TEMPLATES = ['html', 'value', 'checked', 'selected', 'onMount', 'contenteditable'];
+    private const NOT_IN_TEMPLATES = ['html', 'value', 'checked', 'selected', 'onMount', 'contenteditable', 'permission'];
 
     /**
      * Elements templates leave out: what the user types, picks or plays is kept by updating the element the server
@@ -2215,10 +2557,15 @@ final class Emitter
             $this->readVar($use['name'], $use['p'], $scope);
         }
 
-        [$arrJs] = $this->expr($args[1]['x'], $scope);
+        // The list reads the keys of a server-side value; its rows, what they read of their item (see $reads)
+        $tag = ++$this->readTagCounter;
+        [$arrJs] = $param['php'] ? $this->exprReading($args[1]['x'], $scope, [null], false, $tag) : $this->expr($args[1]['x'], $scope);
         $rowScope = $scope->child();
         $paramJs = $param['php'] ? Scope::phpVar($param['name']) : $param['name'];
         $rowScope->declare($param['name'], $param['php'] ? 'php' : 'js', $paramJs);
+        if (isset($this->readTags[$tag])) {
+            $this->alias($rowScope, $param['name'], $this->readTags[$tag]);
+        }
 
         $keyJs = match ($keyAttr->kind) {
             JsxAttributeNode::KIND_BOOL => 'true',

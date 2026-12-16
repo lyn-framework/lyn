@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Http;
 
 use Closure;
+use Lyn\Admin\AdminPanel;
 use Lyn\Db\Db;
 use Lyn\Dev\ErrorPage;
 use Lyn\Dev\Hmr;
@@ -36,6 +37,7 @@ final class App
     private readonly Endpoints $endpoints;
     private ?Hmr $hmr = null;
     private ?Studio $studio = null;
+    private ?AdminPanel $admin = null;
     private ?Profiler $profiler = null;
 
     /** @var list<callable|string> */
@@ -48,6 +50,9 @@ final class App
         string $lang = 'en',
     ) {
         $project->runBootstrap();
+        // #[RateLimit] counts in files under the cache folder unless the bootstrap chose a place: PHP-FPM and
+        // `php -S` forget memory between requests
+        \Lyn\Auth\RateLimiter::useDefaultDirectory($project->cacheDir() . '/ratelimit');
         $this->islands = new Islands($project, $rpcPath, $runtimePath);
         $this->pages = new Pages($this->islands, $lang);
         $this->endpoints = new Endpoints($this->islands);
@@ -76,9 +81,67 @@ final class App
      */
     public function hot(?string $publicDir = null): self
     {
+        self::refuseInProduction('Hot reloading ($app->hot())');
         $this->hmr = new Hmr($this->project, $publicDir);
         $this->islands->hmr(Hmr::PATH);
         $this->studio();
+        if ($this->admin === null) {
+            $this->admin = new AdminPanel(
+                project: $this->project,
+                allowLoopbackDev: true,
+                rpcPath: $this->rpcPath,
+                studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+            );
+        }
+        return $this;
+    }
+
+    /**
+     * Enables the Application Admin Console at `/_lyn/admin` (works in both development and production).
+     *
+     * Discovers all app admin endpoints (#[Route]), RPC server functions, #[Admin]-annotated functions,
+     * and programmatically registered handlers (Admin::register()), grouped into tabs by type, with
+     * built-in login (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`).
+     *
+     * In production (`APP_ENV=production`), at least one of `$guard`, `$ability`, `$authenticate`, or
+     * `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` MUST be configured (fail-closed).
+     *
+     * @param (callable(Request): bool)|null $guard explicit access predicate (must return true)
+     * @param string|null $ability Auth::can($ability) gate required to access `/_lyn/admin`
+     * @param (callable(string, string, Request): (array<string, mixed>|bool|null))|null $authenticate custom login verifier
+     * @param list<string> $allowedHosts extra Host names accepted in loopback dev mode or alongside $guard
+     */
+    public function admin(
+        ?callable $guard = null,
+        ?string $ability = null,
+        ?callable $authenticate = null,
+        string $title = 'Lyn Admin',
+        bool $builtInLogin = true,
+        ?bool $requireLogin = null,
+        bool $autoDiscover = true,
+        bool $includeAll = false,
+        array $allowedHosts = [],
+        string $prefix = AdminPanel::PREFIX,
+    ): self {
+        if ($guard === null && $ability === null && $authenticate === null && !AdminPanel::hasEnvCredentials()) {
+            self::refuseInProduction('Unguarded Lyn Admin ($app->admin() without guard, ability, authenticate, or LYN_ADMIN_PASSWORD)');
+        }
+        $this->admin = new AdminPanel(
+            project: $this->project,
+            title: $title,
+            guard: $guard !== null ? Closure::fromCallable($guard) : null,
+            ability: $ability,
+            authenticate: $authenticate !== null ? Closure::fromCallable($authenticate) : null,
+            builtInLogin: $builtInLogin,
+            requireLogin: $requireLogin,
+            autoDiscover: $autoDiscover,
+            includeAll: $includeAll,
+            allowLoopbackDev: $guard === null && $ability === null && $authenticate === null && !AdminPanel::hasEnvCredentials(),
+            allowedHosts: $allowedHosts,
+            prefix: $prefix,
+            rpcPath: $this->rpcPath,
+            studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+        );
         return $this;
     }
 
@@ -86,10 +149,16 @@ final class App
      * Enables the Lyn Studio developer management UI at `/_lyn/studio`.
      * Never enabled in production by default; pass a $guard callable to restrict access if enabled manually.
      *
+     * Studio answers only to localhost, *.localhost and IP addresses (against DNS rebinding); $allowedHosts
+     * adds names, such as `myapp.test`. With a $guard, $allowedHosts (when given) are the only names it
+     * answers to. `LYN_STUDIO_HOSTS` in .env does the same, comma-separated.
+     *
      * @param (callable(Request): bool)|null $guard
+     * @param list<string> $allowedHosts
      */
-    public function studio(?callable $guard = null, ?string $migrationsDir = null): self
+    public function studio(?callable $guard = null, ?string $migrationsDir = null, array $allowedHosts = []): self
     {
+        self::refuseInProduction('Lyn Studio ($app->studio())');
         $this->profiler ??= new Profiler($this->project->cacheDir());
         $this->studio = new Studio(
             $this->project,
@@ -97,6 +166,7 @@ final class App
             $migrationsDir,
             $guard !== null ? Closure::fromCallable($guard) : null,
             fn (): array => $this->describeMiddlewares(),
+            $allowedHosts,
         );
         Db::enableQueryLog(true);
         return $this;
@@ -123,17 +193,48 @@ final class App
         return $this->project;
     }
 
-    /** Handles the current request from PHP's globals and sends the response. */
+    /**
+     * Handles the current request from PHP's globals and sends the response. An exception nothing answered
+     * is logged (ServerRegistry's logger, else error_log) and the visitor gets a plain 500 page: with
+     * display_errors on, PHP would print its message and stack trace with status 200. In debug mode, or with
+     * hot(), it is thrown, for PHP and the error page to show.
+     */
     public function run(): void
     {
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
-        if ($this->middlewares === [] && $this->profiler === null && parse_url($uri, PHP_URL_PATH) === $this->rpcPath) {
-            $this->rpc(RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes()))->send();
-            return;
+        try {
+            if ($this->middlewares === [] && $this->profiler === null && Request::pathOf($uri) === $this->rpcPath) {
+                $response = $this->rpc(RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes()));
+            } else {
+                // PHP reads a multipart POST itself, but a PUT or PATCH upload arrives whole in php://input: read
+                // it up to the endpoint's own limit, not the 1 MB of server function calls, which would cut it
+                $limit = Endpoints::maxBodyBytes((string) ($_SERVER['CONTENT_TYPE'] ?? ''));
+                $request = RpcRequest::fromGlobals($limit);
+                $response = $this->handle($method, $uri, $request->headers, $request->body);
+            }
+        } catch (Throwable $e) {
+            if ($this->hmr !== null || ServerRegistry::isDebug()) {
+                throw $e;
+            }
+            ServerRegistry::report($e, $method . ' ' . Request::pathOf($uri));
+            $response = new Response(500, [
+                'Content-Type' => 'text/html; charset=utf-8',
+                'Cache-Control' => 'no-store',
+            ] + SecurityHeaders::defaults(), "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Server error</title></head>\n"
+                . "<body><h1>Something went wrong</h1><p>The error has been logged. Please try again later.</p></body>\n</html>\n");
         }
-        $request = RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes());
-        $this->handle($method, $uri, $request->headers, $request->body)->send();
+        $response->send();
+    }
+
+    /** hot() and studio() let anyone who reaches them read the code and the database: never in production. */
+    private static function refuseInProduction(string $what): void
+    {
+        $env = \Lyn\Config\Env::get('APP_ENV');
+        if (is_string($env) && strtolower(trim($env)) === 'production') {
+            throw new \LogicException("{$what} is for development, and APP_ENV is production."
+                . ' Remove the call from the production entry point (or set APP_ENV to something else where you develop).');
+        }
     }
 
     /**
@@ -141,19 +242,20 @@ final class App
      */
     public function handle(string $method, string $uri, array $headers = [], string $body = ''): Response
     {
-        $path = (string) parse_url($uri, PHP_URL_PATH);
+        $path = Request::pathOf($uri);
+        parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
         if ($this->studio !== null && $this->studio->handles($path)) {
-            parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
+            // The address that connected, never one from X-Forwarded-For: Studio's localhost check relies on it
             $req = new Request($method, $uri, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
             return $this->studio->handle($req);
         }
 
+        // Cookies come from the Cookie header, the address from REMOTE_ADDR (or X-Forwarded-For from a trusted
+        // proxy): middleware, endpoints and #[RateLimit] all see the same request
+        $request = new Request($method, $uri, $query, $headers, $body, [], Request::clientIp());
         if ($this->middlewares === [] && $this->profiler === null) {
-            return $this->dispatchCore($method, $uri, $headers, $body);
+            return $this->dispatchCore($request);
         }
-
-        parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
-        $request = new Request($method, $uri, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
 
         $start = hrtime(true);
         if ($this->profiler !== null) {
@@ -162,8 +264,8 @@ final class App
 
         try {
             $response = $this->middlewares !== []
-                ? Pipeline::run($request, $this->middlewares, fn (Request $req): Response => $this->dispatchCore($req->method, $req->uri, $req->headers, $req->body))
-                : $this->dispatchCore($method, $uri, $headers, $body);
+                ? Pipeline::run($request, $this->middlewares, fn (Request $req): Response => $this->dispatchCore($req))
+                : $this->dispatchCore($request);
 
             if ($this->profiler !== null && $path !== Hmr::PATH && $path !== $this->runtimePath) {
                 $ms = (hrtime(true) - $start) / 1e6;
@@ -297,15 +399,19 @@ final class App
         return null;
     }
 
-    /**
-     * @param array<string, string> $headers lowercase names
-     */
-    private function dispatchCore(string $method, string $uri, array $headers = [], string $body = ''): Response
+    private function dispatchCore(Request $request): Response
     {
         \Lyn\Service\Mesh::bootFromEnv();
-        $path = (string) parse_url($uri, PHP_URL_PATH);
+        $method = $request->method;
+        $uri = $request->uri;
+        $headers = $request->headers;
+        $path = $request->path;
         if ($path === $this->rpcPath) {
-            return $this->rpc(new RpcRequest(strtoupper($method), $headers, $body));
+            // Server functions' #[Middleware] see this request (its cookies, Authorization header and body)
+            return Attributes::withRequest($request, fn (): Response => $this->rpc(new RpcRequest($method, $headers, $request->body)));
+        }
+        if ($this->admin !== null && $this->admin->handles($path)) {
+            return $this->admin->handle($request, (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
         }
         if ($path === Live::PATH) {
             return $this->handleLive($method, $uri, $headers);
@@ -327,7 +433,7 @@ final class App
             ], Islands::runtimeSource($part));
         }
         if ($this->hmr === null) {
-            return $this->route($method, $uri, $headers, $body);
+            return $this->route($request);
         }
         // Development: say where the time went (bringing the cache up to date, then rendering), in a
         // Server-Timing header the browser's dev tools and the hot reloader read
@@ -338,7 +444,7 @@ final class App
         if ($this->profiler !== null && ($compiled > 0 || $this->profiler->lastCompile() === null)) {
             $this->profiler->recordCompile(($refreshed - $start) / 1e6, $compiled, count($this->project->files()));
         }
-        $response = $this->route($method, $uri, $headers, $body);
+        $response = $this->route($request);
         $done = hrtime(true);
         $ms = static fn (int $ns): string => number_format($ns / 1e6, 1, '.', '');
         return new Response($response->status, $response->headers + [
@@ -348,12 +454,10 @@ final class App
     }
 
     /** A JSON endpoint if one answers, otherwise a page. */
-    private function route(string $method, string $uri, array $headers, string $body): Response
+    private function route(Request $request): Response
     {
-        $path = (string) (parse_url($uri, PHP_URL_PATH) ?? '/');
-        parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
-        return $this->endpoints->handle($method, $path === '' ? '/' : $path, $query, $headers, $body)
-            ?? $this->pages->handle($method, $uri, $query);
+        return $this->endpoints->handle($request->method, $request->path, $request->query, $request->headers, $request->body, $request)
+            ?? $this->pages->handle($request->method, $request->uri, $request->query, $request);
     }
 
     private function rpc(RpcRequest $request): Response

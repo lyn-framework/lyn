@@ -28,6 +28,9 @@ final class Db
     /** @var array<string, int> transaction nesting depth per connection */
     private static array $txDepth = [];
 
+    /** @var array<string, array<int, list<Closure>>> afterCommit() callbacks per connection and nesting level */
+    private static array $afterCommit = [];
+
     /** @var array<string, string> driver name per connection */
     private static array $drivers = [];
 
@@ -180,6 +183,7 @@ final class Db
      */
     public static function select(string $sql, array $bindings = [], string $connection = 'default'): array
     {
+        $bindings = self::checkBindings($bindings);
         $start = hrtime(true);
         $stmt = self::pdo($connection)->prepare($sql);
         $stmt->execute($bindings);
@@ -208,6 +212,7 @@ final class Db
      */
     public static function statement(string $sql, array $bindings = [], string $connection = 'default'): int
     {
+        $bindings = self::checkBindings($bindings);
         $start = hrtime(true);
         $stmt = self::pdo($connection)->prepare($sql);
         $stmt->execute($bindings);
@@ -225,6 +230,34 @@ final class Db
     {
         self::statement($sql, $bindings, $connection);
         return (string) self::pdo($connection)->lastInsertId();
+    }
+
+    /**
+     * Runs $callback once the transaction() it is called in has committed, or now when no transaction() is
+     * open on $connection. A rollback drops it: of the whole transaction, or of the nested transaction() it
+     * was registered in (a savepoint), and so does a retry of the transaction after a lock error. Use it for
+     * what must only happen if the data is really there: notifications, emails, cache invalidation.
+     *
+     * The callbacks run in the order they were registered, after the COMMIT. If one throws, the others still
+     * run and the first exception is rethrown: the transaction has committed all the same.
+     *
+     * A transaction begun on the PDO directly (`Db::pdo()->beginTransaction()`) isn't tracked: there,
+     * $callback runs at once.
+     */
+    public static function afterCommit(Closure $callback, string $connection = 'default'): void
+    {
+        $level = self::$txDepth[$connection] ?? 0;
+        if ($level === 0) {
+            $callback();
+            return;
+        }
+        self::$afterCommit[$connection][$level][] = $callback;
+    }
+
+    /** How many transaction() calls are open on $connection: 0 outside one, 2 inside a nested one. */
+    public static function transactionLevel(string $connection = 'default'): int
+    {
+        return self::$txDepth[$connection] ?? 0;
     }
 
     /**
@@ -276,9 +309,14 @@ final class Db
                 } elseif ($driver !== 'sqlsrv') {
                     $pdo->exec('RELEASE SAVEPOINT lyn_sp_' . $depth);
                 }
-                return $result;
             } catch (Throwable $e) {
                 self::$txDepth[$connection] = $depth;
+                // What was to run after this (nested) transaction commits won't: it didn't
+                if ($depth === 0) {
+                    unset(self::$afterCommit[$connection]);
+                } else {
+                    unset(self::$afterCommit[$connection][$depth + 1]);
+                }
                 if ($depth === 0) {
                     if ($usedManualBegin) {
                         try {
@@ -299,9 +337,55 @@ final class Db
                 }
                 throw $e;
             }
+
+            $callbacks = self::$afterCommit[$connection][$depth + 1] ?? [];
+            unset(self::$afterCommit[$connection][$depth + 1]);
+            if ($depth > 0) {
+                // A savepoint released: its callbacks now wait for the transaction around it
+                foreach ($callbacks as $cb) {
+                    self::$afterCommit[$connection][$depth][] = $cb;
+                }
+                return $result;
+            }
+            $first = null;
+            foreach ($callbacks as $cb) {
+                try {
+                    $cb();
+                } catch (Throwable $cbError) {
+                    $first ??= $cbError;
+                }
+            }
+            if ($first !== null) {
+                throw $first;
+            }
+            return $result;
         }
 
         throw new RuntimeException('Transaction failed after retries');
+    }
+
+    /**
+     * PDO binds an array as the string "Array" with only a warning, so a request field sent as `name[]=` would be
+     * stored or matched as "Array". Refuse it where the mistake is made.
+     *
+     * Booleans become 1 and 0: PDO binds false as '', which MySQL's strict mode refuses for an integer column and
+     * PostgreSQL refuses for a boolean one, while both (and SQLite) take 1 and 0 for either.
+     *
+     * @param array<int|string, mixed> $bindings
+     * @return array<int|string, mixed>
+     */
+    private static function checkBindings(array $bindings): array
+    {
+        foreach ($bindings as $key => $value) {
+            if (is_array($value)) {
+                throw new InvalidArgumentException("Cannot bind an array to SQL parameter {$key}: use whereIn() for a list, "
+                    . 'a json cast or json_encode() for structured data, or validate the input as a single value');
+            }
+            if (is_bool($value)) {
+                $bindings[$key] = (int) $value;
+            }
+        }
+        return $bindings;
     }
 
     private static function isRetryableLockError(Throwable $e): bool
@@ -312,6 +396,9 @@ final class Db
         $state = (string) $e->getCode();
         $msg = strtolower($e->getMessage());
         return in_array($state, ['40001', '40P01', '1205'], true)
+            // MariaDB 11.8+ (innodb_snapshot_isolation): a locking read of a row changed since the transaction's
+            // snapshot fails with 1020 and asks for the transaction to be restarted
+            || (($e->errorInfo[1] ?? null) === 1020 && str_contains($msg, 'record has changed since last read'))
             || str_contains($msg, 'database is locked')
             || str_contains($msg, 'database table is locked')
             || str_contains($msg, 'deadlock found')
@@ -344,7 +431,8 @@ final class Db
 
     private static function quoteSingle(string $part, string $connection): string
     {
-        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $part)) {
+        // \z, not $: $ also matches before a final newline, which would let "name\n" through into the quotes
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $part)) {
             throw new InvalidArgumentException("Invalid SQL identifier: '{$part}'");
         }
         $driver = self::$drivers[$connection] ?? (self::hasConnection($connection) ? self::driver($connection) : 'sqlite');
@@ -385,8 +473,9 @@ final class Db
             self::$configs = [];
             self::$drivers = [];
             self::$txDepth = [];
+            self::$afterCommit = [];
         } else {
-            unset(self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name]);
+            unset(self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name], self::$afterCommit[$name]);
         }
     }
 
