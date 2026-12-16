@@ -1,6 +1,6 @@
 {
     "name": "lyn-framework/lyn",
-    "description": "Zero-dependency full-stack PHP 8.2+ framework with JSX-in-PHP components, zero async/await, reactive call() with upload progress, realtime live() (DB/Redis/Mercure/SSE), durable queues, cron scheduler, S3/R2 storage, Mailer, OAuth 2.0 PKCE, ActiveRecord ORM, LSP server, E2E testing, and Lyn Studio.",
+    "description": "Zero-dependency full-stack PHP 8.2+ framework with JSX-in-PHP components, zero async/await, reactive call() with upload progress, realtime live() (DB/Redis/Mercure/SSE), durable queues, cron scheduler, S3/R2 storage, Mailer, OAuth 2.0 PKCE, ActiveRecord ORM, Application Admin Console (/_lyn/admin) with CSV import & Granular RBAC Permission Objects, LSP server, E2E testing, and Lyn Studio.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://lynjsx.com/php",
@@ -33,6 +33,9 @@
         "orm",
         "migrations",
         "studio",
+        "admin",
+        "rbac",
+        "permissions",
         "laravel"
     ],
     "authors": [
