@@ -2007,11 +2007,22 @@ final class Emitter
             if ($this->mode() !== 'handler') {
                 throw new CompileError('Page::redirect() changes the page, so call it in the component body or an event handler', $n['p']);
             }
-            if (count($args) < 1 || count($args) > 2 || $args[0]['spread'] || $args[0]['name'] !== null) {
-                throw new CompileError('Page::redirect() takes a URL (and an optional status code)', $n['p']);
+            if (count($args) < 1 || count($args) > 3 || $args[0]['spread'] || $args[0]['name'] !== null) {
+                throw new CompileError('Page::redirect() takes a URL (and an optional status code and external:)', $n['p']);
             }
             [$url] = $this->expr($args[0]['x'], $scope);
-            return ['window.__lyn.navigate(' . $url . ', {replace: true})', 'any'];
+            // As on the server: only this site, unless external: true (the third argument) says otherwise
+            $external = null;
+            foreach (array_slice($args, 1) as $i => $arg) {
+                if ($arg['spread'] || ($arg['name'] !== null && !in_array($arg['name'], ['status', 'external'], true))) {
+                    throw new CompileError('Page::redirect() takes a URL (and an optional status code and external:)', $n['p']);
+                }
+                if ($arg['name'] === 'external' || ($arg['name'] === null && $i === 1)) {
+                    [$external] = $this->expr($arg['x'], $scope);
+                }
+            }
+            $sameOrigin = $external === null ? 'true' : '!(' . $external . ')';
+            return ['window.__lyn.navigate(' . $url . ', {replace: true, sameOrigin: ' . $sameOrigin . '})', 'any'];
         }
         throw new CompileError("Page::{$n['method']}() runs on the server and is not available in the browser", $n['p']);
     }

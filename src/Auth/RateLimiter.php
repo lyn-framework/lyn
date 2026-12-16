@@ -21,6 +21,9 @@ final class RateLimiter
 
     private static ?string $storageDir = null;
 
+    /** The most buckets kept in memory (see evictMemory()) */
+    public const MAX_MEMORY_BUCKETS = 10000;
+
     /** Whether useDirectory() chose where buckets live (null there: in memory) */
     private static bool $configured = false;
 
@@ -57,7 +60,8 @@ final class RateLimiter
         $dir = self::$defaultDir ?? sys_get_temp_dir() . '/lyn-ratelimit-'
             . substr(hash('sha256', (string) ($_SERVER['DOCUMENT_ROOT'] ?? getcwd())), 0, 16);
         if (!is_dir($dir)) {
-            @mkdir($dir, 0775, true);
+            // Only this user: in a shared temp folder, another account could otherwise reset or fill the counts
+            @mkdir($dir, 0700, true);
         }
         return $dir;
     }
@@ -86,7 +90,28 @@ final class RateLimiter
             $bucket['hits']++;
         }
         self::$buckets[$key] = $bucket;
+        if (count(self::$buckets) > self::MAX_MEMORY_BUCKETS) {
+            self::evictMemory($now);
+        }
         return $bucket['hits'];
+    }
+
+    /**
+     * Keeps the in-memory store (a long-running worker) bounded: one bucket per visitor would otherwise grow
+     * without end. Expired buckets go first; if that isn't enough, the oldest, which only resets their counts.
+     */
+    private static function evictMemory(int $now): void
+    {
+        foreach (self::$buckets as $k => $b) {
+            if ($b['resetAt'] <= $now) {
+                unset(self::$buckets[$k]);
+            }
+        }
+        $over = count(self::$buckets) - self::MAX_MEMORY_BUCKETS;
+        if ($over > 0) {
+            // Arrays keep insertion order: the first keys are the buckets made longest ago
+            self::$buckets = array_slice(self::$buckets, $over, null, true);
+        }
     }
 
     public static function tooManyAttempts(string $key, int $maxAttempts, ?int $now = null): bool

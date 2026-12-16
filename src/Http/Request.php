@@ -29,6 +29,9 @@ final class Request
     /** @var array<string, string> */
     public readonly array $cookies;
 
+    /** The most fields and files read from a raw multipart body (PHP's own max_input_vars is 1000 too) */
+    public const MAX_MULTIPART_PARTS = 1000;
+
     /** @var list<string>|null set by trustProxies(); null: LYN_TRUSTED_PROXIES from the environment */
     private static ?array $trustedProxies = null;
 
@@ -206,8 +209,16 @@ final class Request
         }
         $boundary = ($bm[1] !== '' ? $bm[1] : $bm[2]);
         $delimiter = '--' . $boundary;
-        $parts = explode($delimiter, $body);
+        // At most MAX_MULTIPART_PARTS parts, as PHP's max_input_vars limits its own parsing: a body of many tiny
+        // parts would otherwise cost far more memory and time than its size suggests. The rest is ignored.
+        $parts = explode($delimiter, $body, self::MAX_MULTIPART_PARTS + 2);
         array_shift($parts); // preamble before first boundary
+        if (count($parts) > self::MAX_MULTIPART_PARTS) {
+            // Everything after the last part kept, unsplit: only the closing '--' unless there were more parts
+            if (str_contains((string) array_pop($parts), $delimiter)) {
+                error_log('[lyn] multipart body has more than ' . self::MAX_MULTIPART_PARTS . ' parts; the rest were ignored');
+            }
+        }
 
         $fields = [];
         $files = [];

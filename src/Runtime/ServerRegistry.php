@@ -92,9 +92,10 @@ final class ServerRegistry
         return self::$maxBodyBytes;
     }
 
+    /** Debug mode, which sends exception messages to the browser: never in production, whatever was configured. */
     public static function isDebug(): bool
     {
-        return self::$debug;
+        return self::$debug && !\Lyn\Config\Env::isProduction();
     }
 
     /** Clears registered functions and configuration (for tests). */
@@ -309,7 +310,7 @@ final class ServerRegistry
                 Loader::loadServerFunction($name);
             } catch (Throwable $e) {
                 self::log($e, $name);
-                return self::error(500, self::$debug ? get_class($e) . ': ' . $e->getMessage() : "Server function {$name}() failed");
+                return self::error(500, self::isDebug() ? get_class($e) . ': ' . $e->getMessage() : "Server function {$name}() failed");
             }
         }
 
@@ -356,7 +357,7 @@ final class ServerRegistry
                 return self::rpcErrorResponse($mapped);
             }
             self::log($e, $name);
-            return self::error(500, self::$debug
+            return self::error(500, self::isDebug()
                 ? get_class($e) . ': ' . $e->getMessage() . ' (' . self::location($e) . ')'
                 : "Server function {$name}() failed");
         }
@@ -366,7 +367,7 @@ final class ServerRegistry
             json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (JsonException $e) {
             self::log($e, $name);
-            return self::error(500, self::$debug
+            return self::error(500, self::isDebug()
                 ? "The return value of {$name}() can't be encoded as JSON: {$e->getMessage()}"
                 : "Server function {$name}() failed");
         }

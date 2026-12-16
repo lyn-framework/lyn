@@ -67,10 +67,11 @@ Set these environment variables on your nodes (no `bootstrap.php` wiring needed 
   caller's service name and `Auth::user()`, names the target service (`aud`), and holds a hash of the exact
   request body, so it can't be sent to another service or reused for a different call. The name a service is
   registered under on the gateway must match the worker's `LYN_SERVICE`. A gateway without a key refuses to call.
-- **One-time tokens (optional)**: Within its 60 seconds a token can still repeat the *same* call. To refuse that,
-  call `ServiceAuth::preventReplay()` in the workers' bootstrap: used token ids are kept in the system temp
+- **One-time tokens**: a token works once, so a captured call can't be sent again within its 60 seconds (the
+  gateway signs each attempt, retries included, with a new token). Used token ids are kept in the system temp
   directory, shared by the workers of one host. Replicas on several hosts need a shared store:
   `ServiceAuth::preventReplay(fn (string $jti, int $until): bool => $redis->set("jti:$jti", 1, ['nx', 'exat' => $until]))`.
+  `ServiceAuth::allowReplay()` turns the check off.
 - **Visitor address**: the token also carries the visitor's address, as the gateway sees it (through
   `LYN_TRUSTED_PROXIES` if the gateway sits behind your own proxy). On the worker, `Request::clientIp()` returns
   it for the duration of the call, so `#[RateLimit]` counts per visitor rather than per gateway. A worker that

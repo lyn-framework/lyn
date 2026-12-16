@@ -65,7 +65,7 @@ final class Studio
 
     public function handle(Request $request): Response
     {
-        $refused = $this->hostError($request);
+        $refused = $this->refuseRequest($request);
         if ($refused !== null) {
             return $refused;
         }
@@ -207,6 +207,23 @@ final class Studio
      * developer allowed. Behind a guard (Studio opened to a real domain), Host is checked only when allowed
      * hosts are configured.
      */
+    /**
+     * Why a request to Studio or another dev endpoint (the hot reloader's /_lyn/hmr) is refused, or null: a Host
+     * that DNS rebinding could use (see hostError()), or a request the browser says another site sent
+     * (Sec-Fetch-Site: cross-site, or an Origin that isn't this host). Studio's mutations check more.
+     */
+    public function refuseRequest(Request $request): ?Response
+    {
+        $refused = $this->hostError($request);
+        if ($refused !== null) {
+            return $refused;
+        }
+        if (strtolower(trim((string) $request->header('sec-fetch-site'))) === 'cross-site') {
+            return Response::json(['error' => 'Lyn dev tools do not answer requests from other sites. Open the URL directly.'], 403);
+        }
+        return self::crossOriginError($request);
+    }
+
     private function hostError(Request $request): ?Response
     {
         $allowed = $this->allowedHostNames();

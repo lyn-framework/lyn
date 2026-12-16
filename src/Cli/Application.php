@@ -480,10 +480,13 @@ require_once %s;
 // Behind the lyn-hmr binary: the client's own address, not the binary's 127.0.0.1
 \Lyn\Dev\HmrBinary::trustProxiedClient();
 
-// Files in public/ (images, CSS) are served as they are
+// Files in public/ (images, CSS) are served as they are, but never dotfiles (.env, .git, .htaccess) other than
+// .well-known, and never through a link that leads outside public/
 if (%s && ($_SERVER['REQUEST_URI'] ?? '/') !== '/') {
-    $file = realpath($_SERVER['DOCUMENT_ROOT'] . \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI']));
-    if ($file !== false && is_file($file) && str_starts_with($file, realpath($_SERVER['DOCUMENT_ROOT']) . DIRECTORY_SEPARATOR)) {
+    $path = \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI']);
+    $file = realpath($_SERVER['DOCUMENT_ROOT'] . $path);
+    if ($file !== false && is_file($file) && str_starts_with($file, realpath($_SERVER['DOCUMENT_ROOT']) . DIRECTORY_SEPARATOR)
+        && preg_match('#/\.(?!well-known/)#', str_replace('\\', '/', $path)) !== 1) {
         return false;
     }
 }

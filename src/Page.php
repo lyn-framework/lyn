@@ -66,9 +66,17 @@ final class Page
         self::head((string) Html::element('meta', [$key => $name, 'content' => $content]));
     }
 
-    public static function redirect(string $url, int $status = 302): never
+    /**
+     * Stops rendering and sends the browser to $url. Only to this site unless $external is true: a URL that names
+     * another host ('https://evil.test', '//evil.test', '/\\evil.test') throws, so `Page::redirect($_GET['next'])`
+     * can't become an open redirect. In browser code, the same rule holds (navigate() refuses another origin).
+     *
+     * @throws \InvalidArgumentException for a URL with control characters (CR, LF, NUL), or another site's
+     *     without $external
+     */
+    public static function redirect(string $url, int $status = 302, bool $external = false): never
     {
-        throw new Redirect($url, $status);
+        throw new Redirect($url, $status, $external);
     }
 
     public static function notFound(): never

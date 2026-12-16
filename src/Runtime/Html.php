@@ -50,7 +50,11 @@ final class Html
         'formaction' => true,
         'poster' => true,
         'cite' => true,
+        'srcset' => true,
     ];
+
+    /** Where data:image/ URLs are kept: attributes that load an image, never ones the browser goes to (href). */
+    private const IMAGE_ATTRS = ['src' => true, 'poster' => true, 'srcset' => true];
 
     /** blob: URLs are made by the page's own script; data: is kept for images only (see safeUrl()). */
     private const SAFE_SCHEMES = ['http' => true, 'https' => true, 'mailto' => true, 'tel' => true, 'sms' => true, 'blob' => true];
@@ -225,7 +229,7 @@ final class Html
         }
         $value = (string) $value;
         if (isset(self::URL_ATTRS[$lower])) {
-            $value = self::safeUrl($value);
+            $value = self::safeUrl($value, $lower);
         }
         return ' ' . $name . '="' . htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
     }
@@ -233,17 +237,29 @@ final class Html
     /**
      * $url, or about:blank when its scheme could run script on the page (javascript:, vbscript:) or open a page of
      * its own (data:text/html): kept are URLs without a scheme (/path, ?q, #id, //host/path), the schemes in
-     * SAFE_SCHEMES and data:image/. The scheme is read as a browser reads it: after leading spaces and control
+     * SAFE_SCHEMES, and data:image/ on attributes that load an image (src, poster, srcset; $attribute). Each URL of a
+     * srcset is checked. The scheme is read as a browser reads it: after leading spaces and control
      * characters, with tabs and line breaks anywhere taken out ("java\tscript:" is javascript:).
      */
-    public static function safeUrl(string $url): string
+    public static function safeUrl(string $url, ?string $attribute = null): string
     {
+        if ($attribute === 'srcset') {
+            // Each candidate is "URL [descriptor]"; one unsafe URL blanks the whole list
+            foreach (explode(',', $url) as $candidate) {
+                $first = preg_split('/[\t\n\f\r ]+/', trim($candidate))[0] ?? '';
+                if (self::safeUrl($first, 'src') !== $first) {
+                    return 'about:blank';
+                }
+            }
+            return $url;
+        }
         $bare = str_replace(["\t", "\n", "\r"], '', ltrim($url, "\x00..\x20"));
         if (!preg_match('/^([a-z][a-z0-9+.\-]*):/i', $bare, $m)) {
             return $url;
         }
         $scheme = strtolower($m[1]);
-        return isset(self::SAFE_SCHEMES[$scheme]) || ($scheme === 'data' && stripos($bare, 'data:image/') === 0) ? $url : 'about:blank';
+        $image = $attribute !== null && isset(self::IMAGE_ATTRS[$attribute]);
+        return isset(self::SAFE_SCHEMES[$scheme]) || ($scheme === 'data' && $image && stripos($bare, 'data:image/') === 0) ? $url : 'about:blank';
     }
 
     /**

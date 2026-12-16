@@ -190,6 +190,41 @@ final class Env
         return self::hasRaw($key);
     }
 
+    /** The shortest signing secret (APP_KEY, INTERNAL_SERVICE_KEY...) accepted in production, in bytes. */
+    public const MIN_SECRET_BYTES = 32;
+
+    /**
+     * True when this is a production deployment: LYN_ENV, else APP_ENV (Laravel's too), is 'production' or
+     * 'prod'. Dev tools refuse to start there, exception details are never sent to the browser, and short
+     * signing secrets are refused.
+     */
+    public static function isProduction(): bool
+    {
+        foreach (['LYN_ENV', 'APP_ENV'] as $name) {
+            $env = self::raw($name);
+            if ($env !== null && trim($env) !== '') {
+                return in_array(strtolower(trim($env)), ['production', 'prod'], true);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns $secret, or throws in production when it is shorter than MIN_SECRET_BYTES: a short or guessable
+     * key lets anyone sign tokens, state cookies and storage URLs. `php -r 'echo bin2hex(random_bytes(32));'`
+     * makes a good one.
+     *
+     * @throws RuntimeException
+     */
+    public static function checkSecret(string $secret, string $what = 'APP_KEY'): string
+    {
+        if (strlen($secret) < self::MIN_SECRET_BYTES && self::isProduction()) {
+            throw new RuntimeException("{$what} must be at least " . self::MIN_SECRET_BYTES . ' bytes in production'
+                . " (it is " . strlen($secret) . "). Make one with: php -r 'echo bin2hex(random_bytes(32));'");
+        }
+        return $secret;
+    }
+
     /** @return array<string, string> */
     public static function all(): array
     {

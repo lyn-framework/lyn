@@ -10,3 +10,23 @@
 /node_modules/
 /bench/*/target/
 /bench/*/.env
+
+# Secrets and local data: never committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+/storage/
+# Coverage output
+/coverage/
+*.coverage
+coverage.xml
+clover.xml
