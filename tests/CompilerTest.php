@@ -335,8 +335,9 @@ function D(bool $compact = false): mixed {
 }
 PHP;
         $out = $js($src);
-        Assert::contains('((s.n > 5) ? "many" : ((s.n > 0) ? "some" : "none"))', $out);
-        Assert::contains('(__pe.php.bool(p.compact) ? ((s.n > 2) ? "big" : "small") : "full")', $out);
+        // (s.n could be null or a string: compared as PHP compares them, not with JS's >)
+        Assert::contains('((__pe.php.cmp(s.n, 5) > 0) ? "many" : ((__pe.php.cmp(s.n, 0) > 0) ? "some" : "none"))', $out);
+        Assert::contains('(__pe.php.bool(p.compact) ? ((__pe.php.cmp(s.n, 2) > 0) ? "big" : "small") : "full")', $out);
         Assert::contains('blocks: {', $out, 'a value holding markup re-renders as a block');
         Assert::contains("\$panel = new \\Lyn\\Runtime\\RawHtml('<b>' . \\Lyn\\Runtime\\Html::child((\$label)) . '</b>');", $php($src), 'and the server renders it as the browser does');
 
@@ -360,7 +361,7 @@ function S(int $start = 0): mixed {
 }
 PHP;
         $out = $js($src);
-        Assert::contains('((s.n > 1) ? "big" : ((s.n > 0) ? "one" : "none"))', $out, 'else if, in a block');
+        Assert::contains('((__pe.php.cmp(s.n, 1) > 0) ? "big" : ((__pe.php.cmp(s.n, 0) > 0) ? "one" : "none"))', $out, 'else if, in a block');
         Assert::contains('blocks: {', $out);
         Assert::throws(fn () => $js(str_replace('<i>{$word}</i>', '<i>{$start}</i>', $src)), '$start depends on state', 'a parameter assigned in an if on state');
         Assert::contains('if ($n) }', $php('function T() { $n = state(0); if ($n) }'), 'an if with nothing after it is left for PHP to report');

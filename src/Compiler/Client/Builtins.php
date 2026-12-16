@@ -94,6 +94,7 @@ final class Builtins
         'array_diff' => [2, -1, 'arr', [], false],
         'array_intersect' => [2, -1, 'arr', [], false],
         'array_flip' => [1, 1, 'arr', [], false],
+        'array_count_values' => [1, 1, 'arr', [], false],
         'array_combine' => [2, 2, 'arr', [], false],
         'array_key_first' => [1, 1, 'any', [], false],
         'array_key_last' => [1, 1, 'any', [], false],

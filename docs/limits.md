@@ -22,9 +22,11 @@
   the middle of a list without `key={...}`, the rows after it are updated rather than moved, so text typed into
   an input that isn't bound to state stays at its position, not with its row. Give rows a `key` (see
   [Lists](components.md#lists-key)) or bind inputs in lists to state.
-- **Mixed array keys**: a PHP array with string keys followed by integer keys keeps its order in PHP, but in the
-  browser integer keys come first (JavaScript objects order them that way). Lists and string-keyed maps behave
-  the same in both.
+- **A whole-number float is a number like any other in the browser**: JavaScript has one number type, so
+  `round(2.4)`, `floor(2.5)` and `5.0 + 3` (floats in PHP) can't be told from the int `2` or `8` there:
+  `is_float()` says `false`, and `json_encode()` writes `8`, not `8.0`. A float with a fraction, `-0.0` and
+  one past `PHP_INT_MAX` are floats on both sides. Code that runs in the browser shouldn't branch on
+  `is_int()`/`is_float()` for a value that may be a whole-number float.
 - **Byte counts in the browser**: `strlen` counts UTF-8 bytes on both sides, but in the browser `substr`,
   `strpos` and `stripos` count UTF-16 units (the units of `selectionStart` and other DOM offsets), not bytes.
   For ASCII text they agree. With accents or emoji, code that runs on both sides should use `mb_strlen`,

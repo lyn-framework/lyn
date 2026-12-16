@@ -425,7 +425,8 @@ PHP;
 
     private const LISTS = <<<'JS'
         const R = (id, o = {}) => Object.assign({ id, n: 'n' + id, c: '', t: null, m: false, v: null, ty: 'text' }, o);
-        const strv = (v) => (v === null || v === false || v === true ? '' : String(v));
+        // (a number as PHP writes it, 1e20 as 1.0E+20: CoreRuntimeTest checks php.strval against PHP)
+        const strv = (v) => (v === null || v === false || v === true ? '' : typeof v === 'number' ? window.__pe.php.strval(v) : String(v));
         const cls = (c) => {
           const s = Array.isArray(c) ? c.filter((x) => x).join(' ') : (c === null || c === false ? '' : String(c));
           return s === '' ? null : s;

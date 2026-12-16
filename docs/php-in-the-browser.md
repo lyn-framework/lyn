@@ -3,11 +3,15 @@
 Handlers and markup that depend on state are compiled to JavaScript, with a small runtime that keeps PHP's
 behaviour: `"5" + 1` is `6`, `"a" . 1` is `"a1"`, `0 == "a"` is `false`, `"0"` is falsy, arrays are values, and
 `foreach`, `match`, `switch`, `??`, `?:`, `isset`, `empty`, closures and string interpolation work as in
-PHP. `tests/ParityTest.php` runs about 170 expressions through both PHP and Node and requires identical results.
+PHP. Arrays keep their keys in the order they were added, integer or not (`['b' => 1, 10 => 2, 2 => 3]` loops
+as b, 10, 2, as in PHP, though a JavaScript object would list 2 and 10 first), cast keys as PHP does (`'1'` is
+the key `1`, `'01'` stays a string), and give `$a[] = ...` the key PHP would, after an `unset()` too.
+`tests/ParityTest.php` runs about 250 expressions and statement blocks through both PHP and Node, listing
+each array key's type and place, and requires identical results.
 
 These PHP functions are available in the browser:
 
-> abs, array_chunk, array_column, array_combine, array_diff, array_fill, array_filter, array_flip,
+> abs, array_chunk, array_column, array_combine, array_count_values, array_diff, array_fill, array_filter, array_flip,
 > array_intersect, array_is_list, array_key_exists, array_key_first, array_key_last, array_keys, array_map,
 > array_merge, array_pop, array_product, array_push, array_reduce, array_reverse, array_search, array_shift,
 > array_slice, array_sum, array_unique, array_unshift, array_values, boolval, ceil, count, explode, floatval,
