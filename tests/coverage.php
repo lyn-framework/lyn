@@ -75,7 +75,7 @@ if (PHP_SAPI !== 'phpdbg') {
             $report = array_filter($report, static fn(string $file): bool => str_starts_with($file, $prefix), ARRAY_FILTER_USE_KEY);
         }
     }
-    $pct = report($report, in_array('--summary', $argv, true));
+    $pct = coverageReport($report, in_array('--summary', $argv, true));
     foreach ($argv as $arg) {
         if (str_starts_with($arg, '--min=') && $pct < (float) substr($arg, 6)) {
             printf("\nCoverage is %.2f%%, under the %s%% asked for\n", floor($pct * 100) / 100, substr($arg, 6));
@@ -142,7 +142,7 @@ exit($failed > 0 ? 1 : 0);
  *
  * @param array<string, array{lines: int, missed: list<int>, unloaded?: bool}> $report
  */
-function report(array $report, bool $summaryOnly): float
+function coverageReport(array $report, bool $summaryOnly): float
 {
     $unloaded = false;
     ksort($report);

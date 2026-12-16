@@ -169,16 +169,30 @@ final class CronExpression
     {
         $ts = $dt->getTimestamp();
         $tz = $dt->getTimezone();
-        $transitions = $tz !== false ? $tz->getTransitions($ts - 10800, $ts) : false;
-        if (!is_array($transitions) || count($transitions) < 2) {
+        if ($tz === false) {
+            return [];
+        }
+        // Offsets are compared rather than read from getTransitions(): with "slim" system tzdata (PHP builds that
+        // use the OS zone files) getTransitions() lists no future changes, while the offset at an instant is
+        // always right. Two changes within 3 hours don't happen in practice.
+        $offsetAt = static fn (int $t): int => (new DateTimeImmutable('@' . $t))->setTimezone($tz)->getOffset();
+        $lo = $ts - 10800;
+        $before = $offsetAt($lo);
+        $after = $offsetAt($ts);
+        if ($before === $after) {
             return []; // fixed-offset zones (`+02:00`) and zones with no change in the window
         }
-        $out = [];
-        for ($i = 1, $n = count($transitions); $i < $n; $i++) {
-            $before = (int) $transitions[$i - 1]['offset'];
-            $out[] = [(int) $transitions[$i]['ts'], (int) $transitions[$i]['offset'] - $before, $before];
+        // The first second with the new offset: $lo has the old one, $hi the new one
+        $hi = $ts;
+        while ($hi - $lo > 1) {
+            $mid = intdiv($lo + $hi, 2);
+            if ($offsetAt($mid) === $before) {
+                $lo = $mid;
+            } else {
+                $hi = $mid;
+            }
         }
-        return $out;
+        return [[$hi, $after - $before, $before]];
     }
 
     /** Computes the next matching DateTimeImmutable strictly after `$from` (minute precision). */
