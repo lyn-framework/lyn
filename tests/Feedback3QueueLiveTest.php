@@ -128,6 +128,10 @@ final class Feedback3QueueLiveTest
 
             Live::useConnection($name);
             Live::publish('orders', ['id' => 1], now: 1_700_000_000);
+            // With APCu on (phpdbg, FPM) publish() caches the cursor; drop it so latestCursor() runs its query
+            if (function_exists('apcu_delete')) {
+                \apcu_delete("lyn:live:{$name}:cursor");
+            }
             Live::latestCursor($name);
             Live::since(['orders', 'orders:1'], 0, 50, $name);
             Live::prune(60, $name);

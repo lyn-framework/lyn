@@ -261,6 +261,17 @@ final class Db
     }
 
     /**
+     * Whether a transaction is open on the connection: one begun by Db::transaction(), or on the PDO directly.
+     * Before PHP 8.4, pdo_sqlite's inTransaction() misses the `BEGIN IMMEDIATE` Db::transaction() issues itself,
+     * so Lyn's own depth is checked first.
+     */
+    public static function inTransaction(string $connection = 'default'): bool
+    {
+        return self::transactionLevel($connection) > 0
+            || (self::isConnected($connection) && self::pdo($connection)->inTransaction());
+    }
+
+    /**
      * Runs a callback inside a database transaction, using SAVEPOINTs for nested calls.
      *
      * On SQLite, outer transactions default to `BEGIN IMMEDIATE` so concurrent same-ms writers

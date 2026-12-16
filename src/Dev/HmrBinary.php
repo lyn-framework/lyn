@@ -171,7 +171,12 @@ final class HmrBinary
         }
         // Standard input and output are this terminal's (passing STDOUT would rewind a log file); what the
         // command writes to stderr, the PHP server's log among it, goes through serverLog()
-        $process = @proc_open($command, [2 => ['pipe', 'w']], $pipes); // (its warning would only repeat the error below)
+        // A path that isn't an executable fails here on every PHP: before 8.3, proc_open() forks first, so a
+        // missing binary still gives a process (exit code 127) instead of an error
+        $direct = str_contains($command[0], '/') || str_contains($command[0], DIRECTORY_SEPARATOR);
+        $process = $direct && !is_executable($command[0])
+            ? false
+            : @proc_open($command, [2 => ['pipe', 'w']], $pipes); // (its warning would only repeat the error below)
         if (!is_resource($process)) {
             throw new RuntimeException('Could not start ' . $command[0]);
         }

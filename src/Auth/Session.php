@@ -58,8 +58,8 @@ final class Session
             self::$started = true;
             return;
         }
-        if (PHP_SAPI === 'cli') {
-            // No cookies on the command line: keep the session in memory (tests, CLI scripts)
+        if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
+            // No cookies on the command line: keep the session in memory (tests, CLI scripts, phpdbg coverage runs)
             self::$memoryMode = true;
             self::$started = true;
             return;

@@ -181,7 +181,7 @@ final class Queue
 
         // Inside a transaction the CREATEs can still be rolled back (SQLite and PostgreSQL DDL is transactional),
         // so only remember them once they can't be
-        if (!Db::pdo($conn)->inTransaction()) {
+        if (!Db::inTransaction($conn)) {
             self::$ensured[$conn] = true;
         }
     }

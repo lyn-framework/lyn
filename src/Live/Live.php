@@ -558,7 +558,7 @@ final class Live
 
     private static function inTransaction(string $connection): bool
     {
-        return Db::isConnected($connection) && Db::pdo($connection)->inTransaction();
+        return Db::inTransaction($connection);
     }
 
     private static function reportPublishFailure(string $channel, Throwable $e): void
@@ -808,6 +808,15 @@ final class Live
         self::$trackedReads = [];
         self::$deferred = [];
         self::$onPublishFailure = null;
+        // The APCu cursor cache outlives the database it was read from (APCu is on under phpdbg and FPM, where
+        // apc.enable_cli doesn't apply): a later database would otherwise get the old cursor for 1s
+        if (self::hasApcu()) {
+            if (class_exists(\APCUIterator::class)) {
+                \apcu_delete(new \APCUIterator('/^lyn:live:.*:cursor$/'));
+            } else {
+                \apcu_delete('lyn:live:default:cursor');
+            }
+        }
     }
 
     private static function hasApcu(): bool
