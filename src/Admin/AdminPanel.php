@@ -3294,7 +3294,7 @@ function renderRbacView() {
   let body = '';
   if (sub === 'roles') {
     const activeRole = roles.find(r => r.id === rbacSelectedRoleId) || roles[0] || null;
-    if (activeRole) rbacSelectedRoleId = activeRole.id;
+    if (activeRole && !rbacLoading) rbacSelectedRoleId = activeRole.id;
 
     // Group permission objects by category
     const pq = rbacPermQuery.trim().toLowerCase();
@@ -3728,9 +3728,12 @@ async function rbacCreateRole() {
     renderRbacView();
     return;
   }
-  rbacSelectedRoleId = res.data.role.id;
+  const newId = res.data.role.id;
   setRbacFlash(true, `Created role "${res.data.role.name}" — configure its granular permissions below.`);
   await loadRbac(true);
+  rbacSelectedRoleId = newId;
+  rbacDraftRoleId = null;
+  renderRbacView();
 }
 window.rbacCreateRole = rbacCreateRole;
 

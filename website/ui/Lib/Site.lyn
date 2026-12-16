@@ -2,8 +2,44 @@
 
 namespace LynSite\Ui\Lib;
 
+use Lyn\Http\Response;
+use Lyn\Lsp\Server as LspServer;
 use Lyn\Route;
 use Lyn\Ui\RemoteRegistry;
+
+function lynVersion(): string
+{
+    return 'v' . LspServer::VERSION;
+}
+
+function renderLlmsTxt(): string
+{
+    $ver = lynVersion();
+    $path = repoRoot() . '/llms.txt';
+    $raw = is_file($path) ? (string) file_get_contents($path) : "# Lyn PHP (.lyn · {$ver})\n";
+    return (string) preg_replace('/\bv\d+\.\d+\.\d+\b/', $ver, $raw);
+}
+
+#[Route('/llms.txt', method: 'GET')]
+function llms_txt(): Response
+{
+    return Response::text(renderLlmsTxt(), 200, [
+        'Cache-Control' => 'public, max-age=300',
+        'X-Lyn-Version' => lynVersion(),
+    ]);
+}
+
+#[Route('/{ver}/llms.txt', method: 'GET')]
+function versioned_llms_txt(string $ver): Response
+{
+    if ($ver !== lynVersion()) {
+        return Response::text('Not Found', 404);
+    }
+    return Response::text(renderLlmsTxt(), 200, [
+        'Cache-Control' => 'public, max-age=3600',
+        'X-Lyn-Version' => lynVersion(),
+    ]);
+}
 
 #[Route('/_lyn/health', method: 'GET')]
 function health(): array
@@ -73,6 +109,7 @@ function docCatalog(): array
         'testing' => ['slug' => 'testing', 'title' => 'Testing & Browser E2E', 'file' => 'docs/testing.md', 'group' => 'Developer Experience'],
         'editors' => ['slug' => 'editors', 'title' => 'Editor Support & LSP', 'file' => 'docs/editors.md', 'group' => 'Developer Experience'],
         'studio' => ['slug' => 'studio', 'title' => 'Lyn Studio (Dev UI)', 'file' => 'docs/studio.md', 'group' => 'Developer Experience'],
+        'admin' => ['slug' => 'admin', 'title' => 'Admin Console (/_lyn/admin) & RBAC', 'file' => 'docs/admin.md', 'group' => 'Developer Experience'],
         'contributing-components' => ['slug' => 'contributing-components', 'title' => 'Contributing Components', 'file' => 'docs/contributing-components.md', 'group' => 'Community'],
         'reference' => ['slug' => 'reference', 'title' => 'Documentation Index', 'file' => 'docs/README.md', 'group' => 'Reference'],
     ];

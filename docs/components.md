@@ -809,3 +809,32 @@ function MiniBoard(): mixed
 ```
 
 Pages that don't use `call()` ship **0 bytes** of the `call` runtime module.
+
+---
+
+## Permission-Gated Markup (`permission="..."`, `isAllowed()`, `is_allowed()`)
+
+Lyn integrates **Granular RBAC Permission Objects** directly into `.lyn` components across both SSR and reactive browser updates:
+
+```php
+use Lyn\Permission;
+
+#[Permission('tasks.create', label: 'Create Tasks', group: 'Tasks')]
+function TaskToolbar(): mixed
+{
+    $canArchive = isAllowed('tasks.archive'); // or is_allowed('tasks.archive')
+
+    return (
+        <div class="toolbar">
+            <button permission="tasks.create" onClick={() => openModal()}>New Task</button>
+            <ArchiveDrawer permission="tasks.archive" />
+            {isAllowed('tasks.export|tasks.admin') ? <button>Export CSV</button> : null}
+            {$canArchive ? <span>Archive enabled</span> : null}
+        </div>
+    );
+}
+```
+
+- Every `permission="key"` attribute on an HTML tag or `<Component />`, every `#[Permission('key')]`, and every `isAllowed('key')` / `is_allowed('key')` call is statically discovered into `/_lyn/admin` so administrators can toggle them on Roles and assign Roles to User Groups.
+- When unauthorized, elements render nothing (`null`) on the server and stay omitted in the browser; `permission=` is stripped at compile time and never emitted into HTML.
+- See [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md) for Roles, User Groups, wildcard matching (`*`, `prefix.*`, `prefix:*`, `a|b`), and live access inspection.

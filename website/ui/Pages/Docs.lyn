@@ -6,6 +6,7 @@ use Lyn\Route;
 use Lyn\Runtime\RawHtml;
 use function LynSite\Ui\Lib\docCatalog;
 use function LynSite\Ui\Lib\loadDoc;
+use function LynSite\Ui\Lib\lynVersion;
 
 function Docs(): mixed
 {
@@ -27,6 +28,8 @@ function renderDocsPage(string $slug): mixed
         $groups[$entry['group']][] = $entry;
     }
 
+    $ver = lynVersion();
+
     return (
         <div class="docs-shell">
             <aside class="docs-side" aria-label="Documentation sections">
@@ -38,6 +41,11 @@ function renderDocsPage(string $slug): mixed
                         ), $groups[$groupName])}
                     </div>
                 ), array_keys($groups))}
+                <div>
+                    <div class="dg">AI &amp; LLMs</div>
+                    <a href="/llms.txt">llms.txt ({$ver})</a>
+                    <a href={'/' . $ver . '/llms.txt'}>Pinned {$ver} llms.txt</a>
+                </div>
             </aside>
             <article class="docs-body md">
                 {new RawHtml($doc['html'])}

@@ -85,6 +85,12 @@ When an unhandled exception occurs under `$app->hot()`, Lyn renders an interacti
 
 ---
 
+## Companion: Application Admin Console (`/_lyn/admin`)
+
+While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting internals, SQL, queues, and diagnostics during development, Lyn also includes a production-ready **Application Admin Console** at `/_lyn/admin` (linked from Studio's topbar via **Admin ↗** whenever enabled with `$app->admin()`). It auto-discovers `#[Admin]` endpoints into grouped tabbed workspaces (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), ships built-in login + localhost dev Quick Admin Sign-In, and manages **Granular RBAC Permission Objects**, Roles, and User Groups. See [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
+
+---
+
 ## Security & Staging Access
 
 - **Disabled in production by default**: `/_lyn/studio` returns `404` unless `$app->hot()` or `$app->studio($guard)` is explicitly enabled.
