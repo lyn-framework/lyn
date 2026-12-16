@@ -5,8 +5,7 @@
 Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), zero `async`/`await` (server RPCs auto-await and `call()` tracks external requests & file upload `$progress`), realtime `live()` database subscriptions (DB, APCu, Redis Streams/PubSub, Mercure, SSE), durable background job queues with live progress tracking, multipart uploads & S3/R2 storage, Mailer, Cron Scheduler, OAuth 2.0 PKCE, `--split` microservices, ActiveRecord ORM, a built-in LSP 3.17 server (`lyn lsp`), headless E2E testing (`AppTester` & `BrowserSession`), an auto-discovered Application Admin Console (`/_lyn/admin`) with CSV Import & Granular RBAC Permission Objects, and **Lyn Studio**.
 
 - **LynJSX Ecosystem Umbrella**: https://lynjsx.com (Lyn PHP, Lyn Rails, Lyn Go, Lyn Perl, Lyn Python, Lyn Java)
-- **Website & Live Demo**: https://lynphp.com (powered by Lyn itself)
-- **Documentation & Cookbook**: https://lynphp.com/docs · https://lynphp.com/docs/snippets · [llms.txt](llms.txt)
+- **Website & Docs**: https://lynjsx.com/php · https://lynjsx.com/php/docs · https://lynjsx.com/php/docs/snippets · [llms.txt](llms.txt) (https://lynjsx.com/php/llms.txt)
 - **Packagist**: `composer require lyn-framework/lyn`
 - **VS Code Extension**: [lyn-framework.lyn-vscode](https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode)
 - **Community Components**: https://github.com/lynjsx/php-components
@@ -102,7 +101,7 @@ Explore production-grade reference apps built 100% in `.lyn` + PHP inside `examp
 
 ## Documentation
 
-Read the full guides at **https://lynphp.com/docs** or directly in `docs/`:
+Read the full guides at **https://lynjsx.com/php/docs** or directly in `docs/`:
 
 - [Common Snippets & Cookbook](docs/snippets.md)
 - [CLI & Scaffolding](docs/cli.md)

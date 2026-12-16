@@ -3,7 +3,7 @@
     "description": "Zero-dependency full-stack PHP 8.2+ framework with JSX-in-PHP components, zero async/await, reactive call() with upload progress, realtime live() (DB/Redis/Mercure/SSE), durable queues, cron scheduler, S3/R2 storage, Mailer, OAuth 2.0 PKCE, ActiveRecord ORM, LSP server, E2E testing, and Lyn Studio.",
     "type": "library",
     "license": "MIT",
-    "homepage": "https://lynphp.com",
+    "homepage": "https://lynjsx.com/php",
     "keywords": [
         "php",
         "framework",
@@ -38,13 +38,13 @@
     "authors": [
         {
             "name": "Lyn Framework Contributors",
-            "homepage": "https://lynphp.com"
+            "homepage": "https://lynjsx.com"
         }
     ],
     "support": {
-        "docs": "https://lynphp.com/docs",
-        "issues": "https://github.com/lyn-framework/lyn/issues",
-        "source": "https://github.com/lyn-framework/lyn"
+        "docs": "https://lynjsx.com/php/docs",
+        "issues": "https://github.com/lynjsx/lyn-php/issues",
+        "source": "https://github.com/lynjsx/lyn-php"
     },
     "require": {
         "php": ">=8.2",

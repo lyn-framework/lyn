@@ -1,6 +1,6 @@
 # Lyn documentation
 
-Live site & interactive demos: [lynphp.com](https://lynphp.com/docs).
+Live site & documentation: [lynjsx.com/php](https://lynjsx.com/php/docs).
 
 ## Start here
 
