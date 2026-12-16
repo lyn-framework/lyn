@@ -29,8 +29,13 @@ final class LogTransport implements TransportInterface
                 ? "(not sent: no mailer is configured. Body left out of the log; set APP_ENV=local to log whole messages.)\n---\n"
                 : $mime['raw'] . "\n---\n");
         if ($this->logFile !== null && $this->logFile !== '') {
-            @mkdir(dirname($this->logFile), 0775, true);
+            // Whole messages hold sign-in and reset links: only this user may read the log
+            @mkdir(dirname($this->logFile), 0700, true);
+            $new = !is_file($this->logFile);
             @file_put_contents($this->logFile, $entry, FILE_APPEND | LOCK_EX);
+            if ($new) {
+                @chmod($this->logFile, 0600);
+            }
         } else {
             error_log($entry);
         }

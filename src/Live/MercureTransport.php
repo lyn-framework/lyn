@@ -242,19 +242,8 @@ final class MercureTransport implements TransportInterface
         if ($this->httpSender !== null) {
             return ($this->httpSender)($url, $headers, $body);
         }
-        $headerLines = [];
-        foreach ($headers as $k => $v) {
-            $headerLines[] = "{$k}: {$v}";
-        }
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => 'POST',
-                'header' => implode("\r\n", $headerLines) . "\r\n",
-                'content' => $body,
-                'timeout' => $this->timeout,
-                'ignore_errors' => true,
-            ],
-        ]);
+        // Certificates checked, a timeout, and no redirects (which would take these headers elsewhere)
+        $ctx = \Lyn\Http\Outbound::context('POST', $headers, $body, (float) $this->timeout);
         $fp = @fopen($url, 'rb', false, $ctx);
         $resBody = '';
         $status = 0;

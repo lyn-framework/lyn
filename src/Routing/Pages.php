@@ -140,6 +140,9 @@ final class Pages
             }
         } catch (Redirect $r) {
             Page::end();
+            if (!$r->external) {
+                $this->refuseOtherSite($r->url);
+            }
             return self::redirect($r->url, $r->status);
         } catch (NotFound) {
             Page::end();
@@ -222,6 +225,26 @@ final class Pages
     {
         $canonical = rtrim((string) preg_replace('#/{2,}#', '/', $path), '/');
         return $canonical === '' ? '/' : str_replace('\\', '%5C', $canonical);
+    }
+
+    /**
+     * Page::redirect() goes only to this site unless told external: true, so a `?next=` taken from a link someone
+     * sent can't send visitors to another one (an open redirect).
+     *
+     * @throws \InvalidArgumentException
+     */
+    private function refuseOtherSite(string $url): void
+    {
+        $target = Redirect::targetHost($url);
+        if ($target === null) {
+            return;
+        }
+        $host = (string) ($this->request?->header('host') ?? ($_SERVER['HTTP_HOST'] ?? ''));
+        $here = Redirect::targetHost('//' . $host);
+        if ($target === '' || $target !== $here) {
+            throw new \InvalidArgumentException("Page::redirect() to another site ('" . substr($url, 0, 100)
+                . "'): pass external: true when that is meant, and never with a URL taken from the request");
+        }
     }
 
     private static function redirect(string $url, int $status): Response

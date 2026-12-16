@@ -152,10 +152,11 @@ PHP;
     private function serverAttributes(): void
     {
         $href = static fn (string $url): string => Html::attribute('href', $url);
-        foreach (['javascript:alert(1)', 'JavaScript:x', " \x01java\tscript:x", "jav\nascript:x", 'vbscript:x', 'data:text/html,<b>', 'file:///etc/passwd', 'chrome:x'] as $url) {
+        // data:image/ only where an image loads (hardening baseline H-25), never on a link
+        foreach (['javascript:alert(1)', 'JavaScript:x', " \x01java\tscript:x", "jav\nascript:x", 'vbscript:x', 'data:text/html,<b>', 'file:///etc/passwd', 'chrome:x', 'data:image/png;base64,AA'] as $url) {
             Assert::same(' href="about:blank"', $href($url), json_encode($url) . ' is neutralized');
         }
-        foreach (['/a?b=c:d#e', 'b/c:d', '?x', '#top', '//cdn.test/x', 'https://a.test/', 'HTTP://a.test/', 'mailto:a@b.c', 'tel:+1', 'sms:+1', 'blob:https://a.test/1', 'data:image/png;base64,AA', '1:2', ''] as $url) {
+        foreach (['/a?b=c:d#e', 'b/c:d', '?x', '#top', '//cdn.test/x', 'https://a.test/', 'HTTP://a.test/', 'mailto:a@b.c', 'tel:+1', 'sms:+1', 'blob:https://a.test/1', '1:2', ''] as $url) {
             Assert::same(' href="' . htmlspecialchars($url, ENT_QUOTES) . '"', $href($url), json_encode($url) . ' is kept');
         }
         foreach (['src', 'SRC', 'action', 'formAction', 'xlink:href', 'poster', 'cite'] as $name) {

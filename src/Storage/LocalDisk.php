@@ -112,7 +112,7 @@ final class LocalDisk implements DiskInterface
     public function temporaryUrl(string $path, int $ttlSeconds = 900, string $method = 'GET'): string
     {
         $clean = self::sanitize($path);
-        $key = $this->signingKey ?? (string) getenv('APP_KEY');
+        $key = $this->signingKey();
         if ($key === '') {
             throw new RuntimeException('LocalDisk::temporaryUrl() requires a signingKey or APP_KEY');
         }
@@ -128,7 +128,7 @@ final class LocalDisk implements DiskInterface
         if ($expires < ($now ?? time())) {
             return false;
         }
-        $key = $this->signingKey ?? (string) getenv('APP_KEY');
+        $key = $this->signingKey();
         if ($key === '') {
             return false;
         }
@@ -137,9 +137,33 @@ final class LocalDisk implements DiskInterface
         return hash_equals($expected, $signature);
     }
 
+    /** The key temporary URLs are signed with: the one given, else APP_KEY (from .env too), checked in production. */
+    private function signingKey(): string
+    {
+        $key = $this->signingKey ?? (string) \Lyn\Config\Env::get('APP_KEY', '');
+        return $key === '' ? '' : \Lyn\Config\Env::checkSecret($key, 'The storage signing key (APP_KEY)');
+    }
+
+    /**
+     * The file's place under the root. A symbolic link inside the root that leads outside it is refused, as `..`
+     * is: the nearest part of the path that exists must resolve to a place under the root.
+     */
     private function resolve(string $path): string
     {
-        return $this->root . '/' . self::sanitize($path);
+        $full = $this->root . '/' . self::sanitize($path);
+        $root = realpath($this->root);
+        if ($root === false) {
+            return $full; // nothing stored yet, so no link to follow
+        }
+        $probe = $full;
+        while (!file_exists($probe) && !is_link($probe) && $probe !== $this->root && $probe !== dirname($probe)) {
+            $probe = dirname($probe);
+        }
+        $real = realpath($probe);
+        if ($real === false || ($real !== $root && !str_starts_with($real, $root . DIRECTORY_SEPARATOR))) {
+            throw new InvalidArgumentException("Storage path leads outside the disk's root: '{$path}'");
+        }
+        return $full;
     }
 
     private static function sanitize(string $path, bool $allowEmpty = false): string

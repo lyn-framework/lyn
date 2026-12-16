@@ -43,7 +43,7 @@ final readonly class UploadedFile
             }
         }
         return new self(
-            name: basename((string) ($entry['name'] ?? 'upload.bin')),
+            name: self::safeName((string) ($entry['name'] ?? 'upload.bin')),
             tmpPath: $tmp,
             mimeType: $mime,
             size: (int) ($entry['size'] ?? ($tmp !== '' && is_file($tmp) ? (int) filesize($tmp) : 0)),
@@ -60,7 +60,7 @@ final readonly class UploadedFile
         string $mimeType = 'application/octet-stream',
     ): self {
         return new self(
-            name: basename($name),
+            name: self::safeName($name),
             tmpPath: '',
             mimeType: $mimeType !== '' ? $mimeType : 'application/octet-stream',
             size: strlen($contents),
@@ -84,6 +84,22 @@ final readonly class UploadedFile
             }
         }
         return self::fake($name, $contents, $mime);
+    }
+
+    /**
+     * The client's file name made safe to show and to build a path from: the last part after any / or \\, with
+     * control characters (NUL, CR, LF...) and leading dots and spaces removed, at most 200 bytes of whole UTF-8
+     * characters ('upload.bin' when nothing is left). fromPhpFile(), fromBytes() and fake() name files this way.
+     */
+    public static function safeName(string $name): string
+    {
+        $base = (string) preg_replace('#^.*[/\\\\]#s', '', $name);
+        $base = (string) preg_replace('/[\x00-\x1F\x7F]/', '', $base);
+        $base = ltrim(trim($base), '. ');
+        if (strlen($base) > 200) {
+            $base = function_exists('mb_strcut') ? mb_strcut($base, 0, 200, 'UTF-8') : substr($base, 0, 200);
+        }
+        return $base === '' ? 'upload.bin' : $base;
     }
 
     public function isValid(): bool

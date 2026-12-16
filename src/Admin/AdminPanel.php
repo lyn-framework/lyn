@@ -1278,8 +1278,7 @@ final class AdminPanel
         if (!$this->allowLoopbackDev) {
             return false;
         }
-        $env = strtolower(trim((string) (self::envStr('APP_ENV') ?? '')));
-        if ($env === 'production') {
+        if (\Lyn\Config\Env::isProduction()) {
             return false;
         }
         return self::isLoopbackIp($rawPeer ?? $request->ip);

@@ -94,12 +94,7 @@ final class SmtpTransport implements TransportInterface
             }
 
             $this->command($sock, 'DATA', [354]);
-            // RFC 5321 dot-stuffing: lines starting with '.' get an extra '.'
-            $stuffed = preg_replace('/^\./m', '..', str_replace("\r\n", "\n", $mime['raw']));
-            $wireData = str_replace("\n", "\r\n", (string) $stuffed);
-            if (!str_ends_with($wireData, "\r\n")) {
-                $wireData .= "\r\n";
-            }
+            $wireData = self::dataSection($mime['raw']);
             $this->write($sock, $wireData . ".\r\n");
             $this->expect($sock, [250]);
 
@@ -133,6 +128,36 @@ final class SmtpTransport implements TransportInterface
         return $out;
     }
 
+    /**
+     * The message as sent after DATA, without the final '.': every line ending made CRLF, then RFC 5321
+     * dot-stuffing (a line starting with '.' gets another). Lyn's MIME is all CRLF with encoded bodies, but a bare CR
+     * or LF that some server reads as a line end could otherwise hide a '.' line that ends the message early and
+     * starts another (SMTP smuggling).
+     */
+    public static function dataSection(string $raw): string
+    {
+        $data = (string) preg_replace('/^\./m', '..', (string) preg_replace('/\r\n|\r|\n/', "\n", $raw));
+        $data = str_replace("\n", "\r\n", $data);
+        return str_ends_with($data, "\r\n") ? $data : $data . "\r\n";
+    }
+
+    /**
+     * TLS settings for SSL and STARTTLS: the server's certificate is checked against the system's CAs and the host
+     * name, whatever php.ini says, so a man in the middle can't present one of its own.
+     *
+     * @return array<string, mixed>
+     */
+    public static function tlsOptions(string $host): array
+    {
+        return [
+            'verify_peer' => true,
+            'verify_peer_name' => true,
+            'allow_self_signed' => false,
+            'peer_name' => $host,
+            'SNI_enabled' => true,
+        ];
+    }
+
     /** @return resource */
     private function openSocket()
     {
@@ -142,7 +167,8 @@ final class SmtpTransport implements TransportInterface
         $scheme = $this->encryption === 'ssl' ? 'ssl' : 'tcp';
         $errno = 0;
         $errstr = '';
-        $sock = @stream_socket_client("{$scheme}://{$this->host}:{$this->port}", $errno, $errstr, $this->timeout);
+        $sock = @stream_socket_client("{$scheme}://{$this->host}:{$this->port}", $errno, $errstr, $this->timeout,
+            STREAM_CLIENT_CONNECT, stream_context_create(['ssl' => self::tlsOptions($this->host)]));
         if (!is_resource($sock)) {
             throw new RuntimeException("SMTP connection to {$this->host}:{$this->port} failed: {$errstr} ({$errno})");
         }

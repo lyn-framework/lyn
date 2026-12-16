@@ -43,6 +43,9 @@ final class App
     /** @var list<callable|string> */
     private array $middlewares = [];
 
+    /** Whether responses get SecurityHeaders::defaults() (see withoutSecurityHeaders()) */
+    private bool $securityHeaders = true;
+
     public function __construct(
         private readonly Project $project,
         private readonly string $rpcPath = '/_lyn/rpc',
@@ -205,7 +208,7 @@ final class App
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
         try {
             if ($this->middlewares === [] && $this->profiler === null && Request::pathOf($uri) === $this->rpcPath) {
-                $response = $this->rpc(RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes()));
+                $response = $this->withSecurityHeaders($this->rpc(RpcRequest::fromGlobals(ServerRegistry::maxBodyBytes())));
             } else {
                 // PHP reads a multipart POST itself, but a PUT or PATCH upload arrives whole in php://input: read
                 // it up to the endpoint's own limit, not the 1 MB of server function calls, which would cut it
@@ -230,9 +233,8 @@ final class App
     /** hot() and studio() let anyone who reaches them read the code and the database: never in production. */
     private static function refuseInProduction(string $what): void
     {
-        $env = \Lyn\Config\Env::get('APP_ENV');
-        if (is_string($env) && strtolower(trim($env)) === 'production') {
-            throw new \LogicException("{$what} is for development, and APP_ENV is production."
+        if (\Lyn\Config\Env::isProduction()) {
+            throw new \LogicException("{$what} is for development, and APP_ENV is production (or LYN_ENV)."
                 . ' Remove the call from the production entry point (or set APP_ENV to something else where you develop).');
         }
     }
@@ -249,10 +251,46 @@ final class App
             $req = new Request($method, $uri, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
             return $this->studio->handle($req);
         }
+        if ($this->hmr !== null && $path === Hmr::PATH) {
+            // A dev endpoint: Studio's Host and same-site checks, and answered before the app's middleware, so an
+            // app-wide CORS policy doesn't open it to other sites
+            $req = new Request($method, $uri, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
+            return $this->studio?->refuseRequest($req) ?? $this->hmr->response();
+        }
 
         // Cookies come from the Cookie header, the address from REMOTE_ADDR (or X-Forwarded-For from a trusted
         // proxy): middleware, endpoints and #[RateLimit] all see the same request
         $request = new Request($method, $uri, $query, $headers, $body, [], Request::clientIp());
+        return $this->withSecurityHeaders($this->handleRequest($request, $path), $request);
+    }
+
+    /**
+     * Leaves out the security headers App adds by default (SecurityHeaders::defaults(), and HSTS over HTTPS), for
+     * an app whose web server or proxy sets them. To change some of them instead, register your own:
+     * `$app->use(new SecurityHeaders(['X-Frame-Options' => '']))`.
+     */
+    public function withoutSecurityHeaders(): self
+    {
+        $this->securityHeaders = false;
+        return $this;
+    }
+
+    /** The default security headers, unless turned off or the app registered its own SecurityHeaders. */
+    private function withSecurityHeaders(Response $response, ?Request $request = null): Response
+    {
+        if (!$this->securityHeaders) {
+            return $response;
+        }
+        foreach ($this->middlewares as $mw) {
+            if ($mw instanceof SecurityHeaders || (is_string($mw) && ltrim($mw, '\\') === SecurityHeaders::class)) {
+                return $response;
+            }
+        }
+        return (new SecurityHeaders())($request ?? new Request('GET', '/'), static fn (): Response => $response);
+    }
+
+    private function handleRequest(Request $request, string $path): Response
+    {
         if ($this->middlewares === [] && $this->profiler === null) {
             return $this->dispatchCore($request);
         }
@@ -415,9 +453,6 @@ final class App
         }
         if ($path === Live::PATH) {
             return $this->handleLive($method, $uri, $headers);
-        }
-        if ($this->hmr !== null && $path === Hmr::PATH) {
-            return $this->hmr->response();
         }
         if ($path === $this->runtimePath) {
             parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);

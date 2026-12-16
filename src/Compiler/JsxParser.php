@@ -394,6 +394,14 @@ final class JsxParser
                         $nameStart,
                     );
                 }
+                // An iframe's srcdoc is a whole page that runs as this site: from data, it is script injection
+                if (!ctype_upper($tag[0]) && strtolower($name) === 'srcdoc') {
+                    throw $this->error(
+                        "'srcdoc={...}' on <{$tag}> isn't allowed: the value would run as a page of this site."
+                        . ' Write a literal srcdoc="...", or point src= at a page',
+                        $nameStart,
+                    );
+                }
                 $attrs[] = $attr;
             } else {
                 throw $this->error("The value of '{$name}' must be in quotes or in {...}", $i);

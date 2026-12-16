@@ -58,6 +58,10 @@ final readonly class Response
     public function send(): void
     {
         http_response_code($this->status);
+        // PHP's expose_php adds X-Powered-By: PHP/8.x.y, which tells anyone the exact version to look up
+        if (!headers_sent()) {
+            header_remove('X-Powered-By');
+        }
         foreach ($this->headers as $name => $value) {
             header("{$name}: {$value}");
         }

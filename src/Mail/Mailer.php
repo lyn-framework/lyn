@@ -100,7 +100,7 @@ final class Mailer
     private static function fallbackTransport(): TransportInterface
     {
         $env = strtolower(trim((string) Env::get('APP_ENV', '')));
-        if (in_array($env, ['production', 'prod'], true)) {
+        if (Env::isProduction()) {
             throw new RuntimeException(
                 'No mailer is configured, so the email was not sent. Call Mailer::useSmtp(), useResend(), usePostmark() '
                 . 'or useMailgun() in bootstrap.php (or Mailer::useLog() to write mail to a file on purpose).'

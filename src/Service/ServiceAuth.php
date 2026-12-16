@@ -16,7 +16,7 @@ use Lyn\Runtime\RpcError;
  * Service tokens are short-lived HMAC-SHA256 Bearer tokens signed with INTERNAL_SERVICE_KEY, never with the
  * user-token key APP_KEY: a node without INTERNAL_SERVICE_KEY (or an explicit secret) refuses every call. Each
  * token names the service it is for (`aud`) and carries a hash of the exact request body (`bh`), so it can't be
- * sent to another service or reused for another call. With preventReplay() each token also works only once.
+ * sent to another service or reused for another call, and works only once (see preventReplay()).
  *
  * Anyone who holds INTERNAL_SERVICE_KEY can sign any call and claim any user: give it only to your own nodes.
  *
@@ -39,8 +39,13 @@ final class ServiceAuth
     private const PUBLIC_KEY_BYTES = 32;
     private const SIGNATURE_BYTES = 64;
 
-    /** @var (Closure(string $jti, int $until): bool)|null returns true the first time it sees a token id */
+    /**
+     * @var (Closure(string $jti, int $until): bool)|null returns true the first time it sees a token id; null:
+     *     the default file store, unless allowReplay() turned the check off
+     */
     private static ?Closure $firstUse = null;
+
+    private static bool $replayAllowed = false;
 
     /** The base64 secret key set with useKeys() (null: LYN_SERVICE_SIGNING_KEY) */
     private static ?string $signingKey = null;
@@ -203,7 +208,8 @@ final class ServiceAuth
             throw new RpcError("Service '{$claims['svc']}' is not authorized", 403);
         }
         // Checked last, so only a token that is otherwise valid is remembered as used
-        if (self::$firstUse !== null) {
+        if (!self::$replayAllowed) {
+            self::$firstUse ??= self::fileStore();
             $jti = $claims['jti'] ?? null;
             $until = (int) $claims['exp'] + Auth::CLOCK_LEEWAY;
             if (!is_string($jti) || $jti === '' || (self::$firstUse)($jti, $until) !== true) {
@@ -241,7 +247,7 @@ final class ServiceAuth
     }
 
     /**
-     * Makes every service token work only once. Without $firstUse, used token ids are kept as files in the
+     * Every service token works only once, by default. Without $firstUse, used token ids are kept as files in the
      * system temp directory, which every PHP worker on this host shares; replicas of a service on several hosts
      * need a shared store, e.g. Redis `SET jti 1 NX EXAT until`:
      *
@@ -253,12 +259,17 @@ final class ServiceAuth
     public static function preventReplay(?callable $firstUse = null): void
     {
         self::$firstUse = $firstUse !== null ? Closure::fromCallable($firstUse) : self::fileStore();
+        self::$replayAllowed = false;
     }
 
-    /** Turns preventReplay() off again (the default). */
+    /**
+     * Lets a token be used again until it expires (60 seconds): only for a node that can't write to the temp
+     * directory and has no shared store, since a captured call can then be sent again.
+     */
     public static function allowReplay(): void
     {
         self::$firstUse = null;
+        self::$replayAllowed = true;
     }
 
     public function __invoke(Request $request, Closure $next): Response
@@ -468,10 +479,8 @@ final class ServiceAuth
 
     private static function resolveSecret(?string $secret): string
     {
-        if ($secret !== null && $secret !== '') {
-            return $secret;
-        }
         // Never APP_KEY: user tokens are signed with it, and a user token must not pass as a service call
-        return Mesh::serviceSecret() ?? '';
+        $key = $secret !== null && $secret !== '' ? $secret : (Mesh::serviceSecret() ?? '');
+        return $key === '' ? '' : \Lyn\Config\Env::checkSecret($key, 'The service signing secret (INTERNAL_SERVICE_KEY)');
     }
 }

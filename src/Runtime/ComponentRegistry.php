@@ -94,9 +94,10 @@ final class ComponentRegistry
         self::$debug = $on;
     }
 
+    /** Never in production: the source maps carry the .lyn source, server code included. */
     public static function isDebug(): bool
     {
-        return self::$debug;
+        return self::$debug && !\Lyn\Config\Env::isProduction();
     }
 
     public static function isCapitalizedComponentName(string $name): bool

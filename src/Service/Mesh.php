@@ -356,10 +356,11 @@ final class Mesh
             'X-Lyn-Rpc' => '1',
             'X-Lyn-Service' => self::$selfName,
             'X-Lyn-Hop' => (string) (self::$currentHop + 1),
-            // The token names the target service and hashes this exact body, so it can't be replayed elsewhere
-            // ...and carries the visitor's address, so the node's #[RateLimit] counts per visitor, not per gateway
-            'Authorization' => 'Bearer ' . ServiceAuth::issue($service, $body, $user, $secret, self::$selfName, clientIp: \Lyn\Http\Request::clientIp()),
         ];
+        // The token names the target service and hashes this exact body, so it can't be replayed elsewhere
+        // ...and carries the visitor's address, so the node's #[RateLimit] counts per visitor, not per gateway.
+        // A token works once, so each attempt gets its own
+        $sign = static fn (): string => 'Bearer ' . ServiceAuth::issue($service, $body, $user, $secret, self::$selfName, clientIp: \Lyn\Http\Request::clientIp());
         $urls = $cfg['urls'];
         $urlCount = count($urls);
         $startIdx = self::$rrIndex[$service] ?? 0;
@@ -371,7 +372,7 @@ final class Mesh
         for ($try = 1; $try <= $attempts; $try++) {
             $targetUrl = $urls[($startIdx + $try - 1) % $urlCount];
             try {
-                $resp = self::send($targetUrl, $headers, $body, $cfg['timeoutSeconds']);
+                $resp = self::send($targetUrl, $headers + ['Authorization' => $sign()], $body, $cfg['timeoutSeconds']);
                 $status = (int) $resp['status'];
                 $decoded = json_decode($resp['body'], true);
 
@@ -473,19 +474,8 @@ final class Mesh
             return (self::$transport)($url, $headers, $body, $timeoutSeconds);
         }
 
-        $headerLines = [];
-        foreach ($headers as $k => $v) {
-            $headerLines[] = "{$k}: {$v}";
-        }
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => 'POST',
-                'header' => implode("\r\n", $headerLines) . "\r\n",
-                'content' => $body,
-                'timeout' => $timeoutSeconds,
-                'ignore_errors' => true,
-            ],
-        ]);
+        // Certificates checked, a timeout, and no redirects (which would take these headers elsewhere)
+        $ctx = \Lyn\Http\Outbound::context('POST', $headers, $body, (float) $timeoutSeconds);
 
         $fp = @fopen($url, 'rb', false, $ctx);
         if ($fp === false) {

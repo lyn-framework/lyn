@@ -768,7 +768,7 @@ final class Auth
         if ($key === '') {
             throw new RuntimeException('No signing secret configured. Set APP_KEY in .env or call Auth::configure(secret: ...)');
         }
-        return $key;
+        return Env::checkSecret($key, 'The token signing secret (APP_KEY)');
     }
 
     private static function base64UrlEncode(string $data): string

@@ -274,6 +274,11 @@ function create_order(int $itemId): array { ... }
 
 Any invokable class or callable matching `function (Request $request, Closure $next): Response` can be used as middleware.
 
+`App` adds the `SecurityHeaders` defaults (nosniff, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`,
+`Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy`, a baseline CSP, HSTS over HTTPS) to every
+response even without `->use(new SecurityHeaders())`. Register your own `SecurityHeaders([...])` to change some of
+them (a value of `''` leaves one out), or call `$app->withoutSecurityHeaders()` when your web server sets them.
+
 `SecurityHeaders` adds these to every response that doesn't already set them (compared in any case):
 
 | Header | Value |

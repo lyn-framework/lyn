@@ -8,9 +8,9 @@ namespace Lyn\Auth;
  * Hardened session manager with CSRF token protection, flash messages, session-fixation regeneration,
  * and an automatic in-memory fallback for CLI/test environments where PHP sessions cannot start.
  *
- * The cookie is Secure when the request came over HTTPS (HTTPS, port 443 or X-Forwarded-Proto: https). Behind a
- * proxy that terminates TLS without sending X-Forwarded-Proto, force it with Session::secureCookie(true) or
- * SESSION_SECURE_COOKIE=true in .env.
+ * The cookie is Secure in production (APP_ENV or LYN_ENV=production), and elsewhere when the request came over
+ * HTTPS (HTTPS, port 443 or X-Forwarded-Proto: https). Force it either way with Session::secureCookie() or
+ * SESSION_SECURE_COOKIE in .env.
  */
 final class Session
 {
@@ -97,6 +97,11 @@ final class Session
         $forced = \Lyn\Config\Env::get('SESSION_SECURE_COOKIE');
         if (is_bool($forced)) {
             return $forced;
+        }
+        // Production is served over HTTPS, even when a TLS-terminating proxy doesn't say so: never send the
+        // session cookie over plain HTTP there (SESSION_SECURE_COOKIE=false for a site that really is HTTP only)
+        if (\Lyn\Config\Env::isProduction()) {
+            return true;
         }
         return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
             || (($_SERVER['SERVER_PORT'] ?? null) == 443)

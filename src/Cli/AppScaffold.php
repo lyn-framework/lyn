@@ -411,7 +411,8 @@ use Lyn\Route;
 #[Route('/api/health', method: 'GET')]
 function health(): array
 {
-    return ['ok' => true, 'service' => 'lyn-api', 'php' => PHP_VERSION];
+    // No PHP or framework version: it would tell anyone which published vulnerabilities to try
+    return ['ok' => true, 'service' => 'lyn-api'];
 }
 PHP,
             'ui/Api/Items.lyn' => <<<'PHP'

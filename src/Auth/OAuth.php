@@ -21,6 +21,9 @@ final class OAuth
 {
     public const STATE_COOKIE = '_lyn_oauth_state';
 
+    /** The purpose claim (typ) of the signed state cookie, so no other token signed with the same key passes as one */
+    public const STATE_TYPE = 'lyn-oauth-state';
+
     /** @var array<string, array{authorizeUrl: string, tokenUrl: string, userUrl: string, defaultScopes: list<string>, extraAuthorizeParams?: array<string, string>, emailsUrl?: string}> */
     private const BUILTIN_PROVIDERS = [
         'github' => [
@@ -160,6 +163,8 @@ final class OAuth
         $url = $def['authorizeUrl'] . $sep . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
 
         $cookieToken = self::signStatePayload([
+            // The purpose: an Auth::issueToken() token signed with the same APP_KEY is never taken for a state
+            'typ' => self::STATE_TYPE,
             'p' => $key,
             's' => $state,
             'v' => $verifier,
@@ -348,12 +353,12 @@ final class OAuth
     private static function secretFor(string $key): string
     {
         if (self::$stateSecret !== null && self::$stateSecret !== '') {
-            return self::$stateSecret;
+            return \Lyn\Config\Env::checkSecret(self::$stateSecret, 'The OAuth state secret');
         }
         // Env reads .env as well as the process environment, where APP_KEY usually is
         $envKey = \Lyn\Config\Env::get('APP_KEY');
         if (is_string($envKey) && $envKey !== '') {
-            return $envKey;
+            return \Lyn\Config\Env::checkSecret($envKey, 'APP_KEY');
         }
         $secret = self::$configs[$key]['clientSecret'] ?? '';
         if ($secret !== '') {
@@ -386,7 +391,7 @@ final class OAuth
             return null;
         }
         $data = json_decode($raw, true);
-        if (!is_array($data) || ((int) ($data['exp'] ?? 0)) < time()) {
+        if (!is_array($data) || ($data['typ'] ?? null) !== self::STATE_TYPE || ((int) ($data['exp'] ?? 0)) < time()) {
             return null;
         }
         return $data;
@@ -493,19 +498,8 @@ final class OAuth
         if (self::$httpSender !== null) {
             return (self::$httpSender)($method, $url, $headers, $body);
         }
-        $lines = [];
-        foreach ($headers as $k => $v) {
-            $lines[] = "{$k}: {$v}";
-        }
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => $method,
-                'header' => implode("\r\n", $lines) . "\r\n",
-                'content' => $body,
-                'timeout' => 10.0,
-                'ignore_errors' => true,
-            ],
-        ]);
+        // Certificates checked, a timeout, and no redirects (which would take these headers elsewhere)
+        $ctx = \Lyn\Http\Outbound::context($method, $headers, $body, 10.0);
         $fp = @fopen($url, 'rb', false, $ctx);
         if (!is_resource($fp)) {
             throw new RuntimeException("OAuth HTTP request failed to connect to {$url}");

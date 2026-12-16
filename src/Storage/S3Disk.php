@@ -253,19 +253,8 @@ final class S3Disk implements DiskInterface
             return ($this->httpSender)($verb, $fullUrl, $sendHeaders, $body);
         }
 
-        $headerLines = [];
-        foreach ($sendHeaders as $k => $v) {
-            $headerLines[] = "{$k}: {$v}";
-        }
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => $verb,
-                'header' => implode("\r\n", $headerLines) . "\r\n",
-                'content' => $body,
-                'timeout' => $this->timeout,
-                'ignore_errors' => true,
-            ],
-        ]);
+        // Certificates checked, a timeout, and no redirects (which would take these headers elsewhere)
+        $ctx = \Lyn\Http\Outbound::context($verb, $sendHeaders, $body, (float) $this->timeout);
         $fp = @fopen($fullUrl, 'rb', false, $ctx);
         if (!is_resource($fp)) {
             throw new RuntimeException("S3 request failed to connect to {$fullUrl}");
