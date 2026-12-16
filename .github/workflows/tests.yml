@@ -43,6 +43,31 @@ jobs:
       - name: Tests
         run: php tests/run.php
 
+  # APCu on, as under PHP-FPM: Live's cursor cache and since() fast path are live paths there, and the cache
+  # outlives a suite's database within one process. apc.enable_cli turns it on for the command line
+  apcu:
+    name: PHP 8.4 + APCu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, apcu
+          ini-values: apc.enable_cli=1
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hmr/go.mod
+      - name: APCu is on
+        run: |
+          php -r 'exit(function_exists("apcu_enabled") && apcu_enabled() ? 0 : 1);'
+      - name: Tests
+        run: php tests/run.php
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest

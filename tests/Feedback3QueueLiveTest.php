@@ -108,6 +108,8 @@ final class Feedback3QueueLiveTest
         $pdo->responses = [
             // Schema::hasTable() for _lyn_live_events
             '/SHOW TABLES|pg_tables|INFORMATION_SCHEMA\.TABLES/' => [['name' => Live::EVENTS_TABLE]],
+            // latestCursor(): an event newer than since(…, 0), so with APCu on since() still runs its query
+            '/^SELECT MAX\(/' => [['m' => 5]],
             // the reserve SELECT finds one job, so the claiming UPDATE runs too
             '/^SELECT \* FROM .?_lyn_jobs.? WHERE .*ORDER BY/s' => [[
                 'id' => 5, 'queue' => 'default', 'name' => 'x', 'payload' => '{}', 'attempts' => 0, 'max_attempts' => 3,
