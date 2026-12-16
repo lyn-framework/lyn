@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Http;
 
 use Closure;
+use Lyn\Admin\AdminPanel;
 use Lyn\Db\Db;
 use Lyn\Dev\ErrorPage;
 use Lyn\Dev\Hmr;
@@ -36,6 +37,7 @@ final class App
     private readonly Endpoints $endpoints;
     private ?Hmr $hmr = null;
     private ?Studio $studio = null;
+    private ?AdminPanel $admin = null;
     private ?Profiler $profiler = null;
 
     /** @var list<callable|string> */
@@ -83,6 +85,63 @@ final class App
         $this->hmr = new Hmr($this->project, $publicDir);
         $this->islands->hmr(Hmr::PATH);
         $this->studio();
+        if ($this->admin === null) {
+            $this->admin = new AdminPanel(
+                project: $this->project,
+                allowLoopbackDev: true,
+                rpcPath: $this->rpcPath,
+                studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+            );
+        }
+        return $this;
+    }
+
+    /**
+     * Enables the Application Admin Console at `/_lyn/admin` (works in both development and production).
+     *
+     * Discovers all app admin endpoints (#[Route]), RPC server functions, #[Admin]-annotated functions,
+     * and programmatically registered handlers (Admin::register()), grouped into tabs by type, with
+     * built-in login (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`).
+     *
+     * In production (`APP_ENV=production`), at least one of `$guard`, `$ability`, `$authenticate`, or
+     * `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` MUST be configured (fail-closed).
+     *
+     * @param (callable(Request): bool)|null $guard explicit access predicate (must return true)
+     * @param string|null $ability Auth::can($ability) gate required to access `/_lyn/admin`
+     * @param (callable(string, string, Request): (array<string, mixed>|bool|null))|null $authenticate custom login verifier
+     * @param list<string> $allowedHosts extra Host names accepted in loopback dev mode or alongside $guard
+     */
+    public function admin(
+        ?callable $guard = null,
+        ?string $ability = null,
+        ?callable $authenticate = null,
+        string $title = 'Lyn Admin',
+        bool $builtInLogin = true,
+        ?bool $requireLogin = null,
+        bool $autoDiscover = true,
+        bool $includeAll = false,
+        array $allowedHosts = [],
+        string $prefix = AdminPanel::PREFIX,
+    ): self {
+        if ($guard === null && $ability === null && $authenticate === null && !AdminPanel::hasEnvCredentials()) {
+            self::refuseInProduction('Unguarded Lyn Admin ($app->admin() without guard, ability, authenticate, or LYN_ADMIN_PASSWORD)');
+        }
+        $this->admin = new AdminPanel(
+            project: $this->project,
+            title: $title,
+            guard: $guard !== null ? Closure::fromCallable($guard) : null,
+            ability: $ability,
+            authenticate: $authenticate !== null ? Closure::fromCallable($authenticate) : null,
+            builtInLogin: $builtInLogin,
+            requireLogin: $requireLogin,
+            autoDiscover: $autoDiscover,
+            includeAll: $includeAll,
+            allowLoopbackDev: $guard === null && $ability === null && $authenticate === null && !AdminPanel::hasEnvCredentials(),
+            allowedHosts: $allowedHosts,
+            prefix: $prefix,
+            rpcPath: $this->rpcPath,
+            studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+        );
         return $this;
     }
 
@@ -350,6 +409,9 @@ final class App
         if ($path === $this->rpcPath) {
             // Server functions' #[Middleware] see this request (its cookies, Authorization header and body)
             return Attributes::withRequest($request, fn (): Response => $this->rpc(new RpcRequest($method, $headers, $request->body)));
+        }
+        if ($this->admin !== null && $this->admin->handles($path)) {
+            return $this->admin->handle($request, (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
         }
         if ($path === Live::PATH) {
             return $this->handleLive($method, $uri, $headers);

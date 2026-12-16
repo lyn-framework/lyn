@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Lyn\Http;
 
 use Closure;
+use Lyn\Admin;
 use Lyn\Auth;
 use Lyn\Auth\RateLimiter;
 use Lyn\Middleware;
+use Lyn\Permission;
+use Lyn\Permissions;
 use Lyn\RateLimit;
 use Lyn\Runtime\RpcError;
 use Lyn\Runtime\ServerRegistry;
@@ -176,6 +179,29 @@ final class Attributes
             };
         }
 
+        foreach ($ref->getAttributes(Permission::class) as $attr) {
+            /** @var Permission $perm */
+            $perm = $attr->newInstance();
+            if (!$perm->enforce) {
+                continue;
+            }
+            $middlewares[] = static function (Request $req, Closure $next) use ($perm, $isPage): Response {
+                if (!Permissions::allowed($perm->key)) {
+                    if (Auth::guest()) {
+                        if ($isPage && !$req->expectsJson()) {
+                            return new Response(302, ['Location' => Auth::loginRedirect()], '');
+                        }
+                        return Response::json(['error' => 'Unauthenticated'], 401);
+                    }
+                    if ($isPage && !$req->expectsJson()) {
+                        return Response::text('Forbidden', 403);
+                    }
+                    return Response::json(['error' => "Missing permission '{$perm->key}'"], 403);
+                }
+                return $next($req);
+            };
+        }
+
         foreach (self::middlewaresOf($ref) as $h) {
             $middlewares[] = $h;
         }
@@ -208,6 +234,20 @@ final class Attributes
             /** @var Auth $auth */
             $auth = $attr->newInstance();
             Auth::authorize($auth->ability);
+        }
+
+        foreach ($ref->getAttributes(Permission::class) as $attr) {
+            /** @var Permission $perm */
+            $perm = $attr->newInstance();
+            if (!$perm->enforce) {
+                continue;
+            }
+            if (!Permissions::allowed($perm->key)) {
+                if (Auth::guest()) {
+                    throw new RpcError('Unauthenticated', 401);
+                }
+                throw new RpcError("Missing permission '{$perm->key}'", 403);
+            }
         }
     }
 
@@ -307,12 +347,24 @@ final class Attributes
             $badges[] = "#[RateLimit({$r->max}/{$r->decaySeconds}s)]";
         }
         foreach ($ref->getAttributes(Middleware::class) as $attr) {
-            /** @var Middleware $m */
-            $m = $attr->newInstance();
-            foreach ($m->handlers as $h) {
+            /** @var Middleware $mw */
+            $mw = $attr->newInstance();
+            foreach ($mw->handlers as $h) {
                 $short = str_contains($h, '\\') ? substr($h, strrpos($h, '\\') + 1) : $h;
                 $badges[] = "#[Middleware({$short})]";
             }
+        }
+        foreach ($ref->getAttributes(Admin::class) as $attr) {
+            /** @var Admin $adm */
+            $adm = $attr->newInstance();
+            if (!$adm->hidden) {
+                $badges[] = "#[Admin({$adm->group}:{$adm->type})]";
+            }
+        }
+        foreach ($ref->getAttributes(Permission::class) as $attr) {
+            /** @var Permission $perm */
+            $perm = $attr->newInstance();
+            $badges[] = "#[Permission('{$perm->key}')]";
         }
         return $badges;
     }

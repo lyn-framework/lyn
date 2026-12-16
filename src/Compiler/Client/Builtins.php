@@ -127,6 +127,9 @@ final class Builtins
         'z_index_next' => [0, 1, 'num', [], false],
         'z_index_current' => [0, 1, 'num', [], false],
         'z_index_release' => [2, 2, 'bool', [], false],
+        // Granular RBAC permissions
+        'is_allowed' => [1, 1, 'bool', [], false],
+        'isallowed' => [1, 1, 'bool', [], false],
     ];
 
     /** Different PHP names for the same function. */
@@ -136,10 +139,11 @@ final class Builtins
         'key_exists' => 'array_key_exists',
         'is_integer' => 'is_int',
         'mt_rand' => 'rand',
+        'isallowed' => 'is_allowed',
     ];
 
     /** Functions that can return something else for the same arguments. */
-    public const IMPURE = ['rand', 'mt_rand', 'random_int', 'time', 'z_index_next', 'z_index_current', 'z_index_release'];
+    public const IMPURE = ['rand', 'mt_rand', 'random_int', 'time', 'z_index_next', 'z_index_current', 'z_index_release', 'is_allowed', 'isallowed'];
 
     /** PHP constants usable in browser code, with their JS value. */
     public const CONSTANTS = [

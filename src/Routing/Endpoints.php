@@ -187,6 +187,10 @@ final class Endpoints
             if ($missing !== []) {
                 return self::error(400, 'Missing ' . self::join($missing) . ' in the request body');
             }
+            $paramTypes = [];
+            foreach ($endpoint->params as $param) {
+                $paramTypes[$param['name']] = $param['type'];
+            }
             foreach ($data as $key => $value) {
                 if (isset($fromPath[$key])) {
                     return self::error(400, "\"{$key}\" comes from the path, not the request body");
@@ -195,7 +199,15 @@ final class Endpoints
                     continue;
                 }
                 if (!isset($args[$key])) {
-                    $args[$key] = $value;
+                    if (($isMultipart || $isFormUrl) && isset($paramTypes[$key]) && is_string($value)) {
+                        $cast = PageRoute::cast($value, $paramTypes[$key]);
+                        if ($cast === null) {
+                            return self::error(400, "Form field '{$key}' must be " . self::describe($paramTypes[$key]));
+                        }
+                        $args[$key] = $cast;
+                    } else {
+                        $args[$key] = $value;
+                    }
                 }
             }
         } else {

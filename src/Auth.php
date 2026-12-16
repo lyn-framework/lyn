@@ -143,6 +143,21 @@ final class Auth
         return self::$loginRedirect;
     }
 
+    public static function tableName(): string
+    {
+        return self::$table;
+    }
+
+    public static function idColumn(): string
+    {
+        return self::$idColumn;
+    }
+
+    public static function passwordColumn(): string
+    {
+        return self::$passwordColumn;
+    }
+
     /** Hashes a password with Argon2id (falling back to PASSWORD_DEFAULT if unavailable). */
     public static function hash(string $password): string
     {
@@ -250,6 +265,7 @@ final class Auth
             self::$cachedUser = null;
             self::$userLoaded = false;
         }
+        Permissions::clearCache();
     }
 
     /**
@@ -273,6 +289,7 @@ final class Auth
         }
         self::$cachedUser = null;
         self::$userLoaded = false;
+        Permissions::clearCache();
         Session::invalidate();
     }
 
@@ -439,10 +456,16 @@ final class Auth
     public static function can(string $ability, mixed ...$args): bool
     {
         $user = self::user();
-        if ($user === null || !isset(self::$gates[$ability])) {
+        if ($user === null) {
             return false;
         }
-        return (bool) (self::$gates[$ability])($user, ...$args);
+        if (isset(self::$gates[$ability])) {
+            return (bool) (self::$gates[$ability])($user, ...$args);
+        }
+        if ($args === []) {
+            return Permissions::allowed($ability, $user);
+        }
+        return false;
     }
 
     /**
@@ -705,6 +728,7 @@ final class Auth
         self::$cachedUser = null;
         self::$userLoaded = false;
         self::$propagatedUser = null;
+        Permissions::clearCache();
     }
 
     public static function reset(): void

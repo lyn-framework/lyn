@@ -35,7 +35,8 @@ function Index(string $project = 'SFL', string $priority = 'ALL', string $sprint
     if ($user === null) {
         Page::redirect('/login');
     }
-    $isLead = in_array((string) ($user['role'] ?? ''), ['admin', 'lead'], true);
+    // Top component body permission check via isAllowed()
+    $canManageColumns = isAllowed('board.manage_columns');
 
     // 1. Live DB subscription (auto-tracks projects, columns, sprints, tasks, task_comments, task_attachments)
     $board = live(load_kanban_board($project));
@@ -378,21 +379,23 @@ function Index(string $project = 'SFL', string $priority = 'ALL', string $sprint
                 </div>
 
                 <div class="head-actions">
-                    {$isLead ? (
+                    {$canManageColumns ? (
                         <button type="button" class="btn btn-ghost" onClick={() => $openColModal(0, '', '#6366f1', 0)}>
                             + Add Column
                         </button>
                     ) : null}
-                    <button
-                        type="button"
-                        class="btn btn-primary"
-                        onClick={() => {
-                            $quickColId = (int) ($columns[1]['id'] ?? $columns[0]['id'] ?? 0);
-                            $quickTitle = '';
-                        }}
-                    >
-                        + New Task
-                    </button>
+                    <div permission="tasks.create">
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            onClick={() => {
+                                $quickColId = (int) ($columns[1]['id'] ?? $columns[0]['id'] ?? 0);
+                                $quickTitle = '';
+                            }}
+                        >
+                            + New Task
+                        </button>
+                    </div>
                 </div>
             </header>
 
@@ -517,7 +520,7 @@ function Index(string $project = 'SFL', string $priority = 'ALL', string $sprint
                                 </span>
                             </div>
                             <div class="row-gap">
-                                {$isLead ? (
+                                {$canManageColumns ? (
                                     <button
                                         type="button"
                                         class="icon-btn"
@@ -766,10 +769,10 @@ function Index(string $project = 'SFL', string $priority = 'ALL', string $sprint
                                 {$detailErr !== '' ? <div class="alert alert-danger">{$detailErr}</div> : null}
 
                                 <div class="row-between">
-                                    {$isLead ? (
+                                    {is_allowed('tasks.delete') ? (
                                         <button type="button" class="btn btn-sm btn-danger" onClick={$removeTask}>Delete Task</button>
                                     ) : <span></span>}
-                                    <button type="submit" class="btn btn-primary" disabled={$detailSaving}>
+                                    <button permission="tasks.edit" type="submit" class="btn btn-primary" disabled={$detailSaving}>
                                         {$detailSaving ? 'Saving...' : 'Save Changes'}
                                     </button>
                                 </div>

@@ -168,6 +168,16 @@ final class ComponentRegistry
             throw new RuntimeException("Component '{$name}' is not defined.");
         }
 
+        // Enforce #[Permission(...)] on the component before rendering
+        $ref = new ReflectionFunction(\Closure::fromCallable($fn));
+        foreach ($ref->getAttributes(\Lyn\Permission::class) as $permAttr) {
+            /** @var \Lyn\Permission $perm */
+            $perm = $permAttr->newInstance();
+            if ($perm->enforce && !\Lyn\Permissions::allowed($perm->key)) {
+                return new RawHtml($perm->fallback);
+            }
+        }
+
         $instanceId = self::$idPrefix . self::$instanceCounter++;
         $plain = $inBlock || self::$plainDepth > 0;
         $context = new ComponentContext($name, $instanceId, plain: $plain);

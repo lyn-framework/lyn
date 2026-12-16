@@ -361,6 +361,7 @@ final class Application
             . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . $reload . ")\n";
         if ($hot && $project !== null && $rootComponent === null) {
             echo "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
+            echo "Lyn Admin UI:  http://{$host}:{$port}/_lyn/admin\n";
         }
         if ($hot && $binary === null && !isset($flags['poll'])) {
             echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";

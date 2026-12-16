@@ -90,6 +90,18 @@ final class Analyzer
             'snippet' => "z_index_release('\${1:modal}', \${2:\$z})",
             'kind' => 3,
         ],
+        'is_allowed' => [
+            'signature' => 'is_allowed(string $permission): bool',
+            'doc' => 'Checks whether the current user holds the granular Permission Object `$permission` (works in PHP SSR and reactive browser JS).',
+            'snippet' => "is_allowed('\${1:tasks.create}')",
+            'kind' => 3,
+        ],
+        'isAllowed' => [
+            'signature' => 'isAllowed(string $permission): bool',
+            'doc' => 'CamelCase alias for `is_allowed()`: checks whether the current user holds the granular Permission Object `$permission`.',
+            'snippet' => "isAllowed('\${1:tasks.create}')",
+            'kind' => 3,
+        ],
     ];
 
     /** @var array<string, array{signature: string, doc: string, snippet: string}> */

@@ -2349,7 +2349,16 @@ final class Emitter
         }
 
         $attrs = [];
+        $permJs = null;
         foreach ($node->attributes as $attr) {
+            if ($attr->name === 'permission') {
+                if ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                    $permJs = self::json($attr->value);
+                } elseif ($attr->expr !== null) {
+                    $permJs = $this->renderExpr($attr->expr, $scope);
+                }
+                continue;
+            }
             $key = self::json($attr->name);
             if ($attr->kind === JsxAttributeNode::KIND_BOOL) {
                 $attrs[] = "{$key}: true";
@@ -2363,7 +2372,8 @@ final class Emitter
         }
         $attrsJs = $attrs === [] ? 'null' : '{ ' . implode(', ', $attrs) . ' }';
 
-        return '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+        $h = '__pe.h(' . implode(', ', array_merge([self::json($node->tag), $attrsJs], $children)) . ')';
+        return $permJs !== null ? "(__pe.php.is_allowed({$permJs}) ? {$h} : null)" : $h;
     }
 
     /**
@@ -2381,9 +2391,26 @@ final class Emitter
         $this->usedHelpers[$symbol->key()] = true;
         $this->rowImpure(); // (it may have state of its own)
 
+        $hasPermParam = false;
+        foreach ($symbol->params as $param) {
+            if ($param['name'] === 'permission') {
+                $hasPermParam = true;
+                break;
+            }
+        }
+
         $props = [];
         $key = 'undefined';
+        $permJs = null;
         foreach ($node->attributes as $attr) {
+            if ($attr->name === 'permission' && !$hasPermParam) {
+                if ($attr->kind === JsxAttributeNode::KIND_STRING) {
+                    $permJs = self::json($attr->value);
+                } elseif ($attr->expr !== null) {
+                    $permJs = $this->renderExpr($attr->expr, $scope);
+                }
+                continue;
+            }
             $name = self::json($attr->name);
             if ($attr->name === 'key') {
                 $key = $attr->kind === JsxAttributeNode::KIND_STRING ? self::json($attr->value) : $this->renderExpr($attr->expr, $scope);
@@ -2426,11 +2453,12 @@ final class Emitter
         if ($key !== 'undefined') {
             $args[] = $key;
         }
-        return '__pe.c(' . implode(', ', $args) . ')';
+        $call = '__pe.c(' . implode(', ', $args) . ')';
+        return $permJs !== null ? "(__pe.php.is_allowed({$permJs}) ? {$call} : null)" : $call;
     }
 
     /** Attributes a template can't hold: they are set after the children, compared with the DOM, or run once. */
-    private const NOT_IN_TEMPLATES = ['html', 'value', 'checked', 'selected', 'onMount', 'contenteditable'];
+    private const NOT_IN_TEMPLATES = ['html', 'value', 'checked', 'selected', 'onMount', 'contenteditable', 'permission'];
 
     /**
      * Elements templates leave out: what the user types, picks or plays is kept by updating the element the server

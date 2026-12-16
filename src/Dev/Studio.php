@@ -1159,6 +1159,7 @@ final class Studio
     <button class="pill" id="tb-db" onclick="switchTab('db','tables')" title="Database status">DB: —</button>
     <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
     <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
+    <a class="pill" href="/_lyn/admin" title="Application Admin Console">Admin ↗</a>
     <a class="pill" href="/">App ↗</a>
   </div>
 </header>

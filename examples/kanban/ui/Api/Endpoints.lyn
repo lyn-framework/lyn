@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kanban\Ui\Api;
 
 use Kanban\App\BoardEngine;
+use Lyn\Admin;
 use Lyn\Auth;
 use Lyn\Db\Db;
 use Lyn\Http\Response;
@@ -13,6 +14,7 @@ use Lyn\Queue\Queue;
 use Lyn\Route;
 use Lyn\Storage\Storage;
 
+#[Admin(group: 'Dashboard', type: Admin::STATS, title: 'Workspace Health', description: 'Live database record counts and queue depth', order: 1)]
 #[Route('/api/health')]
 function health(): Response
 {
@@ -27,6 +29,14 @@ function health(): Response
     ]);
 }
 
+#[Admin(
+    group: 'Dashboard',
+    type: Admin::STATS,
+    title: 'Project Metrics & WIP',
+    description: 'Story-point completion, overdue counts, and per-column WIP status',
+    order: 2,
+    fields: ['project' => ['type' => 'select', 'label' => 'Project', 'options' => ['SFL', 'API', 'MOB']]],
+)]
 #[Route('/api/projects/metrics')]
 function project_metrics(string $project = 'SFL'): Response
 {
