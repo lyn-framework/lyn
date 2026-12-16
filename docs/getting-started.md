@@ -5,7 +5,7 @@ You need PHP 8.2 or later. Node.js isn't needed to build or run Lyn apps.
 ## Try the examples
 
 ```bash
-git clone https://github.com/lyn-framework/lyn && cd lyn
+git clone https://github.com/lynjsx/lyn-php && cd lyn-php
 php bin/lyn serve examples/site          # a small shop: pages, a cart shared across the page, search
 php bin/lyn serve examples/app.lyn       # one file with counters, a todo list and a server call
 php bin/lyn serve examples/coop          # a cooperative's portal: savings, loans, store, approvals, a JSON API
@@ -21,7 +21,7 @@ Lyn isn't on Packagist yet, so tell Composer where it is first:
 
 ```bash
 mkdir hello && cd hello
-composer config repositories.lyn vcs https://github.com/lyn-framework/lyn
+composer config repositories.lyn vcs https://github.com/lynjsx/lyn-php
 composer require lyn/lyn:^0.3
 ```
 

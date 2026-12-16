@@ -21,7 +21,7 @@ function Layout(mixed $children = null): mixed
                 <span class="tagline">Reclaiming Old Glory of PHP</span>
                 <nav class="top-links">
                     <a href={base() . '/getting-started'}>Get started</a>
-                    <a href="https://github.com/lyn-framework/lyn" rel="noopener">GitHub</a>
+                    <a href="https://github.com/lynjsx/lyn-php" rel="noopener">GitHub</a>
                 </nav>
             </header>
             <aside class="side"><Sidebar sections={docsIndex()} /></aside>

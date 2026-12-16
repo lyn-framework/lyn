@@ -1,6 +1,6 @@
 # Contributing to Lyn Components
 
-Community UI components live in the official [**lyn-framework/components**](https://github.com/lyn-framework/components) repository and are automatically discoverable inside **Lyn Studio** (`/_lyn/studio` → **UI & Generator → Online Explorer**) and on [lynphp.com/components](https://lynphp.com/components).
+Community UI components live in the official [**lynjsx/php-components**](https://github.com/lynjsx/php-components) repository and are automatically discoverable inside **Lyn Studio** (`/_lyn/studio` → **UI & Generator → Online Explorer**) and on [lynphp.com/components](https://lynphp.com/components).
 
 ---
 
@@ -9,7 +9,7 @@ Community UI components live in the official [**lyn-framework/components**](http
 Every component lives in its own folder grouped by **Category** and **ComponentName**, with separate folders for source, live demo, documentation, FAQ, and preview image:
 
 ```text
-lyn-framework/components/
+lynjsx/php-components/
 ├── registry.json
 └── components/
     └── <Category>/
@@ -123,13 +123,13 @@ function Demo(): mixed
 
 ## 4. Testing Your Component in Lyn Studio Before Opening a PR
 
-1. Fork [**lyn-framework/components**](https://github.com/lyn-framework/components) and push your branch.
+1. Fork [**lynjsx/php-components**](https://github.com/lynjsx/php-components) and push your branch.
 2. Start any local Lyn app with Studio enabled:
    ```bash
    php bin/lyn serve path/to/your-app
    ```
 3. Open `http://127.0.0.1:8080/_lyn/studio` → **UI & Generator → Online Explorer**.
-4. Enter `your-github-username/components` (and your branch name) in the repository box and click **Load**.
+4. Enter `your-github-username/php-components` (and your branch name) in the repository box and click **Load**.
 5. Verify:
    - Your preview card renders cleanly with image, category, tags, and contributor attribution.
    - **Demo** tab renders `<Demo />` interactively with zero errors.

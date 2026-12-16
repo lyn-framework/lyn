@@ -18,7 +18,7 @@ function Components(): mixed
                 <span>Lyn UI Component Registry</span>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                     <a class="btn" href="/docs/contributing-components">Contribute a Component →</a>
-                    <a class="btn sec" href="https://github.com/lyn-framework/components" target="_blank" rel="noopener noreferrer">lyn-framework/components ↗</a>
+                    <a class="btn sec" href="https://github.com/lynjsx/php-components" target="_blank" rel="noopener noreferrer">lynjsx/php-components ↗</a>
                 </div>
             </h1>
             <p style="color:var(--muted);margin:0 0 20px">
@@ -75,12 +75,12 @@ function Components(): mixed
                                 </div>
 
                                 <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px">
-                                    <a class="btn sec" href={'https://github.com/lyn-framework/components/blob/main/' . $c['file']} target="_blank" rel="noopener noreferrer">Source ↗</a>
+                                    <a class="btn sec" href={'https://github.com/lynjsx/php-components/blob/main/' . $c['file']} target="_blank" rel="noopener noreferrer">Source ↗</a>
                                     {!empty($c['docs']) ? (
-                                        <a class="btn sec" href={'https://github.com/lyn-framework/components/blob/main/' . $c['docs']} target="_blank" rel="noopener noreferrer">Docs ↗</a>
+                                        <a class="btn sec" href={'https://github.com/lynjsx/php-components/blob/main/' . $c['docs']} target="_blank" rel="noopener noreferrer">Docs ↗</a>
                                     ) : null}
                                     {!empty($c['demo']) ? (
-                                        <a class="btn sec" href={'https://github.com/lyn-framework/components/blob/main/' . $c['demo']} target="_blank" rel="noopener noreferrer">Demo ↗</a>
+                                        <a class="btn sec" href={'https://github.com/lynjsx/php-components/blob/main/' . $c['demo']} target="_blank" rel="noopener noreferrer">Demo ↗</a>
                                     ) : null}
                                 </div>
                             </div>

@@ -35,7 +35,7 @@ vendor/bin/lyn serve
 
 ### 5. UI Library, Online Explorer & CRUD Generator
 - **Built-in UI Kit**: browse and install built-in components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) directly into your project.
-- **Online Component Explorer**: browse community components from `lyn-framework/components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
+- **Online Component Explorer**: browse community components from `lynjsx/php-components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
 - **CRUD Generator**: generate full-stack database CRUD pages from any Model or field list right from the browser.
 - **Export / Install Bundles**: export your own `.lyn` components as portable `lyn-ui/v1` JSON bundles.
 
