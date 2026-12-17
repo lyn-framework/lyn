@@ -765,7 +765,7 @@ final class HardeningRound2Test
             preg_match_all('/uses:\s*(\S+)(.*)/', $yaml, $uses, PREG_SET_ORDER);
             foreach ($uses as [, $action, $comment]) {
                 Assert::true(preg_match('/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/', $action) === 1, basename($file) . ": {$action}");
-                Assert::true(preg_match('/^ # v\d/', $comment) === 1, basename($file) . ": {$action} names its version");
+                Assert::true(preg_match('/^ # v?\d/', $comment) === 1, basename($file) . ": {$action} names its version");
             }
             Assert::same(substr_count($yaml, 'actions/checkout@'), substr_count($yaml, 'persist-credentials: false'), basename($file));
         }

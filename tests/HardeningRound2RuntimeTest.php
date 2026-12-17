@@ -66,6 +66,7 @@ PHP;
         try {
             $this->htmlContentCannotReachRowHandlers();
             $this->clobberingFormsLeaveIslandsAlone();
+            $this->elementsAreTheComponentsAgainWithoutHtml();
             $this->clobberedZIndexState();
             $this->navigationSwapsInOnlyPages();
         } finally {
@@ -133,6 +134,30 @@ PHP;
             document.body.insertBefore(holder, document.body.childNodes[0]);
             holder.appendChild($$('form')[0]);
             JS . "\n" . self::NATIVE);
+    }
+
+    /** An element that showed html={...} and now has children: the components in it start. */
+    private function elementsAreTheComponentsAgainWithoutHtml(): void
+    {
+        $this->island('Notes', [], <<<'JS'
+            const host = document.createElement('main');
+            host.innerHTML = '<!--a--><!--b-->';
+            document.body.appendChild(host);
+            let blocks;
+            window.__lyn.extend('probe', ({ modules }) => { blocks = modules.blocks; return {}; });
+            const slots = new Map([['0', { start: host.childNodes[0], end: host.childNodes[1] }]]);
+            let html = '<b>x</b>';
+            const def = { 0: () => html === null ? __pe.h('div', {}, __pe.h('p', {})) : __pe.h('div', { html }) };
+            blocks.update(def, slots, {}, {}, 'T', {});
+            const div = host.querySelector('div');
+            assert.ok(div.hasAttribute('data-pe-html'));
+            html = null;
+            blocks.update(def, slots, {}, {}, 'T', {});
+            assert.strictEqual(host.querySelector('div'), div, 'the same element');
+            assert.ok(div.querySelector('p'));
+            assert.ok(!div.hasAttribute('data-pe-html'), 'its content is no longer marked as HTML from elsewhere');
+            assert.strictEqual(errors.length, 0);
+            JS);
     }
 
     /** id="__lynZ" in the page is window.__lynZ until the runtime assigns it. */
