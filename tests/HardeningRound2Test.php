@@ -630,6 +630,69 @@ final class HardeningRound2Test
         }
     }
 
+    /** Downloads of the lyn-hmr binary follow redirects only to the same owner, or GitHub's own storage */
+    private function downloadsStayWithTheirOwner(): void
+    {
+        file_put_contents($this->dir . '/router.php', '<?php if (str_contains($_SERVER["REQUEST_URI"], "other")) { echo "theirs"; return; }'
+            . ' $to = $_GET["to"] ?? ("http://localhost:" . $_SERVER["SERVER_PORT"] . "/other"); header("Location: " . $to, true, 302);');
+        [$server, $port] = self::serve($this->dir . '/router.php');
+        $download = new \ReflectionMethod(HmrBinary::class, 'download');
+        try {
+            Assert::throws(static fn () => $download->invoke(null, "http://127.0.0.1:{$port}/a"), 'belongs to someone else');
+            Assert::same('theirs', $download->invoke(null, "http://127.0.0.1:{$port}/a?to=/other"), 'the same host');
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+        $same = new \ReflectionMethod(HmrBinary::class, 'sameOwner');
+        $from = 'https://github.com/lynjsx/lyn-php/releases/latest/download/x';
+        foreach (['https://github.com/lynjsx/lyn-php/releases/download/v1/x' => true, 'https://release-assets.githubusercontent.com/a?b' => true,
+            'https://github.com/evil/lyn-php/x' => false, 'http://github.com/lynjsx/x' => false, 'https://github.com.evil.test/lynjsx/x' => false,
+            'https://github.com@evil.test/lynjsx/x' => false, 'https://raw.githubusercontent.com/evil/x' => false, '//evil.test/lynjsx/x' => false] as $to => $ok) {
+            Assert::same($ok, $same->invoke(null, $from, $to), $to);
+        }
+    }
+
+    /** Studio's SQL runner only reads unless writing is allowed, whatever the database makes of comments and quotes */
+    private function studioQueriesOnlyRead(): void
+    {
+        Db::connect('sqlite::memory:');
+        Db::statement('CREATE TABLE t (id INTEGER, "set" TEXT)');
+        Db::statement("INSERT INTO t VALUES (1, 'a;b')");
+        $studio = new \Lyn\Dev\Studio(new Project([$this->dir => 'Hr2\\Sql'], $this->dir . "/cache", $this->dir), new \Lyn\Dev\Profiler($this->dir));
+        $run = static fn (string $sql): Response => $studio->handle(new Request('POST', '/_lyn/studio/api/db/query', [],
+            ['X-Lyn-Studio' => '1', 'Host' => 'localhost', 'Content-Type' => 'application/json'], (string) json_encode(['sql' => $sql]), [], '127.0.0.1'));
+        foreach (['PRAGMA user_version(5)', 'PRAGMA main.user_version(5)', 'PRAGMA writable_schema(1)', 'PRAGMA user_version = 5'] as $sql) {
+            Assert::same(403, $run($sql)->status, $sql);
+        }
+        Assert::same(0, (int) Db::selectOne('PRAGMA user_version')['user_version'], 'and nothing was set');
+        foreach (['SELECT * FROM t', "select 'a;b', \"set\" from t; -- done", 'PRAGMA table_info(t)', 'EXPLAIN QUERY PLAN SELECT 1', 'WITH x AS (SELECT 1) SELECT * FROM x', 'SELECT /* note */ count(*) FROM t'] as $sql) {
+            Assert::same(200, $run($sql)->status, $sql . ' ' . $run($sql)->body);
+        }
+        Db::statement("INSERT INTO t VALUES (2, 'x')"); // writes work again afterwards
+
+        $refused = [
+            'sqlite' => ["SELECT load_extension('x')", "SELECT writefile('a','b')", 'SELECT 1; DROP TABLE t', "SELECT 1 /* ' */; DROP TABLE t --'", 'SELECT "load_extension"(1)', "SELECT 'a", 'WITH x AS (SELECT 1) DELETE FROM t'],
+            'pgsql' => ['EXPLAIN ANALYZE DELETE FROM t', 'EXPLAIN (ANALYZE) DELETE FROM t', "SELECT 1 --\r; COMMIT; DROP TABLE t", "SELECT 1 /* /* */ ' */ ; DROP TABLE t; --'",
+                "SELECT $$ ' $$ ; DROP TABLE t; --'", "SELECT \$a\$ ' \$a\$ ; DROP TABLE t; --'", "SELECT ARRAY['] '] ; DROP TABLE t; --']", 'SELECT (ARRAY[lo_create(4)])[1]',
+                'SELECT "setval"(\'s\', 9)', 'SELECT U&"set!0076al" UESCAPE \'!\' (\'s\', 9)', "SELECT pg_read_file('PG_VERSION')", 'SELECT pg_advisory_lock(7)',
+                "SELECT E'a\\' ; DROP TABLE t; --'", 'SELECT * INTO u FROM t', "SELECT dblink_exec('x', 'y')", 'SELECT * FROM t FOR UPDATE'],
+            'mysql' => ["SELECT 1 --1 INTO OUTFILE '/tmp/a'", "SELECT 1.0INTO OUTFILE '/tmp/a'", "SELECT 1 # '\n INTO OUTFILE '/tmp/a' # '", "SELECT \"a\\\" , \" INTO OUTFILE '/tmp/a' -- \"",
+                "SELECT 1 --\x01' \n, 2 INTO OUTFILE '/tmp/a' -- '", "SELECT 1 /*M! INTO OUTFILE '/tmp/a' */", "SELECT 1 /*!50000 INTO OUTFILE '/tmp/a' */", 'SELECT GET_LOCK("x", 0)',
+                "SELECT `load_file`('/etc/hosts')", 'SELECT sleep (9)', "SELECT 1\u{a0}INTO OUTFILE '/tmp/a'", 'SHOW TABLES; DROP TABLE t'],
+        ];
+        foreach ($refused as $driver => $queries) {
+            foreach ($queries as $sql) {
+                Assert::true(\Lyn\Dev\SqlGuard::problem($sql, $driver) !== null, "{$driver}: {$sql}");
+            }
+        }
+        foreach (['mysql' => ['SHOW CREATE TABLE t', 'DESCRIBE t', 'SELECT `set` FROM t -- all', "SELECT 'it''s'"], 'pgsql' => ['SELECT $1', "SELECT '{1,2}'::int[]", 'SELECT a[1] FROM t', 'EXPLAIN SELECT 1']] as $driver => $queries) {
+            foreach ($queries as $sql) {
+                Assert::same(null, \Lyn\Dev\SqlGuard::problem($sql, $driver), "{$driver}: {$sql}");
+            }
+        }
+    }
+
     /** Compiles a one-file app: $functions, then an App whose markup is $markup (state $s). */
     private static function page(string $functions, string $markup): \Lyn\Compiler\CompiledFile
     {

@@ -25,7 +25,9 @@ P = `tests/HardeningRound2Test.php`, G = `hmr/main_test.go`.
 | H-39 | Medium | `/%61dmin`, `/api/admin/` and `//api/admin` opened `/admin` and `/api/admin` while a middleware saw another path than it compared with. | `Request::$path` is the path of what opens. | P `middlewareSeesThePathThatOpens` |
 | H-36 | High (apps with a `date` rule) | 500 KB of `-` took the `date` rule 30 s; an 8 KB multipart boundary and a 5 MB body took 4.7 s in the raw parser. | Dates up to 100 characters, boundaries up to 200. | P `longInputIsCheap` |
 | H-42 | Low | A gateway signed and sent a guest's call to a function with `#[Auth]` before the service refused it. | 401 at the gateway. | P `gatewaysRefuseGuests` |
-| H-40 | Low | `Queue::retry()` queued the job before deleting the failed one, so two retries at once could queue it twice (MySQL, PostgreSQL; by reading the code, not reproduced). | It deletes first, and queues only if that found the job. | P `retryTakesTheFailedJobFirst` (the order only) |
+| H-40 | Medium (PostgreSQL) | `Queue::retry()` queued the job before deleting the failed one: of 25 races between three retries, 19 queued the job more than once on PostgreSQL (none on MariaDB). | It deletes first, and queues only if that found the job: 0 of 25. | P `retryTakesTheFailedJobFirst` (the order; the race was run by hand) |
+| H-46 | Low (dev) | Studio's SQL runner took writes for reads: `EXPLAIN ANALYZE DELETE`, `SELECT ... INTO OUTFILE`, `pg_read_file()`, `setval()`, `PRAGMA user_version(5)`. Whoever can call it may also turn writes on, so this protects from accidents. | `Dev\SqlGuard`, after Lyn Go's, and a read-only transaction. Tried against PostgreSQL 17 and MariaDB 12. | P `studioQueriesOnlyRead` |
+| H-43 | Low | `lyn hmr install` followed redirects to any host or GitHub account, and the checksums come the same way. | Only to the same host and owner, or GitHub's storage. | P `downloadsStayWithTheirOwner` |
 | H-45 | Medium (not production) | With a users table and no ability, guard or authenticator, every user of the app could sign in to the console. Production refuses that setup. | Only administrators' accounts. | P `ordinaryUsersStayOutOfTheConsole` |
 | H-45 | Low | Effective permissions were cached by user id and role, so a token with fewer permissions got those of the user's other one within a request (or a worker's life). | They are part of the key. | P `permissionsOfATokenAreItsOwn` |
 | H-45 | Medium | Every address of an IPv6 network had limits of its own, for sign-ins and `#[RateLimit]`. | Counted per `/64`. | P `ipv6NetworksCountOnce` |
@@ -71,6 +73,12 @@ One commit, 8812fc8 "Browser runtime: swap in only pages, ...". `runtime/dist` w
   guest and as a member without the ability: all refuse, except where the table says otherwise.
 - Guards written with a wrong option, a wrong type, an undefined constant, `#[Auth]` twice or a middleware that doesn't
   exist end in an error, not a weaker guard: PHP evaluates the attribute itself.
+- Query builder: `where('token', $input)` counts its arguments, so `"!="` is a value; arrays are refused. `null` means
+  `IS NULL`, as documented: require a token before looking it up.
+- Markup can't be forged with JSON: the server checks for the `RawHtml` class, the browser for its own `VNode` class.
+  Lyn has no spread attributes, so a posted `html` key can't become one.
+- Nothing is downloaded from `lyn-framework`. The name remains in the Composer package and the VS Code publisher, which are
+  Packagist's and the Marketplace's own names; Packagist reads `lynjsx/lyn-php`.
 - Style maps escape their keys and values. `/admin%0A`, `/admin%20`, `/ADMIN`, `/admin%2f`, `/admin;x` and `/./admin` are 404.
 - The other validation rules took under 5 ms for 500 KB. Token revocations are one file per key, written atomically.
 - SMTP addresses are validated one by one and can't carry parameters. CORS lists add `Vary: Origin`. The Laravel controllers
@@ -88,6 +96,8 @@ One commit, 8812fc8 "Browser runtime: swap in only pages, ...". `runtime/dist` w
 - **`ServerRegistry::configure(guard: ...)`** is asked for Admin Console calls too, by name for `Admin::register()` items.
 - **`Request::$path`** has no trailing or repeated slashes and no needless percent-encoding; `$uri` has what was sent.
 - **`Permissions::grant()`** called during a request ends with it.
+- Studio's SQL runner needs "Allow write queries" for more: `FOR UPDATE`, `EXPLAIN ANALYZE`, `#` comments, backslashes in quotes.
+- A mirror in `LYN_HMR_RELEASES` may redirect only within its own host.
 - The `date` rule refuses more than 100 characters; a multipart boundary over 200 characters gives an empty form.
 
 - **Password changes sign the user out**, in the session that made the change too. Call `Auth::login($id)` after it. Code

@@ -610,19 +610,14 @@ final class Studio
             return Response::json(['error' => 'SQL query is required'], 400);
         }
 
-        $trimmed = rtrim($sql, " \t\n\r;");
-        $hasMultipleStatements = self::hasUnquotedSemicolon($trimmed);
-        $isMutatingPragma = (bool) preg_match('/^\s*PRAGMA\b.*=/is', $trimmed);
-        $isReadOnly = !$hasMultipleStatements
-            && !$isMutatingPragma
-            && (bool) preg_match('/^\s*(SELECT|PRAGMA|EXPLAIN|SHOW|DESCRIBE)\b/i', $trimmed);
-        if (!$isReadOnly && !$allowWrite) {
-            return Response::json(['error' => 'Write or multi-statement queries require enabling "Allow write queries"'], 403);
+        $problem = SqlGuard::problem($sql, Db::driver());
+        if ($problem !== null && !$allowWrite) {
+            return Response::json(['error' => "Not run, because {$problem}. To run it anyway, enable \"Allow write queries\""], 403);
         }
 
         $start = hrtime(true);
-        if ($isReadOnly) {
-            $rows = Db::select($sql);
+        if ($problem === null) {
+            $rows = SqlGuard::select($sql);
             $ms = round((hrtime(true) - $start) / 1e6, 2);
             return Response::json(['type' => 'select', 'rows' => array_slice($rows, 0, 200), 'count' => count($rows), 'durationMs' => $ms]);
         }
@@ -1052,24 +1047,6 @@ final class Studio
     private function resolveMigrationsDir(): string
     {
         return $this->migrationsDir ?? ($this->project->basePath() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
-    }
-
-    private static function hasUnquotedSemicolon(string $sql): bool
-    {
-        $inSingle = false;
-        $inDouble = false;
-        $len = strlen($sql);
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-            if ($ch === "'" && !$inDouble) {
-                $inSingle = !$inSingle;
-            } elseif ($ch === '"' && !$inSingle) {
-                $inDouble = !$inDouble;
-            } elseif ($ch === ';' && !$inSingle && !$inDouble) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static function renderHtml(): string
