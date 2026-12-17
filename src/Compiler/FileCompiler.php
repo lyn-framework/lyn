@@ -233,11 +233,6 @@ final class FileCompiler
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
         $interactiveLine = $state->hasAnyInteractiveBindings() ? "\n    \$__pe->markInteractive();" : '';
-        // The page gets only what browser code reads of the server-side values it reads ($row['id'], not the row)
-        $reads = $state->client?->readPaths() ?? [];
-        if ($reads !== []) {
-            $interactiveLine .= "\n    \$__pe->sendOnly(" . self::phpLiteral($reads) . ');';
-        }
 
         $nameExport = var_export($state->componentFqn(), true);
         $prologue = "\n    if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); }\n    \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}";
@@ -357,18 +352,6 @@ final class FileCompiler
     }
 
     /** An array of strings, numbers and true as a PHP literal on one line: ['rows' => ['each' => [...]]]. */
-    private static function phpLiteral(mixed $value): string
-    {
-        if (!is_array($value)) {
-            return var_export($value, true);
-        }
-        $parts = [];
-        foreach ($value as $k => $v) {
-            $parts[] = var_export($k, true) . ' => ' . self::phpLiteral($v);
-        }
-        return '[' . implode(', ', $parts) . ']';
-    }
-
     /** JavaScript as a PHP literal in the compiled file: a nowdoc when it can be one. */
     private static function jsLiteral(string $js): string
     {
@@ -386,13 +369,17 @@ final class FileCompiler
     private function markReactiveCode(ComponentDefinition $comp, CompileState $state, string $body): string
     {
         $client = $state->client;
-        if ($client === null || ($comp->markup === [] && $comp->root === null && $comp->pageEffects === [] && $comp->calls === [])) {
+        if ($client === null || ($comp->markup === [] && $comp->root === null && $comp->pageEffects === [] && $comp->calls === [] && $comp->decisions === [])) {
             return $body;
         }
         /** @var list<array{0: int, 1: int, 2: string|null, 3: string, 4?: bool, 5?: bool}> $edits [from, to, prefix/replacement, suffix, markBlock, replaceWhole] */
         $edits = [];
         foreach ($comp->markup as [$from, $to]) {
             $edits[] = [$from, $to, null, ''];
+        }
+        // if ($admin)  →  if ($__pe->decide(1, ($admin))): the browser gets the answer (see Captures)
+        foreach ($comp->decisions as $id => $d) {
+            $edits[] = [$d['from'], $d['to'], "\$__pe->decide({$id}, (", '))', false];
         }
         foreach ($comp->calls as $c) {
             $client->beginCapture();
@@ -438,49 +425,40 @@ final class FileCompiler
 
             $varsPhp = var_export($entry['vars'], true);
             $initPhp = $c['options']['initial']['expr'] ?? 'null';
-            $capArg = $callCaptures === [] ? '' : preg_replace('/ => (\$\w+)/', ' => $1 ?? null', PhpEmitter::capturesArg($callCaptures));
+            $capArg = $callCaptures->argument(safe: true, early: true);
             $edits[] = [$c['callStart'], $c['callEnd'], "\$__pe->call({$varsPhp}, ({$initPhp}){$capArg})", '', false, true];
         }
-        $pageCaptures = [];
+        $pageCaptures = new Captures($comp->decisions);
         foreach ($comp->pageEffects as $effect) {
             if (strcasecmp($state->env->unit->resolveClass($effect['class']), 'Lyn\\Page') !== 0) {
                 continue;
             }
             $client->beginCapture();
             $js = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $effect['at'])) . $client->renderRoot($effect['tree']);
-            $pageCaptures = array_merge($pageCaptures, $client->endCapture());
+            $pageCaptures->merge($client->endCapture());
             $state->page[] = ['kind' => $effect['kind'], 'js' => $js];
         }
-        $pageCaptures = array_values(array_unique($pageCaptures));
         $root = $comp->root;
         $fallThrough = '';
         if ($root !== null) {
             $id = $state->nextBlockBindingId++;
             $client->beginCapture();
             $state->blocks[$id] = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $root['at'])) . $client->renderRoot($root['tree']);
-            $captures = array_values(array_unique(array_merge($client->endCapture(), $pageCaptures)));
-            foreach ($captures as $name) {
-                if (in_array($name, $root['late'], true)) {
-                    throw new CompileError(
-                        "\${$name} is computed after this return, but the markup the component returns depends on state and reads it:"
-                        . " when the browser switches to that markup, it has no value for \${$name}. Compute \${$name} before the first return",
-                        ($state->env->templateToSource)($comp->bodyStartOffset + $root['at']),
-                    );
-                }
-            }
-            $capturesArg = PhpEmitter::capturesArg($captures);
+            $captures = $client->endCapture();
+            $captures->merge($pageCaptures);
+            self::checkLate($captures, $comp, $state);
+            $capturesArg = $captures->argument();
             foreach ($root['returns'] as [$from, $to]) {
                 $edits[] = [$from, $to, " \$__pe->reactiveBlock({$id}, (", "){$capturesArg})"];
             }
             if ($root['fallsThrough']) {
-                $safe = preg_replace('/ => (\$\w+)/', ' => $1 ?? null', $capturesArg);
+                $safe = $captures->argument(safe: true);
                 $fallThrough = "\n    return \$__pe->reactiveBlock({$id}, null{$safe});\n";
             }
-        } elseif ($pageCaptures !== []) {
-            $capMap = ltrim(PhpEmitter::capturesArg($pageCaptures), ', ');
-            $safeMap = preg_replace('/ => (\$\w+)/', ' => $1 ?? null', $capMap);
+        } elseif (!$pageCaptures->isEmpty()) {
+            $safe = $pageCaptures->argument(safe: true);
             foreach ($comp->returns as [$from, $to]) {
-                $edits[] = [$from, $to, " \$__pe->pageCaptures({$safeMap}, (", '))', false];
+                $edits[] = [$from, $to, ' $__pe->pageCaptures((', "){$safe})", false];
             }
         }
         // From the end, so earlier offsets stay valid
@@ -502,6 +480,38 @@ final class FileCompiler
             $body = substr_replace($body, $code, $from, $to - $from);
         }
         return $body . $fallThrough;
+    }
+
+    /**
+     * A return the server may stop at while the browser goes on to another one sends what that one reads, so it has to
+     * be there by then: an error for a local that gets its value after the return. Not for a return the server decides
+     * (if (!$admin) return ...): what comes after it isn't reached on that page.
+     */
+    private static function checkLate(Captures $captures, ComponentDefinition $comp, CompileState $state): void
+    {
+        $root = $comp->root;
+        foreach ($captures->paths() as $read) {
+            $names = $read['names'];
+            foreach ($read['decisions'] as $id) {
+                $names = array_merge($names, $comp->decisions[$id]['vars']);
+            }
+            foreach ($root['exits'] as $exit) {
+                foreach ($exit['path'] as $id => $way) {
+                    if (($read['path'][$id] ?? $way) !== $way) {
+                        continue 2;
+                    }
+                }
+                foreach ($names as $name) {
+                    if (($root['assigned'][$name] ?? -1) > $exit['at']) {
+                        throw new CompileError(
+                            "\${$name} is computed after this return, but the markup the component returns depends on state and reads it:"
+                            . " when the browser switches to that markup, it has no value for \${$name}. Compute \${$name} before the first return",
+                            ($state->env->templateToSource)($comp->bodyStartOffset + $exit['at']),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /**

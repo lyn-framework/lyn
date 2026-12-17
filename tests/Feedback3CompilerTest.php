@@ -173,15 +173,6 @@ PHP;
             }
         };
         $ctx = new ComponentContext('P', 'pe-p', true);
-        $ctx->sendOnly([
-            'model' => ['keys' => ['name' => true]],
-            'obj' => ['keys' => ['a' => true, 'missing' => true]],
-            'list' => ['keys' => [1 => true]],
-            'map' => ['keys' => [0 => true]],
-            'nested' => ['each' => ['keys' => ['tags' => true]]],
-            'counted' => ['each' => []],
-            'str' => ['keys' => [0 => true]],
-        ]);
         $ctx->capture([
             'model' => $model,
             'obj' => (object) ['a' => 1, 'b' => 2],
@@ -191,6 +182,14 @@ PHP;
             'counted' => ['p', 'q'],
             'str' => 'abc',
             'other' => ['whole' => true],
+        ], [
+            'model' => ['keys' => ['name' => true]],
+            'obj' => ['keys' => ['a' => true, 'missing' => true]],
+            'list' => ['keys' => [1 => true]],
+            'map' => ['keys' => [0 => true]],
+            'nested' => ['each' => ['keys' => ['tags' => true]]],
+            'counted' => ['each' => []],
+            'str' => ['keys' => [0 => true]],
         ]);
         $html = (string) $ctx->wrapOutput(new RawHtml('<div>x</div>'));
         Assert::true(preg_match('#<script type="application/json" data-pe-state="pe-p">(.*?)</script>#', $html, $m) === 1, $html);

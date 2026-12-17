@@ -63,6 +63,7 @@ final class ComponentAnalyzer
                     root: $analysis['root'],
                     markup: $analysis['markup'],
                     pageEffects: $analysis['pageEffects'],
+                    decisions: $analysis['decisions'],
                     returns: $analysis['returns'],
                     calls: $analysis['calls'],
                     callTriggers: $analysis['callTriggers'],
@@ -1238,6 +1239,14 @@ final class ComponentAnalyzer
             return false;
         };
 
+        // A condition of an if, for a tree: one that reads no state is the server's to decide (see decisions())
+        $decisionIds = [];
+        $cond = $browser
+            ? static fn (int $from, int $to): array => $span($from - 1, $to)
+            : function (int $from, int $to) use ($toks, $span, $refs, $hasPagePath, &$decisionIds): array {
+                return $this->condition($toks, $from, $to, $span, static fn (int $f, int $t): bool => $refs($f, $t) || $hasPagePath($f, $t), $decisionIds);
+            };
+
         $derived = [];
         $dependents = [];
         foreach (array_keys($dependent) as $var) {
@@ -1247,7 +1256,7 @@ final class ComponentAnalyzer
                 $dependents[$var] = true;
             } elseif (count($list) === 1 && $a['op'] === '=' && $a['depth'] === 0 && !$inGuard($a['from'])) {
                 $derived[$var] = $span($a['from'] - 1, $a['to']);
-            } elseif (($tree = $this->branchValue($var, $list, $stmts, $toks, $closureLocal, $span, $bodyOffset)) !== null) {
+            } elseif (($tree = $this->branchValue($var, $list, $stmts, $toks, $closureLocal, $span, $cond, $bodyOffset)) !== null) {
                 $derived[$var] = $tree;
             } else {
                 $dependents[$var] = true;
@@ -1261,8 +1270,13 @@ final class ComponentAnalyzer
             }
         }
 
-        $root = $this->returnTree($stmts, $toks, $returnToks, $refs, $span, $bodyOffset, $byVar, $locals, $err, $browser);
-        $pageEffects = $browser ? [] : $this->pageEffects($stmts, $toks, $refs, $hasPagePath, $span, $bodyOffset);
+        $root = $this->returnTree($stmts, $toks, $returnToks, $refs, $span, $cond, $bodyOffset, $byVar, $locals, $err, $browser);
+        $pageEffects = $browser ? [] : $this->pageEffects($stmts, $toks, $returnToks, $refs, $hasPagePath, $span, $cond, $bodyOffset, $err);
+        $decisions = [];
+        foreach ([...array_values($derived), ...($root !== null ? [$root['tree']] : []), ...array_column($pageEffects, 'tree')] as $tree) {
+            $decisions += $this->decisions($tree, $toks, $bodyOffset);
+        }
+        ksort($decisions);
 
         $returns = [];
         foreach (array_keys($returnToks) as $k) {
@@ -1280,7 +1294,7 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'returns' => $returns, 'calls' => $calls, 'callTriggers' => $callTriggers];
+        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'decisions' => $decisions, 'returns' => $returns, 'calls' => $calls, 'callTriggers' => $callTriggers];
     }
 
     /**
@@ -1484,107 +1498,125 @@ final class ComponentAnalyzer
     }
 
     /**
-     * Collects reactive Page::title(), Page::head(), and Page::redirect() statements in the component body.
+     * Collects reactive Page::title(), Page::head(), and Page::redirect() statements in the component body, each with
+     * what it is given as a tree of the conditions that decide whether the body gets to it: the ifs around it, and the
+     * ones before it that return.
      *
      * @param list<array<string, mixed>> $stmts
      * @param list<array{t: int|string, v: string, p: int}> $toks
+     * @param array<int, true> $returnToks
      * @param Closure(int, int): bool $refs
      * @param Closure(int, int): bool $hasPagePath
      * @param Closure(int, int): array{expr: string, offset: int} $span
+     * @param Closure(int, int): array<string, mixed> $cond
+     * @param Closure(string, int): CompileError $err
      * @return list<array{kind: string, class: string, tree: array<string, mixed>, at: int}>
      */
-    private function pageEffects(array $stmts, array $toks, Closure $refs, Closure $hasPagePath, Closure $span, int $bodyOffset): array
+    private function pageEffects(array $stmts, array $toks, array $returnToks, Closure $refs, Closure $hasPagePath, Closure $span, Closure $cond, int $bodyOffset, Closure $err): array
     {
-        $effects = [];
-
-        // 1. Page::title(): accumulate last-write-wins through top-level and if/elseif/else chains
-        $titleClass = null;
-        $titleAt = 0;
-        $titleReactive = false;
-        $nullLeaf = ['expr' => 'null', 'offset' => $bodyOffset];
-        $walkTitle = function (array $list, array $cur, bool $condReactive) use (&$walkTitle, &$titleClass, &$titleAt, &$titleReactive, $toks, $refs, $hasPagePath, $span): array {
+        $calls = [];
+        $find = function (array $list) use (&$find, &$calls, $toks): void {
             foreach ($list as $s) {
                 if ($s['k'] === 'block') {
-                    $cur = $walkTitle($s['body'], $cur, $condReactive);
+                    $find($s['body']);
+                } elseif ($s['k'] === 'if') {
+                    foreach ($s['branches'] as $b) {
+                        $find($b['body']);
+                    }
+                } elseif ($s['k'] === 'other' && ($call = $this->matchPageCall($toks, $s['from'], $s['to'])) !== null) {
+                    $calls[$s['from']] = $call;
+                }
+            }
+        };
+        $find($stmts);
+
+        $returns = static function (array $s) use ($returnToks): bool {
+            foreach ($returnToks as $k => $_) {
+                if ($k >= $s['from'] && $k < $s['to']) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        $size = 0;
+        // What $set gives when the body has run as far as it goes, from $cur: $set has the value of the calls it is about
+        $walk = function (array $stmts, array $cur, array $set) use (&$walk, &$size, $returns, $cond): array {
+            $size++;
+            foreach ($stmts as $idx => $s) {
+                if ($size > 500) {
+                    return $cur;
+                }
+                if ($s['k'] === 'return') {
+                    return $cur;
+                }
+                // After an if that returns, the rest runs on the paths that don't
+                $rest = $returns($s) ? array_slice($stmts, $idx + 1) : null;
+                if ($s['k'] === 'block') {
+                    if ($rest !== null) {
+                        return $walk(array_merge($s['body'], $rest), $cur, $set);
+                    }
+                    $cur = $walk($s['body'], $cur, $set);
                 } elseif ($s['k'] === 'if') {
                     $values = [];
-                    $changed = false;
-                    $branchCondReactive = $condReactive;
+                    $same = true;
                     foreach ($s['branches'] as $b) {
-                        if ($b['cond'] !== null && ($refs($b['cond'][0], $b['cond'][1]) || $hasPagePath($b['cond'][0], $b['cond'][1]))) {
-                            $branchCondReactive = true;
-                        }
-                        $val = $walkTitle($b['body'], $cur, $branchCondReactive);
-                        $values[] = $val;
-                        $changed = $changed || $val !== $cur;
+                        $values[] = $value = $walk(array_merge($b['body'], $rest ?? []), $cur, $set);
+                        $same = $same && $value === $values[0];
                     }
-                    if ($changed) {
-                        $cur = $this->chain($s['branches'], $values, $cur, $span);
+                    $else = $s['branches'][count($s['branches']) - 1]['cond'] === null;
+                    $fallback = $else || $rest === null ? $cur : $walk($rest, $cur, $set);
+                    if ($same && ($else || $fallback === $values[0])) {
+                        $cur = $values[0];
+                    } else {
+                        $cur = $this->chain($s['branches'], $values, $fallback, $cond);
                     }
-                } elseif ($s['k'] === 'other') {
-                    $call = $this->matchPageCall($toks, $s['from'], $s['to']);
-                    if ($call !== null && $call['method'] === 'title') {
-                        $titleClass = $call['class'];
-                        $titleAt = $toks[$s['from']]['p'];
-                        if ($condReactive || $refs($call['argFrom'], $call['argTo']) || $hasPagePath($call['argFrom'], $call['argTo'])) {
-                            $titleReactive = true;
-                        }
-                        $cur = $span($call['argFrom'] - 1, $call['argTo']);
+                    if ($rest !== null) {
+                        return $cur;
                     }
+                } elseif (isset($set[$s['from']])) {
+                    $cur = $set[$s['from']];
                 }
             }
             return $cur;
         };
-        $titleTree = $walkTitle($stmts, $nullLeaf, false);
-        if ($titleClass !== null && $titleReactive) {
-            $effects[] = ['kind' => 'title', 'class' => $titleClass, 'tree' => $titleTree, 'at' => $titleAt];
-        }
 
-        // 2. Page::head() and Page::redirect(): each reactive call becomes its own guarded effect
-        $collect = function (array $list, array $conds) use (&$collect, &$effects, $toks, $refs, $hasPagePath, $span, $bodyOffset): void {
-            foreach ($list as $s) {
-                if ($s['k'] === 'block') {
-                    $collect($s['body'], $conds);
-                } elseif ($s['k'] === 'if') {
-                    $prior = [];
-                    foreach ($s['branches'] as $b) {
-                        $branchConds = array_merge($conds, $prior);
-                        if ($b['cond'] !== null) {
-                            $cSpan = $span($b['cond'][0] - 1, $b['cond'][1]);
-                            $cReactive = $refs($b['cond'][0], $b['cond'][1]) || $hasPagePath($b['cond'][0], $b['cond'][1]);
-                            $branchConds[] = ['span' => $cSpan, 'neg' => false, 'reactive' => $cReactive];
-                            $prior[] = ['span' => $cSpan, 'neg' => true, 'reactive' => $cReactive];
-                        }
-                        $collect($b['body'], $branchConds);
-                    }
-                } elseif ($s['k'] === 'other') {
-                    $call = $this->matchPageCall($toks, $s['from'], $s['to']);
-                    if ($call === null || ($call['method'] !== 'head' && $call['method'] !== 'redirect')) {
-                        continue;
-                    }
-                    $isReactive = $refs($call['argFrom'], $call['argTo']) || $hasPagePath($call['argFrom'], $call['argTo']);
-                    foreach ($conds as $c) {
-                        if ($c['reactive']) {
-                            $isReactive = true;
-                            break;
-                        }
-                    }
-                    if (!$isReactive) {
-                        continue;
-                    }
-                    $tree = $span($call['argFrom'] - 1, $call['argTo']);
-                    $empty = ['expr' => 'null', 'offset' => $bodyOffset + $toks[$s['from']]['p']];
-                    for ($c = count($conds) - 1; $c >= 0; $c--) {
-                        $tree = $conds[$c]['neg']
-                            ? ['cond' => $conds[$c]['span'], 'then' => $empty, 'else' => $tree]
-                            : ['cond' => $conds[$c]['span'], 'then' => $tree, 'else' => $empty];
-                    }
-                    $effects[] = ['kind' => $call['method'], 'class' => $call['class'], 'tree' => $tree, 'at' => $toks[$s['from']]['p']];
-                }
+        $reactive = static fn (int $from, int $to): bool => $refs($from, $to) || $hasPagePath($from, $to);
+        $depends = static function (array $tree) use (&$depends): bool {
+            if (isset($tree['cond'])) {
+                return $depends($tree['cond']) || $depends($tree['then']) || $depends($tree['else']);
             }
+            return isset($tree['terms']) || (!isset($tree['decide']) && ($tree['reactive'] ?? true));
         };
-        $collect($stmts, []);
+        $effects = [];
+        $effect = function (array $of) use (&$effects, &$size, $walk, $depends, $calls, $toks, $span, $reactive, $bodyOffset, $stmts, $err): void {
+            $set = [];
+            foreach ($of as $from) {
+                $call = $calls[$from];
+                $set[$from] = $span($call['argFrom'] - 1, $call['argTo']) + ['reactive' => $reactive($call['argFrom'], $call['argTo'])];
+            }
+            $last = $of[count($of) - 1];
+            $at = $toks[$last]['p'];
+            $size = 0;
+            $tree = $walk($stmts, ['expr' => 'null', 'offset' => $bodyOffset + $at, 'reactive' => false], $set);
+            if (!$depends($tree)) {
+                return;
+            }
+            if ($size > 500) {
+                throw $err("Page::{$calls[$last]['method']}() depends on state, and there are too many ifs that return before it for the browser to follow. Choose its value in one variable first", $at);
+            }
+            $effects[] = ['kind' => $calls[$last]['method'], 'class' => $calls[$last]['class'], 'tree' => $tree, 'at' => $at];
+        };
 
+        // Page::title(): the last one that ran wins. Page::head() and Page::redirect(): each on its own
+        $titles = array_keys(array_filter($calls, static fn (array $c): bool => $c['method'] === 'title'));
+        if ($titles !== []) {
+            $effect($titles);
+        }
+        foreach ($calls as $from => $call) {
+            if ($call['method'] !== 'title') {
+                $effect([$from]);
+            }
+        }
         return $effects;
     }
 
@@ -1642,7 +1674,7 @@ final class ComponentAnalyzer
      * @param list<array> $list the variable's assignments
      * @return array<string, mixed>|null
      */
-    private function branchValue(string $var, array $list, array $stmts, array $toks, array $closureLocal, Closure $span, int $bodyOffset): ?array
+    private function branchValue(string $var, array $list, array $stmts, array $toks, array $closureLocal, Closure $span, Closure $cond, int $bodyOffset): ?array
     {
         $last = 0;
         $lhs = [];
@@ -1657,7 +1689,7 @@ final class ComponentAnalyzer
         }
 
         $seen = 0;
-        $walk = function (array $stmts, array $cur) use (&$walk, &$seen, $var, $span): array {
+        $walk = function (array $stmts, array $cur) use (&$walk, &$seen, $var, $span, $cond): array {
             foreach ($stmts as $s) {
                 if ($s['k'] === 'assign' && $s['var'] === $var) {
                     $cur = $span($s['expr'][0] - 1, $s['expr'][1]);
@@ -1673,7 +1705,7 @@ final class ComponentAnalyzer
                         $changed = $changed || $value !== $cur;
                     }
                     if ($changed) {
-                        $cur = $this->chain($s['branches'], $values, $cur, $span);
+                        $cur = $this->chain($s['branches'], $values, $cur, $cond);
                     }
                 }
             }
@@ -1689,8 +1721,9 @@ final class ComponentAnalyzer
      * @param list<array> $branches
      * @param list<array> $values the tree of each branch
      * @param array $fallback the tree when no branch runs (there is no else)
+     * @param Closure(int, int): array<string, mixed> $cond a condition for the tree, from its tokens (see condition())
      */
-    private function chain(array $branches, array $values, array $fallback, Closure $span): array
+    private function chain(array $branches, array $values, array $fallback, Closure $cond): array
     {
         $tree = $fallback;
         if ($branches[count($branches) - 1]['cond'] === null) {
@@ -1698,9 +1731,103 @@ final class ComponentAnalyzer
         }
         for ($k = count($values) - 1; $k >= 0; $k--) {
             [$cf, $ct] = $branches[$k]['cond'];
-            $tree = ['cond' => $span($cf - 1, $ct), 'then' => $values[$k], 'else' => $tree];
+            $tree = ['cond' => $cond($cf, $ct), 'then' => $values[$k], 'else' => $tree];
         }
         return $tree;
+    }
+
+    /**
+     * The condition of an if for a tree: its code, ['expr' => ..., 'offset' => ...], or when it reads no state, also
+     * 'decide' => the number the server decides it under, so the browser gets the answer and not what it reads.
+     * In one that reads state, the operands of its top-level && or || that don't are the server's too:
+     * ['op' => '&&' or '||', 'terms' => conditions, 'offset' => ...].
+     *
+     * @param Closure(int, int): array{expr: string, offset: int} $span
+     * @param Closure(int, int): bool $reactive
+     * @param array<int, int> $ids token a condition starts at => its number
+     * @return array<string, mixed>
+     */
+    private function condition(array $toks, int $from, int $to, Closure $span, Closure $reactive, array &$ids): array
+    {
+        $code = $span($from - 1, $to);
+        if (!$reactive($from, $to)) {
+            if (!str_contains($code['expr'], '__PE_JSX_')) {
+                $code['decide'] = $ids[$from] ??= count($ids) + 1;
+                $code['toks'] = [$from, $to];
+            }
+            return $code;
+        }
+        while ($to - $from > 2 && $toks[$from]['t'] === '(' && $this->matchIn($toks, $from, '(', ')') === $to - 1) {
+            $from++;
+            $to--;
+        }
+        $at = [T_BOOLEAN_OR => [], T_BOOLEAN_AND => []];
+        $depth = 0;
+        for ($k = $from; $k < $to; $k++) {
+            $t = $toks[$k]['t'];
+            if ($t === '(' || $t === '[' || $t === '{' || $t === T_CURLY_OPEN || $t === T_DOLLAR_OPEN_CURLY_BRACES) {
+                $depth++;
+            } elseif ($t === ')' || $t === ']' || $t === '}') {
+                $depth--;
+            } elseif ($depth === 0 && isset($at[$t])) {
+                $at[$t][] = $k;
+            } elseif ($depth === 0 && ($t === '?' || isset(self::ASSIGN_OPS[$t]) || in_array($t, [T_COALESCE, T_LOGICAL_AND, T_LOGICAL_OR, T_LOGICAL_XOR, T_FN, T_PRINT, T_THROW], true))) {
+                return $code; // binds looser than || or &&: the operands aren't what they look like
+            }
+        }
+        foreach ($at as $op => $splits) {
+            if ($splits === []) {
+                continue;
+            }
+            $terms = [];
+            $start = $from;
+            foreach ([...$splits, $to] as $k) {
+                $terms[] = $this->condition($toks, $start, $k, $span, $reactive, $ids);
+                $start = $k + 1;
+            }
+            foreach ($terms as $term) {
+                if (isset($term['decide']) || isset($term['terms'])) {
+                    return ['op' => $op === T_BOOLEAN_OR ? '||' : '&&', 'terms' => $terms, 'offset' => $code['offset']];
+                }
+            }
+            return $code;
+        }
+        return $code;
+    }
+
+    /**
+     * The conditions in a tree that the server decides: where the if has them in the body, and their code on one
+     * line, without comments, for the places that need the decision when the server didn't get to the if.
+     *
+     * @param array<string, mixed> $tree
+     * @return array<int, array{from: int, to: int, expr: string, vars: list<string>}> by number
+     */
+    private function decisions(array $tree, array $toks, int $bodyOffset): array
+    {
+        if (isset($tree['cond'])) {
+            return $this->decisions($tree['cond'], $toks, $bodyOffset) + $this->decisions($tree['then'], $toks, $bodyOffset) + $this->decisions($tree['else'], $toks, $bodyOffset);
+        }
+        $out = [];
+        foreach ($tree['terms'] ?? [] as $term) {
+            $out += $this->decisions($term, $toks, $bodyOffset);
+        }
+        if (isset($tree['decide'])) {
+            [$from, $to] = $tree['toks'];
+            $vars = [];
+            for ($k = $from; $k < $to; $k++) {
+                if ($toks[$k]['t'] === T_VARIABLE) {
+                    $vars[substr($toks[$k]['v'], 1)] = true;
+                }
+            }
+            $expr = '';
+            foreach (array_slice(token_get_all('<?php ' . $tree['expr']), 1) as $tok) {
+                $skip = is_array($tok) && in_array($tok[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true);
+                $expr .= $skip ? ' ' : (is_array($tok) ? $tok[1] : $tok);
+            }
+            // (up to its last token: a comment may follow, and run to the end of the line)
+            $out[$tree['decide']] = ['from' => $toks[$from]['p'], 'to' => $toks[$to - 1]['p'] + strlen($toks[$to - 1]['v']), 'expr' => trim($expr), 'vars' => array_map(strval(...), array_keys($vars))];
+        }
+        return $out;
     }
 
     /**
@@ -1708,12 +1835,14 @@ final class ComponentAnalyzer
      * like `$open ? <A/> : <B/>`), what it returns as a tree of conditions (see branchValue), the returns to
      * wrap on the server, and the locals that are computed after the first return.
      *
-     * @return array{tree: array, returns: list<array{0: int, 1: int}>, fallsThrough: bool, late: list<string>, at: int}|null
+     * @return array{tree: array, returns: list<array{0: int, 1: int}>, fallsThrough: bool, exits: list<array{at: int, path: array<int, bool>}>, assigned: array<string, int>, at: int}|null
+     *         exits: where it returns before its end, each with the conditions the server decided on the way there;
+     *         assigned: where each local gets its last value
      */
-    private function returnTree(array $stmts, array $toks, array $returnToks, Closure $refs, Closure $span, int $bodyOffset, array $byVar, array $locals, Closure $err, bool $always = false): ?array
+    private function returnTree(array $stmts, array $toks, array $returnToks, Closure $refs, Closure $span, Closure $cond, int $bodyOffset, array $byVar, array $locals, Closure $err, bool $always = false): ?array
     {
         if ($returnToks === []) {
-            return $always ? ['tree' => ['expr' => 'null', 'offset' => $bodyOffset], 'returns' => [], 'fallsThrough' => true, 'late' => [], 'at' => 0] : null;
+            return $always ? ['tree' => ['expr' => 'null', 'offset' => $bodyOffset], 'returns' => [], 'fallsThrough' => true, 'exits' => [], 'assigned' => [], 'at' => 0] : null;
         }
         $hasReturn = static function (int $from, int $to) use ($returnToks): bool {
             foreach ($returnToks as $k => $_) {
@@ -1728,7 +1857,8 @@ final class ComponentAnalyzer
         $fallsThrough = false;
         $size = 0;
         $end = count($toks);
-        $build = function (array $stmts) use (&$build, &$reactive, &$unfollowed, &$fallsThrough, &$size, $hasReturn, $refs, $span, $end, $bodyOffset): array {
+        $exits = [];
+        $build = function (array $stmts, array $path) use (&$build, &$reactive, &$unfollowed, &$fallsThrough, &$size, &$exits, $hasReturn, $refs, $span, $cond, $toks, $bodyOffset): array {
             if (++$size > 500) {
                 $unfollowed ??= 0; // too many paths to follow
                 return ['expr' => 'null', 'offset' => $bodyOffset];
@@ -1739,22 +1869,27 @@ final class ComponentAnalyzer
                 }
                 if ($s['k'] === 'return') {
                     $reactive = $reactive || $refs($s['expr'][0], $s['expr'][1]);
+                    $exits[] = ['at' => $toks[$s['from']]['p'], 'path' => $path];
                     return $span($s['from'], $s['expr'][1]);
                 }
                 $rest = array_slice($stmts, $idx + 1);
                 if ($s['k'] === 'block') {
-                    return $build(array_merge($s['body'], $rest));
+                    return $build(array_merge($s['body'], $rest), $path);
                 }
                 if ($s['k'] === 'if') {
                     $values = [];
                     foreach ($s['branches'] as $b) {
-                        $values[] = $build(array_merge($b['body'], $rest));
-                        if ($b['cond'] !== null) {
-                            $reactive = $reactive || $refs($b['cond'][0], $b['cond'][1]);
+                        if ($b['cond'] === null) {
+                            $values[] = $build(array_merge($b['body'], $rest), $path);
+                            continue;
                         }
+                        $reactive = $reactive || $refs($b['cond'][0], $b['cond'][1]);
+                        $c = $cond($b['cond'][0], $b['cond'][1]);
+                        $values[] = $build(array_merge($b['body'], $rest), $path + self::decidedBy($c, true));
+                        $path += self::decidedBy($c, false);
                     }
-                    $fallback = $s['branches'][count($s['branches']) - 1]['cond'] === null ? [] : $build($rest);
-                    return $this->chain($s['branches'], $values, $fallback, $span);
+                    $fallback = $s['branches'][count($s['branches']) - 1]['cond'] === null ? [] : $build($rest, $path);
+                    return $this->chain($s['branches'], $values, $fallback, $cond);
                 }
                 // A return in a loop, a switch or a try: an error if what the component returns depends on state,
                 // which the rest tells
@@ -1763,7 +1898,7 @@ final class ComponentAnalyzer
             $fallsThrough = true;
             return ['expr' => 'null', 'offset' => $bodyOffset];
         };
-        $tree = $build($stmts);
+        $tree = $build($stmts, []);
         if (!$reactive && !$always) {
             return null;
         }
@@ -1783,22 +1918,46 @@ final class ComponentAnalyzer
             $returns[] = [$from, $semi < $end ? $toks[$semi]['p'] : $from];
             $first = min($first, $toks[$k]['p']);
         }
-        $late = [];
+        $assigned = [];
         foreach ($byVar as $var => $list) {
-            if (isset($locals[$var]) && min(array_column($list, 'p')) > $first) {
-                $late[] = $var;
+            if (isset($locals[$var])) {
+                $assigned[$var] = max(array_column($list, 'p'));
             }
         }
-        return ['tree' => $tree, 'returns' => $returns, 'fallsThrough' => $fallsThrough, 'late' => $late, 'at' => $first];
+        return ['tree' => $tree, 'returns' => $returns, 'fallsThrough' => $fallsThrough, 'exits' => $exits, 'assigned' => $assigned, 'at' => $first];
+    }
+
+    /**
+     * Which way the conditions the server decides went when $cond came out as $value: all of them in an && that is
+     * true, or an || that is false.
+     *
+     * @param array<string, mixed> $cond a condition() of a tree
+     * @return array<int, bool> number => the way it went
+     */
+    public static function decidedBy(array $cond, bool $value): array
+    {
+        if (isset($cond['decide'])) {
+            return [$cond['decide'] => $value];
+        }
+        $out = [];
+        if (isset($cond['terms']) && ($cond['op'] === '&&') === $value) {
+            foreach ($cond['terms'] as $term) {
+                $out += self::decidedBy($term, $value);
+            }
+        }
+        return $out;
     }
 
     /** @return list<array{expr: string, offset: int}> the code at the ends of a tree of conditions */
     public static function leaves(array $tree): array
     {
         if (isset($tree['cond'])) {
-            return array_merge([$tree['cond']], self::leaves($tree['then']), self::leaves($tree['else']));
+            return array_merge(self::leaves($tree['cond']), self::leaves($tree['then']), self::leaves($tree['else']));
         }
-        return [$tree];
+        if (isset($tree['terms'])) {
+            return array_merge(...array_map(self::leaves(...), $tree['terms']));
+        }
+        return isset($tree['decide']) ? [] : [$tree]; // what the server decides, the browser doesn't compute
     }
 
     /**
@@ -1861,7 +2020,20 @@ final class ComponentAnalyzer
             while (($toks[$k + 1]['t'] ?? null) === '(') {
                 $close = $this->matchIn($toks, $k + 1, '(', ')');
                 if (($toks[$close + 1]['t'] ?? null) === ':') {
-                    break; // if (...): ... endif;
+                    // if (...): ... elseif (...): ... else: ... endif;
+                    [$body, $next] = $this->parseUntil($toks, $close + 2, $end);
+                    $branches[] = ['cond' => [$k + 2, $close], 'from' => $close + 2, 'to' => $next, 'body' => $body];
+                    if (($toks[$next]['t'] ?? null) === T_ELSEIF) {
+                        $k = $next;
+                        continue;
+                    }
+                    if (($toks[$next]['t'] ?? null) === T_ELSE) {
+                        [$body, $last] = $this->parseUntil($toks, $next + 2, $end);
+                        $branches[] = ['cond' => null, 'from' => $next + 2, 'to' => $last, 'body' => $body];
+                        $next = $last;
+                    }
+                    $next = min($this->exprEnd($toks, $next, $end) + 1, $end); // past endif;
+                    return [['k' => 'if', 'from' => $i, 'to' => $next, 'branches' => $branches], $next];
                 }
                 [$body, $next] = $this->parseBranch($toks, $close + 1, $end);
                 $branches[] = ['cond' => [$k + 2, $close], 'from' => $close + 1, 'to' => $next, 'body' => $body];
@@ -1910,6 +2082,19 @@ final class ComponentAnalyzer
         }
         [$stmt, $next] = $this->parseStatement($toks, $k, $end);
         return [$stmt !== null ? [$stmt] : [], $next];
+    }
+
+    /** @return array{0: list<array<string, mixed>>, 1: int} the statements from $i up to the elseif, else or endif; of the if they are in, and its index */
+    private function parseUntil(array $toks, int $i, int $end): array
+    {
+        $out = [];
+        while ($i < $end && !in_array($toks[$i]['t'], [T_ELSEIF, T_ELSE, T_ENDIF], true)) {
+            [$stmt, $i] = $this->parseStatement($toks, $i, $end);
+            if ($stmt !== null) {
+                $out[] = $stmt;
+            }
+        }
+        return [$out, $i];
     }
 
     /** Index after the statement at $i that isn't an if, a return or an assignment. */

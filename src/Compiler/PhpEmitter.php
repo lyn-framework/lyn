@@ -190,7 +190,7 @@ final class PhpEmitter
         $captures = $client->endCapture();
         $id = $state->nextHandlerId++;
         $state->handlers[$id] = $js;
-        return "\$__pe->handler({$id}" . self::capturesArg($captures) . ')';
+        return "\$__pe->handler({$id}" . $captures->argument() . ')';
     }
 
     private static function isForwardedHandlerVar(JsxExprNode $expr, CompileState $state): bool
@@ -292,9 +292,9 @@ final class PhpEmitter
     private function elementParts(JsxElementNode $node, CompileState $state, bool $insideReactiveBlock): array
     {
         $elementId = null;
-        $captures = [];
         $attrParts = []; // [its parts, its pair in Html::element()'s array] for each attribute
         $client = $state->client;
+        $captures = new Captures($state->component->decisions ?? []);
 
         $ensureElementId = static function () use (&$elementId, $state): int {
             if ($elementId === null) {
@@ -329,7 +329,7 @@ final class PhpEmitter
                 }
                 $client->beginCapture();
                 $js = $client->handler($attr->expr, new Scope(), $attr->name);
-                $captures = array_merge($captures, $client->endCapture());
+                $captures->merge($client->endCapture());
                 $state->events[] = ['el' => $ensureElementId(), 'event' => $attr->eventName(), 'js' => $js];
                 continue; // never rendered as an HTML attribute
             }
@@ -346,7 +346,7 @@ final class PhpEmitter
                 if (!$insideReactiveBlock && $client !== null && $state->isReactiveExpression($attr->expr)) {
                     $client->beginCapture();
                     $js = $client->mark($attr->expr->offset) . $client->renderExpr($attr->expr, new Scope());
-                    $captures = array_merge($captures, $client->endCapture());
+                    $captures->merge($client->endCapture());
                     $state->attrs[] = ['el' => $ensureElementId(), 'attr' => $attr->name, 'js' => $js];
                 }
             }
@@ -356,7 +356,7 @@ final class PhpEmitter
         }
 
         if ($elementId !== null) {
-            $args = $elementId . self::capturesArg($captures);
+            $args = $elementId . $captures->argument();
             $attrParts['e'] = [[[self::DYNAMIC, "\$__pe->elementAttribute({$args})"]], "'data-pe-e' => \$__pe->elementId({$args})"];
         }
         if ($forwarded !== []) {
@@ -469,7 +469,7 @@ final class PhpEmitter
 
         $client->beginCapture();
         $js = $client->mark($child->offset) . $client->renderExpr($child, new Scope());
-        $captures = self::capturesArg($client->endCapture());
+        $captures = $client->endCapture()->argument();
 
         // Expressions with markup (lists, conditionals) re-render as a block; plain values as text
         if ($child->nestedJsx !== [] || $state->readsMarkup($child)) {
@@ -483,18 +483,6 @@ final class PhpEmitter
         $state->texts[$bindingId] = $js;
         $phpExpr = $this->emitExprNodePhp($child, $state, false);
         return [true, "\$__pe->reactiveText({$bindingId}, ({$phpExpr}){$captures})"];
-    }
-
-    /** @param list<string> $names */
-    public static function capturesArg(array $names): string
-    {
-        $names = array_values(array_unique($names));
-        if ($names === []) {
-            return '';
-        }
-        sort($names);
-        $pairs = array_map(static fn (string $n): string => var_export($n, true) . " => \${$n}", $names);
-        return ', [' . implode(', ', $pairs) . ']';
     }
 
     public function emitExprNodePhp(JsxExprNode $expr, CompileState $state, bool $insideReactiveBlock = false): string

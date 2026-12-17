@@ -21,6 +21,9 @@ final readonly class ComponentDefinition
      * @param array<string, true> $lives state variables declared with live($channel, ...): varName => true.
      *        They are also in $states; in the browser they subscribe to `/_lyn/live` channel updates
      * @param array<string, int> $stateOffsets template offset of each state's initial value
+     * @param array<int, array{from: int, to: int, expr: string, vars: list<string>}> $decisions the conditions of the
+     *        ifs above that read no state, by the number the server decides each under (see Captures): where they are
+     *        in the body, their code and the variables it reads
      * @param bool $browser rendered by the browser, in markup that re-renders there (see
      *        ComponentAnalyzer::browserDefinition()): its props change too, and every value it assigns is derived
      */
@@ -49,6 +52,7 @@ final readonly class ComponentDefinition
         public array $returns = [],
         public array $calls = [],
         public array $callTriggers = [],
+        public array $decisions = [],
     ) {
     }
 

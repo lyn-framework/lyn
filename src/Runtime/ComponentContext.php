@@ -16,11 +16,14 @@ final class ComponentContext
     /** @var array<string, mixed> server-side values the browser code of this instance reads (sent as "props") */
     private array $captured = [];
 
-    /**
-     * @var array<string, array<string, mixed>> what the browser code reads of captured values it doesn't read whole,
-     *      from the compiler (see sendOnly())
-     */
+    /** @var array<string, array<string, mixed>|true> what the browser code on the page reads of each of them (see Reads) */
     private array $reads = [];
+
+    /**
+     * @var array<int, bool> what the server decided for the conditions of the component's ifs that read no state, by
+     *      their number (see decide()). Compiled code reads it, and asks decide() for one that isn't there yet
+     */
+    public array $decisions = [];
 
     /** @var array<string, mixed> results of server functions markup that updates in the browser calls, by callKey() */
     private array $calls = [];
@@ -134,71 +137,51 @@ final class ComponentContext
     }
 
     /**
-     * Records server-side variables that browser code (handlers, reactive markup) reads.
+     * Records server-side variables that browser code (handlers, reactive markup) reads, for the page to carry.
      *
      * @param array<string, mixed> $values
+     * @param array<string, array<string, mixed>> $reads what it reads of the values it doesn't read whole ($row['id']
+     *        from each row of $rows): the page gets only that, not every column of every row (see Reads)
+     * @param list<array{0: array<string, mixed>, 1?: array<string, array<string, mixed>>}|null> $branches the same for
+     *        values read only behind a condition the server decides, null where it decided the other way
      */
-    public function capture(array $values): void
+    public function capture(array $values = [], array $reads = [], array $branches = []): void
     {
         if ($this->plain) {
             return; // the browser computes them from the props
         }
         foreach ($values as $name => $value) {
-            if (isset($this->reads[$name])) {
-                $value = self::project($value, $this->reads[$name]);
+            $what = $reads[$name] ?? true;
+            if (isset($this->reads[$name]) && $this->reads[$name] !== $what) {
+                $what = Reads::spread(Reads::merge($this->reads[$name], $what)); // read in another place too
+            }
+            $this->reads[$name] = $what;
+            if ($what !== true) {
+                $value = Reads::project($value, $what);
             }
             $this->assertBrowserSafe($value, "\${$name}");
             $this->captured[$name] = $value;
         }
-    }
-
-    /**
-     * What the browser code reads of the values it reads, for those it doesn't read whole ($row['id'] read from each
-     * row of $rows): the page gets only that, not every column of every row. The compiler works it out; a value read
-     * whole or in a way it doesn't follow isn't listed, and is sent whole.
-     *
-     * @param array<string, array<string, mixed>> $reads name => ['keys' => [key => what], 'each' => what], each what
-     *        being true (all of it) or another such array ([] for nothing but its being there)
-     */
-    public function sendOnly(array $reads): void
-    {
-        $this->reads = $reads;
-    }
-
-    /**
-     * The part of $value that $what names (see sendOnly()), as the browser would see it: an object as its JSON, a
-     * list with all its keys when every key is read, an array that was a map still a map.
-     *
-     * @param array<string, mixed> $what
-     */
-    private static function project(mixed $value, array $what): mixed
-    {
-        if ($value instanceof \JsonSerializable) {
-            $value = $value->jsonSerialize(); // what the browser gets of it
-        }
-        $object = $value instanceof \stdClass;
-        if (!$object && !is_array($value)) {
-            // A string read by offset ($s[0]) is sent as it is; a value nothing reads isn't sent
-            return $what === [] ? null : $value;
-        }
-        $items = (array) $value;
-        $keys = $what['keys'] ?? [];
-        $each = $what['each'] ?? null;
-        $out = [];
-        foreach ($items as $k => $item) { // in its own order, as the whole value would be
-            $sub = $keys[$k] ?? $each;
-            if ($sub !== null) {
-                $out[$k] = $sub === true ? $item : self::project($item, $sub);
+        foreach ($branches as $branch) {
+            if ($branch !== null) {
+                $this->capture(...$branch);
             }
         }
-        // A map stays a map (a JSON object) even when what is left of it looks like a list
-        return $object || (array_is_list($out) && !array_is_list($items)) ? (object) $out : $out;
+    }
+
+    /**
+     * Records which way an if goes whose condition reads no state: the server decides it once, when it renders, and the
+     * browser is told (it doesn't get what the condition reads, nor what only the other branch does).
+     */
+    public function decide(int $id, mixed $condition): bool
+    {
+        return $this->decisions[$id] = (bool) $condition;
     }
 
     /** Captures server locals read by reactive Page::* effects and returns the rendered markup unchanged. */
-    public function pageCaptures(array $values, mixed $result): mixed
+    public function pageCaptures(mixed $result, array ...$captures): mixed
     {
-        $this->capture($values);
+        $this->capture(...$captures);
         return $result;
     }
 
@@ -207,13 +190,13 @@ final class ComponentContext
      * External calls never execute during SSR; the browser runtime (`runtime/call.js`) runs them on mount or trigger.
      *
      * @param array{data?: string, status?: string, error?: string, loading?: string, progress?: string, errorData?: string, code?: string} $vars
-     * @param array<string, mixed> $captures
+     * @param array<mixed> ...$captures what capture() takes
      * @return array{0: mixed, 1: string, 2: null, 3: bool, 4: \Closure, 5: int, 6: null, 7: int}
      */
-    public function call(array $vars, mixed $initial = null, array $captures = []): array
+    public function call(array $vars, mixed $initial = null, array ...$captures): array
     {
         $this->interactive = true;
-        $this->capture($captures);
+        $this->capture(...$captures);
         $data = isset($vars['data']) ? $this->state($vars['data'], $initial) : $initial;
         $status = isset($vars['status']) ? $this->state($vars['status'], 'idle') : 'idle';
         $error = isset($vars['error']) ? $this->state($vars['error'], null) : null;
@@ -225,35 +208,35 @@ final class ComponentContext
     }
 
     /** Marks an element that has event handlers or reactive attributes; returns its data-pe-e value. */
-    public function element(int $id, array $captures = []): string
+    public function element(int $id, array ...$captures): string
     {
         $this->interactive = true;
         $this->claimBinding('e' . $id, 'An element with event handlers or attributes that depend on state');
-        $this->capture($captures);
+        $this->capture(...$captures);
         return (string) $id;
     }
 
     /** ' data-pe-e="id"' for an element with event handlers or attributes that depend on state (see element()). */
-    public function elementAttribute(int $id, array $captures = []): string
+    public function elementAttribute(int $id, array ...$captures): string
     {
-        return $this->plain ? '' : ' data-pe-e="' . $this->element($id, $captures) . '"';
+        return $this->plain ? '' : ' data-pe-e="' . $this->element($id, ...$captures) . '"';
     }
 
     /** element(), or null for a component the browser takes over: Html::element() leaves the attribute out. */
-    public function elementId(int $id, array $captures = []): ?string
+    public function elementId(int $id, array ...$captures): ?string
     {
-        return $this->plain ? null : $this->element($id, $captures);
+        return $this->plain ? null : $this->element($id, ...$captures);
     }
 
     /** A handler this component passes to a child component as a prop. */
-    public function handler(int $id, array $captures = []): Handler
+    public function handler(int $id, array ...$captures): Handler
     {
         if ($this->plain) {
             return new Handler('', $id); // the browser gives the child its handler
         }
         $this->interactive = true;
         $this->claimBinding('h' . $id, 'An event handler passed to a component');
-        $this->capture($captures);
+        $this->capture(...$captures);
         return new Handler($this->instanceId, $id);
     }
 
@@ -267,11 +250,11 @@ final class ComponentContext
         return $this->interactive;
     }
 
-    public function reactiveText(int $bindingId, mixed $value, array $captures = []): RawHtml
+    public function reactiveText(int $bindingId, mixed $value, array ...$captures): RawHtml
     {
         $this->interactive = true;
         $this->claimBinding('t' . $bindingId, 'A value that depends on state');
-        $this->capture($captures);
+        $this->capture(...$captures);
         $escaped = Html::text($value);
         if ($this->plain) {
             return new RawHtml($escaped);
@@ -279,11 +262,11 @@ final class ComponentContext
         return new RawHtml("<!--pe:t:{$bindingId}-->{$escaped}<!--/pe:t:{$bindingId}-->");
     }
 
-    public function reactiveBlock(int $bindingId, mixed $value, array $captures = []): RawHtml
+    public function reactiveBlock(int $bindingId, mixed $value, array ...$captures): RawHtml
     {
         $this->interactive = true;
         $this->claimBinding('b' . $bindingId, 'Markup that depends on state');
-        $this->capture($captures);
+        $this->capture(...$captures);
         $rendered = Html::renderChildren(is_array($value) ? $value : [$value]);
         if ($this->plain) {
             return new RawHtml($rendered);
