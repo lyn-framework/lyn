@@ -641,6 +641,9 @@ final class Queue
      * Returns live progress & status for a job ID, or `null` if unknown/expired.
      * Works even before the worker starts (falls back to `_lyn_jobs` for `'pending'` / `'running'`).
      *
+     * Pages show this, so outside debug mode `error` is "The job failed" unless the job threw an RpcError, whose
+     * message is written for visitors. The exception itself is in Queue::failed() and Queue::recentProgress().
+     *
      * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}|null
      */
     public static function progress(int $jobId, ?string $connection = null): ?array
@@ -650,7 +653,7 @@ final class Queue
 
         $row = Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $jobId)->first();
         if ($row !== null) {
-            return self::formatProgressRow($row);
+            return ['error' => self::publicError($row['error'] ?? null)] + self::formatProgressRow($row);
         }
 
         $job = Db::table(self::JOBS_TABLE, $conn)->where('id', $jobId)->first();
@@ -663,7 +666,7 @@ final class Queue
                 'progress' => 0,
                 'message' => null,
                 'result' => null,
-                'error' => isset($job['last_error']) && $job['last_error'] !== null ? (string) $job['last_error'] : null,
+                'error' => self::publicError($job['last_error'] ?? null),
                 'updatedAt' => (int) ($job['reserved_at'] ?? $job['created_at']),
             ];
         }
@@ -736,6 +739,16 @@ final class Queue
             $userId = $user[$userKey] ?? null;
             return (is_int($userId) || is_string($userId)) && self::isOwner((int) $id, $userId, $connection);
         };
+    }
+
+    /** A stored "Class: message", or what visitors may see of it. */
+    private static function publicError(mixed $error): ?string
+    {
+        if (!is_string($error) || \Lyn\Runtime\ServerRegistry::isDebug()) {
+            return $error === null ? null : (string) $error;
+        }
+        $class = explode(': ', $error, 2)[0];
+        return is_a($class, \Lyn\Runtime\RpcError::class, true) ? $error : 'The job failed';
     }
 
     /** Resets in-memory handler registry & ensured-table cache (for tests). */
