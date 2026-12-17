@@ -370,8 +370,9 @@ final class AuthAndMeshCoverageTest
         // FileTokenRevocations put/get/prune
         $revDir = $this->tempDir();
         $store = new FileTokenRevocations($revDir);
-        $store->put('jti:expired', 1, time() - 10);
+        // (the expired one last: put() prunes first, one time in a hundred)
         $store->put('jti:active', 1, time() + 60);
+        $store->put('jti:expired', 1, time() - 10);
         Assert::same(1, $store->get('jti:active'));
         Assert::same(1, $store->prune());
     }
