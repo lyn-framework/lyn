@@ -24,7 +24,7 @@ const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'live', '
 const SERVED = new Set(['lyn', 'nav', 'hmr']);
 const OPTIONS = { ecma: 2020, compress: { passes: 2 }, mangle: true, format: { comments: false } };
 
-const banner = (name) => `/*! Lyn runtime${name === 'lyn' ? '' : ': ' + name} | MIT | https://github.com/lyn-framework/lyn (source: runtime/${name}.js) */\n`;
+const banner = (name) => `/*! Lyn runtime${name === 'lyn' ? '' : ': ' + name} | MIT | https://github.com/lynjsx/lyn-php (source: runtime/${name}.js) */\n`;
 
 async function min(code, what) {
   if (plain) return code;

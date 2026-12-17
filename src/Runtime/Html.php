@@ -51,6 +51,7 @@ final class Html
         'poster' => true,
         'cite' => true,
         'srcset' => true,
+        'data' => true,
     ];
 
     /** Where data:image/ URLs are kept: attributes that load an image, never ones the browser goes to (href). */
