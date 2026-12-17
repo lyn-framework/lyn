@@ -74,7 +74,7 @@ function register(string $email, string $password, string $password_confirmation
 }
 ```
 
-Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date` (up to 100 characters), `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
+Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date` (a date that exists, up to 100 characters: `2026-02-30` fails), `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
 
 How the size and list rules read their input:
 - `min`, `max` and `between` compare the **number** when the field also has `int`, `integer`, `float` or `numeric`, even though form and query values arrive as strings: `required|integer|min:1|max:10` rejects `"999"`. Otherwise they compare a string's length in characters.
@@ -101,6 +101,20 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
 - **`Secure` behind a TLS-terminating proxy**: the cookie is `Secure` when the request came over HTTPS (`HTTPS`,
   port 443, or `X-Forwarded-Proto: https`). If your proxy terminates TLS without sending `X-Forwarded-Proto`, set
   `SESSION_SECURE_COOKIE=true` in `.env` or call `Session::secureCookie(true)` in the bootstrap file.
+- **`$_SESSION` in `.lyn` files**: a function in a `.lyn` file that reads or writes `$_SESSION` starts the
+  session first (`Session::start()`, which does nothing when it has started), so PHP's own session array works
+  in server functions, pages and endpoints, as in the README's `add_to_cart()`:
+
+  ```php
+  function visits(): int
+  {
+      $_SESSION['visits'] = ($_SESSION['visits'] ?? 0) + 1;   // kept from one call to the next
+      return $_SESSION['visits'];
+  }
+  ```
+
+  Plain `.php` files (a bootstrap file, a controller) start it with `Session::start()` before they use
+  `$_SESSION`; `Session::get()`/`put()` start it themselves.
 - **Start the session before any output**: if a web request starts the session after output was sent, the
   cookie can't be set. Reads then see an empty session and writes (`put`, `Auth::login()`, ...) throw a
   `RuntimeException` naming where the output started, rather than a login that looks successful and isn't

@@ -532,7 +532,7 @@ Db::transaction(function () use ($accountId, $amount): void {
 
 ## Using NoSQL / Key-Value Stores (Redis, MongoDB, etc.)
 
-Because Lyn is pure PHP with zero container lock-in, you can use PHP extensions (`ext-redis`, `ext-mongodb`) or any Composer SDK directly inside `.lyn` pages, JSON endpoints, and `#[Server]` functions alongside `Lyn\Db`:
+Because Lyn is pure PHP with zero container lock-in, you can use PHP extensions (`ext-redis`, `ext-mongodb`) or any Composer SDK directly inside `.lyn` pages, JSON endpoints, and server functions alongside `Lyn\Db`:
 
 ```php
 // Example: caching a query with native ext-redis inside a server function

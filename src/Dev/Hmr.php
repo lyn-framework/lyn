@@ -110,8 +110,23 @@ final class Hmr
         ];
     }
 
-    public function response(): Response
+    /**
+     * The fingerprint as JSON, for pages that poll. An EventSource reaching PHP (Accept: text/event-stream) means
+     * no lyn-hmr binary is in front of this server: it gets a stream with one "poll" event, which tells the page to
+     * poll instead (with JSON, the browser would log an error about the response's MIME type on every page).
+     *
+     * @param ?string $accept the request's Accept header (null: PHP's own request)
+     */
+    public function response(?string $accept = null): Response
     {
+        $accept ??= is_string($_SERVER['HTTP_ACCEPT'] ?? null) ? $_SERVER['HTTP_ACCEPT'] : '';
+        if (str_contains(strtolower($accept), 'text/event-stream')) {
+            return new Response(200, [
+                'Content-Type' => 'text/event-stream; charset=utf-8',
+                'Cache-Control' => 'no-store',
+                'X-Content-Type-Options' => 'nosniff',
+            ], "retry: 3600000\nevent: poll\ndata: " . json_encode($this->fingerprint()) . "\n\n");
+        }
         return new Response(200, [
             'Content-Type' => 'application/json; charset=utf-8',
             'Cache-Control' => 'no-store',

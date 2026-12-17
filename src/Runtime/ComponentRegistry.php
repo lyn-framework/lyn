@@ -26,6 +26,12 @@ final class ComponentRegistry
     /** @var ComponentContext[] */
     private static array $contextStack = [];
 
+    /**
+     * How deep components may nest (a component inside itself, a tree): deeper, the render fails with an error
+     * that says so, a 500 for that request only, before PHP runs out of memory or stack.
+     */
+    public const MAX_DEPTH = 10_000;
+
     private static int $instanceCounter = 0;
 
     /** Island ids are this prefix and a counter. Pages use a random one, so ids stay unique across navigations. */
@@ -184,6 +190,10 @@ final class ComponentRegistry
             if ($perm->enforce && !\Lyn\Permissions::allowed($perm->key)) {
                 return new RawHtml($perm->fallback);
             }
+        }
+
+        if (count(self::$contextStack) >= self::MAX_DEPTH) {
+            throw new RuntimeException("<{$name}> is nested more than " . self::MAX_DEPTH . ' components deep: a component that renders itself without end?');
         }
 
         $instanceId = self::$idPrefix . self::$instanceCounter++;

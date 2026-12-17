@@ -77,9 +77,11 @@ final class Reports
                 'method' => $endpoint->method,
                 'path' => $endpoint->path,
                 'function' => $endpoint->function,
+                // What the client sends: not the path's placeholders, nor a Request parameter (the request itself)
                 ($endpoint->takesBody() ? 'body' : 'query') => array_values(array_map(
                     static fn (array $p): string => $p['name'],
-                    array_filter($endpoint->params, static fn (array $p): bool => !in_array($p['name'], $endpoint->placeholders, true)),
+                    array_filter($endpoint->params, static fn (array $p): bool => !in_array($p['name'], $endpoint->placeholders, true)
+                        && !in_array(strtolower(ltrim(trim($p['type']), '?\\')), ['request', 'lyn\\http\\request'], true)),
                 )),
                 'file' => $project->display($endpoint->file),
             ];
@@ -139,6 +141,9 @@ final class Reports
             $out .= "  {$fqn}()  {$info['path']}:{$info['line']}\n";
             foreach ($info['callers'] as $caller) {
                 $out .= "      called from {$caller}\n";
+            }
+            if (isset($info['why'])) {
+                $out .= "      on the server, as the browser can't run it: {$info['why']}\n";
             }
         }
         return $out;

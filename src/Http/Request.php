@@ -379,21 +379,44 @@ final class Request
             || $this->header('x-lyn-rpc') === '1';
     }
 
+    /** How deep JSON in a request body may nest (arrays and objects); deeper is refused with a 400. */
+    public const JSON_MAX_DEPTH = 64;
+
     /**
-     * Decodes the JSON request body (returns null if empty or invalid).
+     * Decodes the JSON request body: null when it's empty or not an object or array. A body that isn't valid JSON,
+     * or nests deeper than JSON_MAX_DEPTH, throws an RpcError (400), which an endpoint answers with
+     * {"error": "Invalid JSON in request body: ..."}, as it answers one it decodes itself.
      *
      * @return array<string, mixed>|null
+     * @throws \Lyn\Runtime\RpcError
      */
     public function json(): ?array
     {
         if (trim($this->body) === '') {
             return null;
         }
+        $decoded = self::decodeJson($this->body);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * $body decoded as JSON (objects as arrays), or an RpcError (400) that says what is wrong with it: the same
+     * for server functions, endpoints and Request::json().
+     *
+     * @throws \Lyn\Runtime\RpcError
+     */
+    public static function decodeJson(string $body, int $flags = 0): mixed
+    {
         try {
-            $decoded = json_decode($this->body, true, 64, JSON_THROW_ON_ERROR);
-            return is_array($decoded) ? $decoded : null;
-        } catch (JsonException) {
-            return null;
+            return json_decode($body, true, self::JSON_MAX_DEPTH, $flags | JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            $why = match ($e->getCode()) {
+                JSON_ERROR_DEPTH => ': it nests deeper than ' . self::JSON_MAX_DEPTH . ' levels',
+                JSON_ERROR_UTF16 => ': a string holds half of a UTF-16 surrogate pair (\\ud800-\\udfff) on its own',
+                JSON_ERROR_UTF8 => ': it is not valid UTF-8',
+                default => '',
+            };
+            throw new \Lyn\Runtime\RpcError('Invalid JSON in request body' . $why, 400);
         }
     }
 

@@ -256,7 +256,7 @@ final class App
             // A dev endpoint: Studio's Host and same-site checks, and answered before the app's middleware, so an
             // app-wide CORS policy doesn't open it to other sites
             $req = new Request($method, $uri, $query, $headers, $body, [], (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
-            return $this->studio?->refuseRequest($req) ?? $this->hmr->response();
+            return $this->studio?->refuseRequest($req) ?? $this->hmr->response($headers['accept'] ?? '');
         }
 
         // Cookies come from the Cookie header, the address from REMOTE_ADDR (or X-Forwarded-For from a trusted

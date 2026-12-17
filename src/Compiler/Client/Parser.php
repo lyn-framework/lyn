@@ -50,6 +50,8 @@ final class Parser
 
     /** When > 0, a bare identifier followed by => is not an arrow function (array keys, match arms). */
     private int $noBareArrow = 0;
+    /** Numbers the temporaries of destructuring assignments (see destructure()) */
+    private int $destructures = 0;
 
     /**
      * @param Closure(int): int $sourceOffset maps a byte position in $code to an offset in the .lyn source
@@ -406,21 +408,35 @@ final class Parser
         $value = $first;
         if ($this->is(T_DOUBLE_ARROW)) {
             $this->i++;
+            if (!is_string($first)) {
+                throw $this->errorAt('A foreach key must be a $variable', $this->peek());
+            }
             $key = $first;
             $value = $this->parseForeachTarget();
         }
         $this->expect(')', "')'");
         $body = $this->parseBody('foreach');
+        // foreach ($rows as [$a, $b]): the loop gets a variable of its own, destructured first thing in the body
+        if (is_array($value)) {
+            $var = '__lynf' . ($this->destructures++);
+            array_unshift($body, ['k' => 'expr', 'x' => $this->destructure($value, ['k' => 'var', 'name' => $var, 'p' => $value['p']]), 'p' => $value['p']]);
+            $value = $var;
+        }
         return ['k' => 'foreach', 'subject' => $subject, 'key' => $key, 'val' => $value, 'body' => $body, 'p' => $p];
     }
 
-    private function parseForeachTarget(): string
+    /** @return string|array<string, mixed> a variable's name, or the 'arr' pattern of [$a, $b] and list($a, $b) */
+    private function parseForeachTarget(): string|array
     {
         if ($this->is('&')) {
             throw $this->errorAt('foreach by reference (&$value) is not supported in browser code; assign through the array key instead', $this->peek());
         }
         if ($this->is('[') || $this->is(T_LIST)) {
-            throw $this->errorAt('Destructuring in foreach is not supported in browser code', $this->peek());
+            $tok = $this->next();
+            if ($tok['t'] === T_LIST) {
+                $this->expect('(', "'(' after list");
+            }
+            return $this->parseArrayLiteral($tok['t'] === T_LIST ? ')' : ']', $this->src($tok['p']));
         }
         $tok = $this->expect(T_VARIABLE, 'a $variable');
         return substr($tok['v'], 1);
@@ -555,9 +571,17 @@ final class Parser
                 $left = ['k' => 'assign', 'op' => $op, 'target' => $left, 'value' => $value, 'p' => $left['p']];
                 continue;
             }
+            if ($op === '=' && $left['k'] === 'arr') {
+                $this->i++;
+                if ($this->is('&')) {
+                    throw $this->errorAt('Assignment by reference (=&) is not supported in browser code', $this->peek());
+                }
+                $left = $this->destructure($left, $this->parseExpr(self::ASSIGN_BP));
+                continue;
+            }
             if (in_array($op, self::ASSIGN_OPS, true)) {
                 if ($left['k'] === 'arr') {
-                    throw $this->errorAt('Destructuring assignment ([$a, $b] = ...) is not supported in browser code', $tok);
+                    throw $this->errorAt("Destructuring takes '=', not '{$op}'", $tok);
                 }
                 throw $this->errorAt("Cannot assign to this expression", $tok);
             }
@@ -599,6 +623,45 @@ final class Parser
         }
 
         return $left;
+    }
+
+    /**
+     * [$a, 'k' => $b, [$c, $d]] = $value (and list(...) = $value), as a 'destructure' node: the value in a temporary,
+     * then one plain assignment for each target, of a 'pick' of the temporary (its item at that key), so the passes
+     * that look for assignments see these too. Items without a key take the keys 0, 1, 2...; an empty item skips one.
+     *
+     * @param array<string, mixed> $pattern an 'arr' node
+     * @param array<string, mixed> $value
+     * @return array<string, mixed>
+     */
+    private function destructure(array $pattern, array $value): array
+    {
+        $tmp = '__lynd' . ($this->destructures++);
+        $assigns = [];
+        $next = 0;
+        $keyed = null;
+        foreach ($pattern['items'] as $item) {
+            if ($item['spread']) {
+                throw new CompileError('Spread (...) is not allowed when destructuring', $item['x']['p']);
+            }
+            if ($keyed !== null && $keyed !== ($item['key'] !== null)) {
+                throw new CompileError('Cannot mix keyed and unkeyed items when destructuring', $item['x']['p']);
+            }
+            $keyed = $item['key'] !== null;
+            $key = $item['key'] ?? ['k' => 'num', 'v' => (string) $next++, 'p' => $item['x']['p']];
+            if ($item['x']['k'] === 'skip') {
+                continue;
+            }
+            $pick = ['k' => 'pick', 'tmp' => $tmp, 'key' => $key, 'p' => $item['x']['p']];
+            if ($item['x']['k'] === 'arr') {
+                $assigns[] = $this->destructure($item['x'], $pick);
+            } elseif (self::isLvalue($item['x'])) {
+                $assigns[] = ['k' => 'assign', 'op' => '=', 'target' => $item['x'], 'value' => $pick, 'p' => $item['x']['p']];
+            } else {
+                throw new CompileError('Only variables and array items can be assigned when destructuring', $item['x']['p']);
+            }
+        }
+        return ['k' => 'destructure', 'tmp' => $tmp, 'value' => $value, 'assigns' => $assigns, 'p' => $pattern['p']];
     }
 
     /** @param array<string, mixed> $node */
@@ -724,7 +787,13 @@ final class Parser
             return $this->parseArrayLiteral(')', $p);
         }
         if ($t === T_LIST) {
-            throw $this->errorAt('list() destructuring is not supported in browser code', $tok);
+            // list($a, $b) = ...: the same as [$a, $b] = ... (an 'arr' node is only ever assigned to when it isn't a value)
+            $this->expect('(', "'(' after list");
+            $pattern = $this->parseArrayLiteral(')', $p);
+            if (!$this->is('=')) {
+                throw $this->errorAt('list() can only be assigned to', $this->peek() ?? $tok);
+            }
+            return $pattern;
         }
         if ($t === T_ISSET) {
             $this->expect('(', "'(' after isset");
@@ -1031,7 +1100,10 @@ final class Parser
                     throw $this->error("Missing '{$closer}'", strlen($this->code));
                 }
                 if ($this->is(',')) {
-                    throw $this->errorAt('Empty array elements are not supported', $this->peek());
+                    // [, $b] = ...: a slot destructuring skips; in a value, an error (see the 'skip' node)
+                    $items[] = ['key' => null, 'x' => ['k' => 'skip', 'p' => $this->src($this->peek()['p'])], 'spread' => false];
+                    $this->i++;
+                    continue;
                 }
                 if ($this->is(T_ELLIPSIS)) {
                     $this->i++;

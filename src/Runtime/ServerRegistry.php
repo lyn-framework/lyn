@@ -256,7 +256,7 @@ final class ServerRegistry
 
         try {
             $result = self::dispatch($request->body);
-            $result['headers'] = [];
+            $result['headers'] ??= [];
             return $result;
         } finally {
             \Lyn\Service\Mesh::setCurrentHop($prevHop);
@@ -280,9 +280,9 @@ final class ServerRegistry
     public static function dispatch(string $rawBody): array
     {
         try {
-            $payload = json_decode($rawBody, true, 64, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
-        } catch (JsonException) {
-            return self::error(400, 'Invalid JSON in request body');
+            $payload = \Lyn\Http\Request::decodeJson($rawBody, JSON_BIGINT_AS_STRING);
+        } catch (RpcError $e) {
+            return self::error(400, $e->getMessage());
         }
         if (is_array($payload) && array_key_exists('batch', $payload)) {
             $calls = $payload['batch'];
@@ -376,8 +376,17 @@ final class ServerRegistry
         }
 
         try {
-            // Bad UTF-8 becomes U+FFFD, as the response encodes it (#24); what still fails is NAN, INF, recursion
-            json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
+            // Bad UTF-8 becomes U+FFFD, as the response encodes it (#24), and NAN and INF null, as JSON.stringify
+            // writes them; what still fails is a resource or recursion
+            try {
+                json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
+            } catch (JsonException $e) {
+                if ($e->getCode() !== JSON_ERROR_INF_OR_NAN) {
+                    throw $e;
+                }
+                $result = Json::finite($result);
+                json_encode($result, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
+            }
         } catch (JsonException $e) {
             self::log($e, $name);
             return self::error(500, self::isDebug()
@@ -457,6 +466,9 @@ final class ServerRegistry
         $response = self::error($e->status, $e->getMessage());
         if ($e->data !== null) {
             $response['body']['data'] = $e->data;
+        }
+        if ($e->headers !== []) {
+            $response['headers'] = $e->headers; // (a single call's: a batch answers 200 with each call's body)
         }
         return $response;
     }
@@ -596,9 +608,12 @@ final class ServerRegistry
         }
 
         $position = $param->getPosition() + 1;
+        // JSON's integers past PHP_INT_MAX are decoded as strings (never rounded): say so, not "string given"
+        $given = in_array('int', $names, true) && is_string($value) && preg_match('/^-?\d{19,}$/', $value) === 1
+            ? "the number {$value} given, which is outside an int's range (" . PHP_INT_MIN . ' to ' . PHP_INT_MAX . ')'
+            : get_debug_type($value) . ' given';
         throw new RpcError(
-            "{$fn}: argument #{$position} (\${$param->getName()}) must be of type " . implode('|', array_unique($names))
-            . ', ' . get_debug_type($value) . ' given'
+            "{$fn}: argument #{$position} (\${$param->getName()}) must be of type " . implode('|', array_unique($names)) . ', ' . $given
         );
     }
 

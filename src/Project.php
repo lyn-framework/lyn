@@ -678,7 +678,9 @@ final class Project implements SymbolSource
     /**
      * Every function reachable from the browser, with where it is declared and which handlers call it.
      *
-     * @return array<string, array{path: string, line: int, callers: list<string>}>
+     * why: for a function markup calls on the server, what the browser can't run in it
+     *
+     * @return array<string, array{path: string, line: int, callers: list<string>, why?: string}>
      */
     public function serverFunctions(): array
     {
@@ -694,6 +696,9 @@ final class Project implements SymbolSource
                 $out[$symbol->fqn] ??= ['path' => $this->display($symbol->path), 'line' => $this->lineOf($symbol), 'callers' => []];
                 foreach ($call['callers'] as $caller) {
                     $out[$symbol->fqn]['callers'][] = $caller;
+                }
+                if (isset($call['why'])) {
+                    $out[$symbol->fqn]['why'] = $call['why'];
                 }
             }
         }
@@ -1186,7 +1191,7 @@ final class Project implements SymbolSource
                 [$line] = CompileError::lineColumn($unit->source, $caller['offset']);
                 $callers[] = $this->display($caller['path']) . ':' . $line;
             }
-            $serverCalls[] = ['fqn' => $call['fqn'], 'callers' => array_values(array_unique($callers))];
+            $serverCalls[] = ['fqn' => $call['fqn'], 'callers' => array_values(array_unique($callers))] + (isset($call['why']) ? ['why' => $call['why']] : []);
         }
 
         return [

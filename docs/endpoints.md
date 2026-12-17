@@ -58,13 +58,31 @@ A route on a function with a lowercase name is an endpoint; on a component (capi
 - **A bad request is a 400**, with a message that says what is wrong: `{"error": "Query parameter 'principal'
   must be a number"}`, `{"error": "Missing \"amount\" in the request body"}`. A body key that is not a
   parameter is refused too. A path value of the wrong type (`/api/v1/loans/abc` for `int $id`) matches no
-  endpoint, as with pages.
+  endpoint, as with pages. Text that isn't valid UTF-8 (`?q=%C0%AF`) is a 400 too: `{"error": "Query parameter
+  'q' is not valid UTF-8"}`, and likewise for path parameters and form fields.
+- **JSON bodies nest at most 64 levels** (`Request::JSON_MAX_DEPTH`), here, in server function calls and in
+  `Request::json()`. A body that isn't JSON, nests deeper, or holds half of a UTF-16 surrogate pair on its own
+  is a 400 that says which: `{"error": "Invalid JSON in request body: it nests deeper than 64 levels"}`.
+  `Request::json()` throws that error (an `RpcError` with status 400), and returns `null` only for an empty
+  body or one that is a scalar:
+
+  ```php
+  #[Route('/api/notes', method: 'POST')]
+  function add_note(Request $req): array
+  {
+      $data = $req->json() ?? [];   // invalid JSON never gets here: the client gets the 400
+      return ['saved' => trim((string) ($data['text'] ?? ''))];
+  }
+  ```
+- **A JSON integer past `PHP_INT_MAX`** is never rounded: an `int` parameter refuses it with a 400 that says it
+  is outside an int's range.
 - **`POST`, `PUT` and `PATCH` take JSON only**, sent with `Content-Type: application/json` (or another
   `+json` type); anything else is a 415. Browsers can't send that from another site without asking first, so
   a form on another site can't post JSON to your endpoints. Bodies are limited like server function calls
   (1 MB by default, `ServerRegistry::configure(maxBodyBytes: ...)`).
 - **An endpoint with a `Lyn\Http\Request` or `Lyn\Http\UploadedFile` parameter** also takes other bodies: forms,
-  [uploads](uploads-and-storage.md) (`multipart/form-data`, up to 50 MB) and text. A form on another site can
+  [uploads](uploads-and-storage.md) (`multipart/form-data`, up to 50 MB, within PHP's own `upload_max_filesize`
+  and `post_max_size`, see [Uploads](uploads-and-storage.md#how-large-a-file-can-be)) and text. A form on another site can
   send those, with your visitor's cookies, so they are taken only from your own site: a browser request whose
   `Sec-Fetch-Site` isn't `same-origin` (or `none`), or whose `Origin` isn't the `Host` it was sent to, is a
   `403`, as for server functions. Requests without these headers (`curl`, another server) aren't browsers
@@ -77,7 +95,7 @@ A route on a function with a lowercase name is an endpoint; on a component (capi
 
 | The function | The response |
 | --- | --- |
-| returns an array, a string, a number or a boolean | `200`, the value as JSON |
+| returns an array, a string, a number or a boolean | `200`, the value as JSON (`NAN` and `INF` as `null`, as JavaScript's `JSON.stringify` writes them; invalid UTF-8 as U+FFFD) |
 | returns `null` (or is `void`) | `204 No Content` |
 | returns a `Lyn\Http\Response` | that response, built with one of the helpers below |
 | throws `RpcError($message, $status, data: ...)` | that status, with `{"error": $message}` and `"data"` if given |
@@ -96,7 +114,7 @@ The helpers take the body first. The constructor takes the status first, `new Re
 $headers, string $body)`, and sets no content type.
 
 JSON responses have `Cache-Control: no-store`. A method the URL doesn't answer is a `405` with an `Allow`
-header, and `OPTIONS` lists the methods. Exceptions go through the same exception mapper and logger as server
+header (a `GET` too, on a URL with only a `POST` endpoint and no page), and `OPTIONS` lists the methods. Exceptions go through the same exception mapper and logger as server
 functions (`ServerRegistry::configure(exceptionMapper: ..., logger: ...)`); in Laravel, `abort(404)`,
 validation errors, `authorize()` and missing models become the matching 4xx.
 

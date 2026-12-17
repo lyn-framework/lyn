@@ -22,12 +22,14 @@ class RpcError extends RuntimeException
 {
     /**
      * @param array<array-key, mixed>|null $data sent to the browser as-is (must be JSON-encodable)
+     * @param array<string, string> $headers HTTP headers of the response (a 429's Retry-After)
      */
     public function __construct(
         string $message,
         public readonly int $status = 400,
         ?Throwable $previous = null,
         public readonly ?array $data = null,
+        public readonly array $headers = [],
     ) {
         if ($status < 400 || $status > 599) {
             throw new \InvalidArgumentException('RpcError status must be an HTTP error code (400-599)');

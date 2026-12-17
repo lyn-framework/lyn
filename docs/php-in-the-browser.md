@@ -1,9 +1,18 @@
 # PHP in the browser
 
 Handlers and markup that depend on state are compiled to JavaScript, with a small runtime that keeps PHP's
-behaviour: `"5" + 1` is `6`, `"a" . 1` is `"a1"`, `0 == "a"` is `false`, `"0"` is falsy, arrays are values, and
-`foreach`, `match`, `switch`, `??`, `?:`, `isset`, `empty`, closures and string interpolation work as in
-PHP. Arrays keep their keys in the order they were added, integer or not (`['b' => 1, 10 => 2, 2 => 3]` loops
+behaviour: `"5" + 1` is `6`, `"a" . 1` is `"a1"`, `0 == "a"` is `false`, `"0"` is falsy, `7.5 % 2` is `1`,
+`$s = 'a9'; $s++` makes `'b0'`, arrays are values, and `foreach`, `match`, `switch`, `??`, `?:`, `isset`,
+`empty`, closures, string interpolation, spreading (`[...$a, $x]`, also of an array that isn't a list) and
+destructuring work as in PHP:
+
+```php
+[$a, $b] = [$b, $a];                              // swap
+['name' => $name, 'tags' => [$first]] = $row;     // by key, nested
+foreach ($pairs as [$label, $count]) { ... }      // in foreach
+list(, $second) = $parts;                         // skip an element
+```
+ Arrays keep their keys in the order they were added, integer or not (`['b' => 1, 10 => 2, 2 => 3]` loops
 as b, 10, 2, as in PHP, though a JavaScript object would list 2 and 10 first), cast keys as PHP does (`'1'` is
 the key `1`, `'01'` stays a string), and give `$a[] = ...` the key PHP would, after an `unset()` too.
 `tests/ParityTest.php` runs about 250 expressions and statement blocks through both PHP and Node, listing
@@ -17,7 +26,7 @@ These PHP functions are available in the browser:
 > array_slice, array_sum, array_unique, array_unshift, array_values, boolval, ceil, count, explode, floatval,
 > floor, fmod, htmlspecialchars, http_build_query, implode, in_array, intdiv, intval, is_array, is_bool,
 > is_float, is_int, is_integer, is_null, is_numeric, is_scalar, is_string, join, json_decode, json_encode,
-> key_exists, lcfirst, ltrim, max, mb_strlen, mb_strpos, mb_strtolower, mb_strtoupper, mb_substr, min, mt_rand,
+> key_exists, lcfirst, ltrim, max, mb_str_split, mb_strlen, mb_strpos, mb_strtolower, mb_strtoupper, mb_substr, min, mt_rand,
 > nl2br, number_format, pi, pow, rand, random_int, range, rawurlencode, round, rsort, rtrim, sizeof, sort,
 > sprintf, sqrt, str_contains, str_ends_with, str_pad, str_repeat, str_replace, str_split, str_starts_with,
 > strcasecmp, strcmp, stripos, strlen, strpos, strrev, strtolower, strtoupper, strval, substr, substr_count,
@@ -28,11 +37,17 @@ so they're sent with the page's component code rather than in `lyn.js`. A page t
 `number_format()` gets that function (about 0.4 KB) and nothing else from this list. The rest of the runtime
 works the same way (see [What a page downloads](#what-a-page-downloads)).
 
-Your own functions (from any file of the project) run in the browser too when their bodies only use these. One
-that uses anything else (a database call, `date()`, a class) runs on the server: markup that updates in the
-browser asks the server for its value, and an event handler calls it there (see
-[Functions the browser can't run](components.md#functions-the-browser-cant-run)). Only a PHP function from
-outside this list, called straight from markup, is a compile error: call it from a function of your own.
+Your own functions (from any file of the project), called from markup that updates in the browser, run in the
+browser too when their bodies only use these. One that uses anything else (a database call, `date()`, a class)
+runs on the server, and the markup asks the server for its value (see
+[Functions the browser can't run](components.md#functions-the-browser-cant-run)). `lyn list` lists such
+functions with the reason: `on the server, as the browser can't run it: PHP's serialize() is not available in
+the browser.` A function an event handler calls always runs on the server, whatever its body: the handler waits
+for its result (see [Limits](limits.md)). Only a PHP function from outside this list, called straight from
+markup, is a compile error: call it from a function of your own.
+
+Where the browser can't match PHP (integers past 2^53, whole-number floats, `substr` counting UTF-16 units),
+[Limits](limits.md) lists the differences.
 
 Handlers can also use browser APIs directly: `e.target.value`, `e.preventDefault()`, `alert()`, `setTimeout()`,
 `fetch()`, `localStorage` and similar. The rule for dots and arrows:

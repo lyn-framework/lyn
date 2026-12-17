@@ -27,7 +27,7 @@ final class CompileSession
     /** @var array<string, true> */
     public array $compiling = [];
 
-    /** @var array<string, true> lowercase FQNs of functions that can't be compiled to JS: markup calls them on the server */
+    /** @var array<string, string> lowercase FQNs of functions that can't be compiled to JS (markup calls them on the server) => why */
     public array $serverOnly = [];
 
     /** @var array<string, ClientEnv> */
@@ -82,9 +82,13 @@ final class CompileSession
         $key = $fn->key();
         $this->serverCalls[$key] ??= ['fqn' => $fn->fqn, 'path' => $fn->path, 'callers' => []];
         $this->serverCalls[$key]['callers'][] = ['path' => $callerPath, 'offset' => $callerOffset];
+        // Markup calls it there because the browser can't run it: lyn list says why
+        if (isset($this->serverOnly[$key])) {
+            $this->serverCalls[$key]['why'] = $this->serverOnly[$key];
+        }
     }
 
-    /** @return array<string, array{fqn: string, path: string, callers: list<array{path: string, offset: int}>}> */
+    /** @return array<string, array{fqn: string, path: string, callers: list<array{path: string, offset: int}>, why?: string}> */
     public function serverCalls(): array
     {
         return $this->serverCalls;

@@ -1,5 +1,5 @@
 /*
- * Lyn runtime module: call. [$data, $status, $error, $loading, $run] = call(...) wraps external HTTP
+ * Lyn runtime module: call. [$data, $status, $error, $loading, $run, $progress, $errorData] = call(...) wraps external HTTP
  * fetches, browser Promise APIs, and server functions with reactive data, status, error, and loading
  * variables, latest-wins race protection, and AbortController cleanup when the island leaves the page.
  * Bundled only on pages that use call() (0 bytes on pages that don't).
@@ -15,18 +15,27 @@ __lyn.extend('call', ({ php, report }) => {
     const text = await res.text();
     if (!res.ok) {
       let msg = 'HTTP ' + res.status;
+      // What the server said beyond the message: its "data" (a 422's {"errors": {...}} per field), or its "errors"
+      let data = null;
       if (text) {
         if (isJson) {
           try {
             const parsed = php.parseJson(text);
             if (parsed && typeof parsed.error === 'string') msg = parsed.error;
             else if (parsed && typeof parsed.message === 'string') msg = parsed.message;
+            if (parsed && typeof parsed === 'object') {
+              if (parsed.data !== undefined && parsed.data !== null) data = parsed.data;
+              else if (parsed.errors !== undefined && parsed.errors !== null) data = { errors: parsed.errors };
+            }
           } catch (_) { /* keep HTTP status */ }
         } else {
           msg = text.slice(0, 200);
         }
       }
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     if (res.status === 204 || text === '') return null;
     return isJson ? php.parseJson(text) : text;
@@ -103,6 +112,7 @@ __lyn.extend('call', ({ php, report }) => {
         setVar('loading', true);
         setVar('status', 'loading');
         setVar('error', null);
+        setVar('errorData', null);
         setVar('progress', 0);
 
         try {
@@ -155,6 +165,8 @@ __lyn.extend('call', ({ php, report }) => {
           const msg = err && typeof err.message === 'string' && err.message !== '' ? err.message : String(err);
           setVar('status', 'error');
           setVar('error', msg);
+          // (a server function's RpcError data, or a URL's response data: what to show per field)
+          setVar('errorData', err && err.data !== undefined ? err.data : null);
           setVar('loading', false);
           report(err, compName, 'call()');
           return null;

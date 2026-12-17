@@ -79,6 +79,22 @@ For multi-file inputs (`photos[]`), inject `Request $req` and call `$req->files(
   would run. To give uploads public URLs, configure a `LocalDisk` whose folder your web server serves
   without running PHP in it, or send files from an endpoint after checking who asks.
 
+### How large a file can be
+
+Lyn takes multipart bodies of up to 50 MB, but PHP drops a `POST` upload larger than php.ini's
+`upload_max_filesize` (2 MB by default) before Lyn sees it, and a body larger than `post_max_size` (8 MB) is
+dropped whole. Raise both for larger files, in php.ini or on the command line
+(`php -d upload_max_filesize=20M -d post_max_size=21M ...`). A file PHP dropped fails `validate()` with a
+message that says so:
+
+```php
+// With upload_max_filesize=2M, a 3 MB file:
+$file->validate(maxBytes: 10_000_000);
+// "File exceeds the server's maximum upload size (2M, upload_max_filesize in php.ini)."
+$file->validate(maxBytes: 1_048_576);
+// "File exceeds maximum allowed size of 1 MB." (as for a 1.5 MB file PHP let through)
+```
+
 ## Local & S3 / R2 / MinIO Storage
 
 ```php

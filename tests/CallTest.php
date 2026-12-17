@@ -101,8 +101,8 @@ final class CallTest
                 => 'call() can only be used as [$data, $status, $error, $loading, $run] = call(...)',
             "function C(): mixed { [] = call('/x'); return <p>x</p>; }"
                 => 'call() needs at least one destructured variable',
-            "function C(): mixed { [\$a, \$b, \$c, \$d, \$e, \$f, \$g] = call('/x'); return <p>{\$a}</p>; }"
-                => 'call() returns at most 6 values',
+            "function C(): mixed { [\$a, \$b, \$c, \$d, \$e, \$f, \$g, \$h] = call('/x'); return <p>{\$a}</p>; }"
+                => 'call() returns at most 7 values',
             "function C(): mixed { ['k' => \$a] = call('/x'); return <p>{\$a}</p>; }"
                 => 'call() destructuring expects variable names',
             "function C(): mixed { [\$a, \$a] = call('/x'); return <p>{\$a}</p>; }"
@@ -170,8 +170,8 @@ final class CallTest
                         credentials: 'include',
                     );
 
-                    // 2. Lazy POST URL (default lazy for POST)
-                    [$created, $cStatus, $cErr, $cLoad, $createPost] = call(
+                    // 2. Lazy POST URL (default lazy for POST); the 7th value is what a failed response carries
+                    [$created, $cStatus, $cErr, $cLoad, $createPost, , $cErrData] = call(
                         'https://ext.test/posts',
                         method: 'POST',
                         headers: ['X-Token' => $token],
@@ -210,6 +210,7 @@ final class CallTest
                         <p class="path">{$path}</p>
                         <p class="users">{$uStatus}|{$uLoad ? '1' : '0'}|{$uErr ?? ''}|{json_encode($users)}</p>
                         <p class="created">{$cStatus}|{$cLoad ? '1' : '0'}|{$cErr ?? ''}|{json_encode($created)}</p>
+                        <p class="created-data">{json_encode($cErrData)}</p>
                         <p class="custom">{$fStatus}|{$fErr ?? ''}|{json_encode($custom)}</p>
                         <p class="clip">{$clStatus}|{$clErr ?? ''}|{$clip ?? ''}</p>
                         <p class="saved">{$sStatus}|{$sErr ?? ''}|{json_encode($saved)}</p>
@@ -225,6 +226,8 @@ final class CallTest
                         <button class="err-net" onClick={() => $reloadUsers('https://ext.test/err-net')}>en</button>
 
                         <button class="post-obj" onClick={() => $createPost(['title' => 'Hi'])}>post</button>
+                        <button class="post-422" onClick={() => $createPost('https://ext.test/invalid', ['title' => ''])}>422</button>
+                        <button class="post-errors" onClick={() => $createPost('https://ext.test/invalid-errors', ['title' => ''])}>errors</button>
                         <button class="post-raw" onClick={() => $createPost('https://ext.test/raw', 'raw-body')}>raw</button>
                         <button class="run-custom" onClick={$runCustom}>custom</button>
                         <button class="run-clip" onClick={$readClip}>clip</button>
@@ -310,6 +313,8 @@ final class CallTest
               if (s.endsWith('/err-text')) return Promise.resolve(mk(403, 'Forbidden text', 'text/plain'));
               if (s.endsWith('/err-net')) return Promise.reject('offline');
               if (s.endsWith('/posts')) return Promise.resolve(mk(201, JSON.stringify({ id: 9, got: JSON.parse(opts.body) }), 'application/json'));
+              if (s.endsWith('/invalid')) return Promise.resolve(mk(422, '{"error":"Validation failed","data":{"errors":{"title":["The title field is required."]}}}', 'application/json'));
+              if (s.endsWith('/invalid-errors')) return Promise.resolve(mk(422, '{"message":"Invalid","errors":{"title":["Required"]}}', 'application/json'));
               if (s.endsWith('/raw')) return Promise.resolve(mk(200, JSON.stringify({ raw: opts.body }), 'application/json'));
               if (s.endsWith('/custom')) return Promise.resolve(mk(200, '{"custom":true}', 'application/json'));
               if (s.includes('/slow')) {
@@ -381,6 +386,19 @@ final class CallTest
               click('button[class="post-raw"]');
               await settle(20);
               assert.strictEqual(txt('p[class="created"]'), 'success|0||{"raw":"raw-body"}');
+              assert.strictEqual(txt('p[class="created-data"]'), 'null');
+
+              // A failed response's data (a 422's errors per field) in the 7th value; reset by the next call
+              click('button[class="post-422"]');
+              await settle(20);
+              assert.strictEqual(txt('p[class="created"]'), 'error|0|Validation failed|{"raw":"raw-body"}');
+              assert.strictEqual(txt('p[class="created-data"]'), '{"errors":{"title":["The title field is required."]}}');
+              click('button[class="post-errors"]');
+              await settle(20);
+              assert.strictEqual(txt('p[class="created-data"]'), '{"errors":{"title":["Required"]}}', 'or its "errors"');
+              click('button[class="post-raw"]');
+              await settle(20);
+              assert.strictEqual(txt('p[class="created-data"]'), 'null', 'a call that succeeds clears it');
 
               // 5. Callbacks: fetch(), navigator.clipboard (plus non-abortable race), and Lyn server function
               click('button[class="run-custom"]');

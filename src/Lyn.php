@@ -22,6 +22,22 @@ final class Lyn
     private static array $loadedFiles = [];
 
     /**
+     * This copy of Lyn's version (`lyn --version`): Composer's, when it installed the package, else the one
+     * llms.txt names (a checkout), else "unknown".
+     */
+    public static function version(): string
+    {
+        if (class_exists(\Composer\InstalledVersions::class) && \Composer\InstalledVersions::isInstalled('lynjsx/lyn-php')) {
+            $version = \Composer\InstalledVersions::getPrettyVersion('lynjsx/lyn-php');
+            if (is_string($version) && $version !== '') {
+                return $version;
+            }
+        }
+        $llms = @file_get_contents(dirname(__DIR__) . '/llms.txt', false, null, 0, 200);
+        return is_string($llms) && preg_match('/\bv(\d+\.\d+\.\d+[\w.-]*)/', $llms, $m) === 1 ? 'v' . $m[1] : 'unknown';
+    }
+
+    /**
      * @throws CompileError
      */
     public static function compileSource(string $source, ?string $path = null): CompiledFile

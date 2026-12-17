@@ -395,7 +395,7 @@ PHP;
         Assert::contains('$__pe->reactiveText(0', $compiled->phpCode);
         Assert::contains('$__pe->reactiveText(1', $compiled->phpCode);
         Assert::contains("window.__lyn.register(\"Counter\"", $compiled->jsCode);
-        Assert::contains("s.count++", $compiled->jsCode);
+        Assert::contains("s.count = __pe.php.inc(s.count)", $compiled->jsCode, "++ as PHP counts: null, strings");
         Assert::contains("0: (s, p) => (s.count)", $compiled->jsCode);
         Assert::contains("1: (s, p) => ((s.count * 2))", $compiled->jsCode);
         Assert::contains("attr: \"disabled\"", $compiled->jsCode);

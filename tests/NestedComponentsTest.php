@@ -271,10 +271,19 @@ PHP;
         $context->state('v', new class () implements \JsonSerializable {
             public function jsonSerialize(): mixed
             {
-                return INF;
+                return fopen('php://memory', 'r');
             }
         });
         Assert::throws(static fn () => $context->wrapOutput(new \Lyn\Runtime\RawHtml('<i></i>')), "<Odd>: its state can't be encoded as JSON");
+        // INF (and NAN) are null, as JSON.stringify writes them
+        $context = new \Lyn\Runtime\ComponentContext('Odd', 'pe-2', plain: true);
+        $context->state('v', new class () implements \JsonSerializable {
+            public function jsonSerialize(): mixed
+            {
+                return [INF, 2];
+            }
+        });
+        Assert::contains('data-pe-s="{&quot;v&quot;:[null,2]}"', (string) $context->wrapOutput(new \Lyn\Runtime\RawHtml('<i></i>')));
 
         ComponentRegistry::resetRenderSession();
         $html = (string) ComponentRegistry::render('Nested\Switcher');

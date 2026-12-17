@@ -1055,13 +1055,39 @@ final class Emitter
             case 'incdec':
                 $this->rowImpure();
                 $target = $this->target($n['x'], $scope, $n['op'] === '++' ? 'increment' : 'decrement');
-                $js = $n['prefix'] ? $n['op'] . $target : $target . $n['op'];
-                return [$stmt ? $js : '(' . $js . ')', 'num'];
+                // As PHP counts: null++ is 1, 'a9'++ is 'b0' (JS gives NaN). The target is read again to write it, so
+                // one with a call or another increment inside ($a[f()]++) keeps JS's operator, which reads it once
+                if (preg_match('/\(|\+\+|--|=/', $target)) {
+                    $js = $n['prefix'] ? $n['op'] . $target : $target . $n['op'];
+                    return [$stmt ? $js : '(' . $js . ')', 'num'];
+                }
+                // $items['k']++ as a statement: an assignment, so a key the array doesn't have yet is added as PHP adds it
+                if ($stmt && $n['x']['k'] === 'idx' && $n['x']['index'] !== null) {
+                    $one = ['k' => 'num', 'v' => '1', 'p' => $n['p']];
+                    return $this->assign(['k' => 'assign', 'op' => $n['op'], 'target' => $n['x'], 'value' => $one, 'p' => $n['p']], $scope, true);
+                }
+                $step = '__pe.php.' . ($n['op'] === '++' ? 'inc' : 'dec') . "({$target})";
+                if ($stmt || $n['prefix']) {
+                    return [$stmt ? "{$target} = {$step}" : "({$target} = {$step})", 'any'];
+                }
+                return ["__pe.php.post({$target}, {$target} = {$step})", 'any'];
             case 'bin':
                 return $this->binary($n, $scope);
             case 'assign':
                 $this->rowImpure();
                 return $this->assign($n, $scope, $stmt);
+            case 'destructure':
+                // [$a, $b] = $value: the value once (so [$a, $b] = [$b, $a] swaps), then each target's assignment
+                $this->rowImpure();
+                [$value] = $this->expr($n['value'], $scope);
+                $lines = array_map(fn (array $a): string => $this->expr($a, $scope, stmt: true)[0] . ';', $n['assigns']);
+                return ["(({$n['tmp']}) => { " . implode(' ', $lines) . " return {$n['tmp']}; })({$value})", 'any'];
+            case 'pick':
+                // An item destructuring reads: null when the array doesn't have it, as in PHP (which warns)
+                [$key] = $this->expr($n['key'], $scope);
+                return ["(__pe.php.at({$n['tmp']}, {$key}) ?? null)", 'any'];
+            case 'skip':
+                throw new CompileError('Empty array elements are not supported', $n['p']);
             case 'tern':
                 $c = $this->cond($n['c'], $scope);
                 [$t, $tt] = $this->expr($n['t'], $scope);
@@ -1105,9 +1131,11 @@ final class Emitter
     /** @param array<string, mixed> $n */
     private function arrayLiteral(array $n, Scope $scope): string
     {
+        // A spread item is an array with keys too: [...$filtered] renumbers a list with gaps, and a JS spread of
+        // a PHP array that isn't a list (an object here) would throw
         $isMap = false;
         foreach ($n['items'] as $item) {
-            if ($item['key'] !== null) {
+            if ($item['key'] !== null || $item['spread']) {
                 $isMap = true;
                 break;
             }
@@ -1505,7 +1533,7 @@ final class Emitter
 
         // $local['key'] = ... on a function's own array: through php.put, which turns a list given a key a list
         // can't hold (a string, or past its end) into a map, as PHP does. State does this in its proxy.
-        if ($stmt && $targetNode['k'] === 'idx' && in_array($op, ['=', '??=', '.=', '+='], true)) {
+        if ($stmt && $targetNode['k'] === 'idx' && in_array($op, ['=', '??=', '.=', '+=', '++', '--'], true)) {
             $keys = [];
             $root = $targetNode;
             while ($root['k'] === 'idx' && $root['index'] !== null) {
@@ -1526,6 +1554,8 @@ final class Emitter
                         '??=' => $this->copied($value, $vType, $n['value'], $scope),
                         '.=' => "(__pe.php.strval({$target}) + " . $this->toStr($value, $vType) . ')',
                         '+=' => "__pe.php.add({$target}, {$value})",
+                        '++' => "__pe.php.inc({$target})",
+                        '--' => "__pe.php.dec({$target})",
                     };
                     $js = "{$base} = __pe.php.put({$base}, {$keysJs}, {$item}" . ($op === '??=' ? ', true' : '') . ')';
                     return [$js, $op === '=' ? $vType : ($op === '.=' ? 'str' : 'any')];
@@ -1542,6 +1572,9 @@ final class Emitter
             '=' => "{$target} = " . ($stmt && $this->lastUse($n['value'], $scope) ? $value : $this->copied($value, $vType, $n['value'], $scope)),
             '.=' => "{$target} = (__pe.php.strval({$target}) + " . $this->toStr($value, $vType) . ')',
             '+=' => "{$target} = __pe.php.add({$target}, {$value})",
+            '%=' => "{$target} = __pe.php.mod({$target}, {$value})",
+            '++' => "{$target} = __pe.php.inc({$target})",
+            '--' => "{$target} = __pe.php.dec({$target})",
             '??=' => "{$target} ??= {$value}",
             default => "{$target} {$op} {$value}",
         };
@@ -1613,10 +1646,11 @@ final class Emitter
                     return ["({$l} + {$r})", 'num'];
                 }
                 return ["__pe.php.add({$l}, {$r})", $lt === 'arr' || $rt === 'arr' ? 'arr' : 'num'];
+            case '%':
+                return ["__pe.php.mod({$l}, {$r})", 'num'];
             case '-':
             case '*':
             case '/':
-            case '%':
             case '**':
             case '&':
             case '|':

@@ -65,8 +65,8 @@ final class Endpoints
         }
         $wanted = $method === 'HEAD' ? 'GET' : $method;
         if (!isset($matches[$wanted])) {
-            if ($wanted === 'GET') {
-                return null; // a page may have this URL
+            if ($wanted === 'GET' && $routes->match($path, $query) !== null) {
+                return null; // a page has this URL
             }
             $allow = array_keys($matches);
             if (!isset($matches['GET']) && $routes->match($path, $query) !== null) {
@@ -94,6 +94,22 @@ final class Endpoints
         return $method === 'HEAD' ? new Response($response->status, $response->headers, '') : $response;
     }
 
+    /** Whether $value (a string, or an array of them, keys too) is valid UTF-8. */
+    private static function isUtf8(mixed $value): bool
+    {
+        if (is_string($value)) {
+            return preg_match('//u', $value) === 1;
+        }
+        if (is_array($value)) {
+            foreach ($value as $k => $v) {
+                if (!self::isUtf8((string) $k) || !self::isUtf8($v)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /**
      * @param array<string, mixed> $args from the path
      * @param array<string, mixed> $query
@@ -118,6 +134,16 @@ final class Endpoints
             $_FILES !== [] ? Request::normalizePhpFiles($_FILES) : $request->files,
             $_POST !== [] ? $_POST : $request->form,
         );
+
+        // Text that isn't UTF-8 (?q=%C0%AF) is refused here, with the parameter it came in: passed on, it would
+        // fail later, where the response is encoded as JSON, as a 500
+        foreach (['Path parameter' => array_intersect_key($args, $fromPath), 'Query parameter' => $query, 'Form field' => $req->form] as $what => $values) {
+            foreach ($values as $name => $value) {
+                if (!self::isUtf8($value)) {
+                    return self::error(400, "{$what} '{$name}' is not valid UTF-8");
+                }
+            }
+        }
 
         if ($endpoint->takesBody()) {
             $contentType = strtolower(trim(explode(';', $headers['content-type'] ?? '')[0]));
@@ -154,9 +180,9 @@ final class Endpoints
                 $data = $req->form;
             } elseif ($isJson && trim($body) !== '') {
                 try {
-                    $data = json_decode($body, true, 64, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
-                } catch (JsonException) {
-                    return self::error(400, 'Invalid JSON in request body');
+                    $data = Request::decodeJson($body, JSON_BIGINT_AS_STRING);
+                } catch (RpcError $e) {
+                    return self::error(400, $e->getMessage());
                 }
                 if (!is_array($data) || ($data !== [] && array_is_list($data))) {
                     return self::error(400, 'The body must be a JSON object whose keys are the parameters');

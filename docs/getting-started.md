@@ -17,13 +17,13 @@ example, the buttons under the sign-in form sign in as each demo member (the pas
 
 ## Your first project
 
-Lyn isn't on Packagist yet, so tell Composer where it is first:
+Install Lyn from Packagist:
 
 ```bash
 mkdir hello && cd hello
-composer config repositories.lyn vcs https://github.com/lynjsx/lyn-php
-composer require lyn/lyn:^0.3
+composer require lynjsx/lyn-php
 ```
+
 
 Then add a `lyn.json` that says where your components are and which namespace that folder has:
 

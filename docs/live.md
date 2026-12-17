@@ -31,13 +31,11 @@ namespace App\Ui\Pages;
 
 use Lyn\Db\Db;
 
-#[Server]
 function list_orders(): array
 {
     return Db::table('orders')->orderBy('id', 'desc')->limit(20)->get();
 }
 
-#[Server]
 function get_order(int $id): ?array
 {
     return Db::table('orders')->where('id', $id)->first();

@@ -230,12 +230,15 @@ PHP;
         $log = tempnam(sys_get_temp_dir(), 'lyn_srt_log_');
         $oldLog = ini_set('error_log', $log);
         try {
-            ServerRegistry::register('srt_nan', static fn (): float => NAN);
-            $res = ServerRegistry::dispatch('{"fn":"srt_nan"}');
-            Assert::same(['status' => 500, 'body' => ['ok' => false, 'error' => 'Server function srt_nan() failed']], $res);
-            Assert::contains('[lyn] Server function srt_nan() threw JsonException', (string) file_get_contents($log), 'errors go to the error log without a logger');
+            // (NAN and INF are null, as JSON.stringify writes them)
+            ServerRegistry::register('srt_nan', static fn (): array => [NAN, 1.5, ['x' => -INF]]);
+            Assert::same(['status' => 200, 'body' => ['ok' => true, 'result' => [null, 1.5, ['x' => null]]]], ServerRegistry::dispatch('{"fn":"srt_nan"}'));
+            ServerRegistry::register('srt_res', static fn (): mixed => fopen('php://memory', 'r'));
+            $res = ServerRegistry::dispatch('{"fn":"srt_res"}');
+            Assert::same(['status' => 500, 'body' => ['ok' => false, 'error' => 'Server function srt_res() failed']], $res);
+            Assert::contains('[lyn] Server function srt_res() threw JsonException', (string) file_get_contents($log), 'errors go to the error log without a logger');
             ServerRegistry::configure(debug: true);
-            Assert::contains("The return value of srt_nan() can't be encoded as JSON", ServerRegistry::dispatch('{"fn":"srt_nan"}')['body']['error']);
+            Assert::contains("The return value of srt_res() can't be encoded as JSON", ServerRegistry::dispatch('{"fn":"srt_res"}')['body']['error']);
 
             // A project that fails to load the function's file
             Loader::use(new class () implements SymbolSource {
@@ -350,7 +353,7 @@ PHP;
         Assert::throws(fn () => $render('SrtShow', ['content' => new RawHtml('<b>')]), '$content contains rendered markup');
         Assert::throws(fn () => $render('SrtShow', ['content' => new Handler('pe-1', 0)]), '$content is an event handler passed in as a prop');
         Assert::throws(fn () => $render('SrtShow', ['content' => static fn () => 1]), '$content is a function');
-        Assert::throws(fn () => $render('SrtShow', ['content' => INF]), '$content is INF or NAN');
+        Assert::contains('[1.5,null,null]', $render('SrtShow', ['content' => [1.5, INF, NAN]]), 'INF and NAN reach the browser as null, as JSON.stringify writes them');
         $deep = 'bottom';
         for ($i = 0; $i < 70; $i++) {
             $deep = [$deep];
@@ -390,7 +393,7 @@ PHP;
             $html = Lyn::renderPage($file, 'SrtInlinePage', title: 'A & B', inlineRuntime: true, runtimeParts: ['nav']);
             Assert::contains('<title>A &amp; B</title>', $html);
             Assert::contains("<script data-lyn-runtime>\n" . \Lyn\Runtime\BrowserRuntime::source() . "\n" . \Lyn\Runtime\BrowserRuntime::source('nav'), $html, 'the core and its parts, inline');
-            Assert::contains("<script data-lyn-components>\nwindow.__lyn&&window.__lyn.register(\"SrtInlinePage\"", $html, 'the components that rendered, inline');
+            Assert::contains("<script data-lyn-components>\nwindow.__lyn&&window.__lyn.guard(\"SrtInlinePage\",()=>{window.__lyn.register(\"SrtInlinePage\"", $html, 'the components that rendered, inline, each in lyn.guard()');
 
             $html = Lyn::renderPage($file, 'SrtInlinePage', runtimePath: '/lyn.js?v=1', runtimeParts: ['nav']);
             Assert::contains('<script data-lyn-runtime src="/lyn.js?v=1&amp;part=nav"></script>', $html);
