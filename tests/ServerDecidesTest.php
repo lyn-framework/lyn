@@ -349,28 +349,44 @@ PHP;
             '$v = "no"; if ($n > 0 and $admin) { $v = $secret; }',
             '$show = $n > 0; if (!$admin) { $show = false; } if (!$show) { return <p onClick={() => $n++}>no</p>; } return <p onClick={() => $n++}>{$secret}</p>;',
         ];
+        // The same question twice: past `$n > 0 && !$admin`, `$n > 0` is for admins only
+        $denied = '{ return <p onClick={() => $n++}>denied</p>; }';
+        $twice = [
+            '$v = "no"; if ($n > 0 && !$admin) ' . $denied . ' if ($n > 0) { return <p onClick={() => $n++}>{$secret}</p>; }',
+            '$v = "no"; if ($n > 0 && !$admin) { $v = "denied"; } elseif ($n > 0) { $v = $secret; }',
+            '$v = "no"; if ($n > 0) { if (!$admin) ' . $denied . ' } if ($n > 0) { $v = $secret; }',
+            '$open = $n > 0; $v = "no"; if ($open && !$admin) { $v = "denied"; } elseif ($n > 0) { $v = $secret; }',
+            '$v = "no"; if ($n === 0) { $v = "no"; } elseif (!$admin) { $v = "denied"; } else { $v = $secret; }',
+            '$v = "no"; if ($n !== 0 && !$admin) { $v = "denied"; } elseif (!($n === 0)) { $v = $secret; }',
+            '$l = str_repeat("x", $n); $v = "no"; if (strlen($l) > 0 && !$admin) { $v = "denied"; } elseif (strlen($l) > 0) { $v = $secret; }',
+        ];
         $dir = sys_get_temp_dir() . '/lyn_sf_' . bin2hex(random_bytes(4));
         mkdir($dir);
         try {
             $src = "<?php\n";
-            foreach ($forms as $i => $body) {
+            foreach ([...$forms, ...$twice] as $i => $body) {
                 $src .= "function Sf{$i}(bool \$admin) { \$n = state(0); \$secret = strrev('TERCESPOT'); {$body} return <p onClick={() => \$n++}>{\$v}</p>; }\n";
             }
             // A condition isn't asked before the one that guards it, also when the browser needs both answers
             $src .= 'function SfOrder(?\\ArrayObject $user) { $n = state(0); $show = $n > 0; if ($user === null) { $show = false; } elseif ($user->count() > 5) { $show = true; }'
                 . ' if ($n > 8) { return <p onClick={() => $n++}>{$show ? "a" : "b"}</p>; } return <p onClick={() => $n++}>{$show ? "yes" : "no"}</p>; }';
+            // What these guard can be shown: the conditions are different ones, or a handler changes the state in between
+            $src .= 'function SfOther(bool $admin) { $n = state(0); $m = state(0); $v = "no"; if ($n > 0 && !$admin) { $v = "denied"; } elseif ($m > 0) { $v = strrev("TERCESPOT"); } return <p onClick={() => $m++}>{$v}</p>; }'
+                . ' function SfLater() { $n = state(0); $seen = state(""); if (!($n > 0)) { $v = "x"; } else { $v = strrev("TERCESPOT"); } if (!($n > 0)) { return <p onClick={() => { $n = 1; $seen = $v; }}>no</p>; } return <p onClick={() => $n++}>{$seen}</p>; }';
             $compiled = Lyn::compileSource($src);
             file_put_contents("{$dir}/components.php", $compiled->phpCode);
             file_put_contents("{$dir}/components.js", \Lyn\Runtime\BrowserRuntime::withComponents(\Lyn\Compiler\JsMinifier::minify($compiled->jsCode)));
             require "{$dir}/components.php";
             $pages = [];
-            foreach ($forms as $i => $body) {
+            foreach ([...$forms, ...$twice] as $i => $body) {
                 $guest = (string) ComponentRegistry::render("Sf{$i}", ['admin' => false]);
                 Assert::notContains('TOPSECRET', $guest, "a guest's page: {$body}");
                 $admin = (string) ComponentRegistry::render("Sf{$i}", ['admin' => true]);
-                $pages[] = ['name' => "{$body} (guest)", 'html' => $guest, 'texts' => ['no', 'no', 'no'], 'titles' => null];
+                $pages[] = ['name' => "{$body} (guest)", 'html' => $guest, 'texts' => $i < count($forms) ? ['no', 'no', 'no'] : ['no', 'denied', 'denied'], 'titles' => null];
                 $pages[] = ['name' => "{$body} (admin)", 'html' => $admin, 'texts' => ['no', 'TOPSECRET', 'TOPSECRET'], 'titles' => null];
             }
+            $pages[] = ['name' => 'another condition', 'html' => (string) ComponentRegistry::render('SfOther', ['admin' => false]), 'texts' => ['no', 'TOPSECRET', 'TOPSECRET'], 'titles' => null];
+            $pages[] = ['name' => 'a handler', 'html' => (string) ComponentRegistry::render('SfLater', []), 'texts' => ['no', 'TOPSECRET', 'TOPSECRET'], 'titles' => null];
             $pages[] = ['name' => 'no user', 'html' => (string) ComponentRegistry::render('SfOrder', ['user' => null]), 'texts' => ['no', 'no', 'no'], 'titles' => null];
             $pages[] = ['name' => 'a user', 'html' => (string) ComponentRegistry::render('SfOrder', ['user' => new \ArrayObject([1])]), 'texts' => ['no', 'yes', 'yes'], 'titles' => null];
             $this->click($dir, $pages);

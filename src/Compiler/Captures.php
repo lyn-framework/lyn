@@ -12,7 +12,7 @@ use Lyn\Runtime\Reads;
  * Each comes with the path it is read on: the conditions that read no state (if (!$admin) return ...) it sits
  * behind, and which way they have to go. The server decides those when it renders (ComponentContext::decide()), so
  * the browser code of a branch it ruled out never runs on that page, and the values only that branch reads aren't
- * sent. Conditions that read state don't count: the browser can go either way.
+ * sent. A condition that reads state counts only where the path asks it more than once: the browser can go either way.
  *
  * @phpstan-import-type Answer from Decisions
  */
@@ -163,6 +163,7 @@ final class Captures
      */
     private function &at(bool|array $path): array
     {
+        $path = Decisions::visible($path);
         $key = $path === true ? '' : Decisions::code($path, static fn (int $id): string => sprintf('%04d', $id));
         if (!isset($this->paths[$key])) {
             $this->paths[$key] = ['path' => $path, 'reads' => [], 'decisions' => []];

@@ -199,6 +199,8 @@ final class Emitter
         $this->jsxStack[] = $expr->nestedJsx;
         $frame = $this->pushFrame('handler', true);
         $frame->async = $ast['async'];
+        $path = $this->path;
+        $this->path = Decisions::visible($path); // (it runs later, and can change the state)
         try {
             $inner = $scope->child();
             $frame->letScope = $inner;
@@ -227,6 +229,7 @@ final class Emitter
             $body = $this->withLets($frame, $lines, 1);
             return ($frame->async ? 'async ' : '') . "(s, p, {$eventJs}{$extraParam}) => {\n" . implode("\n", $body) . "\n}";
         } finally {
+            $this->path = $path;
             array_pop($this->frames);
             array_pop($this->jsxStack);
         }
@@ -1297,7 +1300,7 @@ final class Emitter
             return ['k' => 'all', 'op' => $tree['op'], 'terms' => array_map($this->treeAst(...), $tree['terms']), 'p' => $map($base)];
         }
         $ast = (new Parser($tree['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
-        return isset($tree['may']) ? $ast + ['may' => $tree['may']] : $ast;
+        return $ast + array_intersect_key($tree, ['may' => true, 'asks' => true]);
     }
 
     /**
@@ -1314,7 +1317,7 @@ final class Emitter
         $else = $this->after($cond, false);
         try {
             if ($then === false || $else === false) {
-                // The server decided this further out (if ($admin) { ... if ($admin) ... }): only one side can come
+                // This was asked further out (if ($admin) { ... if ($admin) ... }): only one side can come
                 $this->path = $then === false ? $else : $then;
                 return $this->expr($then === false ? $n['f'] : $n['t'], $scope);
             }
@@ -1337,8 +1340,8 @@ final class Emitter
      */
     private function after(array $cond, bool $value): bool|array
     {
-        $path = Decisions::both($this->path, Decisions::may($cond, $value));
-        if (Decisions::size($path) > 60) {
+        $path = Decisions::bounded(Decisions::both($this->path, Decisions::may($cond, $value)));
+        if (Decisions::size(Decisions::visible($path)) > 60) {
             throw new CompileError('Too many conditions decide this one for the compiler to tell what the browser needs. Compute it in fewer steps', $cond['p']);
         }
         return $path;
@@ -1734,6 +1737,10 @@ final class Emitter
         $frame->async = $n['async'];
         $calledAtOnce = $this->calledAtOnce;
         $this->calledAtOnce = false;
+        $path = $this->path;
+        if (!$calledAtOnce) {
+            $this->path = Decisions::visible($path); // (the state may be another one when it runs)
+        }
         $alias = $this->pendingAlias;
         $this->pendingAlias = null;
         try {
@@ -1776,6 +1783,7 @@ final class Emitter
         } finally {
             array_pop($this->frames);
             $this->calledAtOnce = $calledAtOnce;
+            $this->path = $path;
         }
     }
 

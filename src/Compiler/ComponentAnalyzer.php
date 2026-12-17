@@ -1255,14 +1255,19 @@ final class ComponentAnalyzer
         foreach ($byVar as $var => $list) {
             $fixed[$var] = count($list) === 1 && !isset($fixed[$var]) && $list[0]['op'] === '=' && $list[0]['depth'] === 0 && !$inGuard($list[0]['from']);
         }
+        // Variables that stay the same while the browser evaluates a condition twice: state too, when only handlers set it
+        $asked = array_filter($fixed) + array_fill_keys(array_diff(array_keys($states), array_keys($byVar)), true);
         for ($k = 2; $k + 1 < $n; $k++) {
             // (an argument may be changed by reference: array_pop($rows))
             if ($toks[$k]['t'] === T_VARIABLE && in_array($toks[$k + 1]['t'], [',', ')'], true)
                 && ($toks[$k - 1]['t'] === ',' || ($toks[$k - 1]['t'] === '(' && in_array($toks[$k - 2]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_VARIABLE, ')'], true)))) {
                 unset($fixed[substr($toks[$k]['v'], 1)]);
+                if (!self::onlyReads($toks, $k)) {
+                    unset($asked[substr($toks[$k]['v'], 1)]);
+                }
             }
         }
-        $decisionIds = ['fixed' => array_filter($fixed), 'bool' => array_fill_keys(array_filter($boolParams, static fn (string $p): bool => !isset($byVar[$p])), true)];
+        $decisionIds = ['fixed' => array_filter($fixed), 'asked' => $asked, 'bool' => array_fill_keys(array_filter($boolParams, static fn (string $p): bool => !isset($byVar[$p])), true)];
         $stateful = static fn (int $from, int $to): bool => $refs($from, $to) || $hasPagePath($from, $to);
         $cond = $browser
             ? static fn (int $from, int $to): array => $span($from - 1, $to)
@@ -1780,7 +1785,8 @@ final class ComponentAnalyzer
      * In one that reads state, the operands of its && and || that don't are the server's too, also through ! and
      * locals computed once: ['op' => '&&' or '||', 'terms' => conditions, 'offset' => ...] or ['not' => condition, ...].
      * Code the browser evaluates as it is may have a 'may': a tree of conditions that is true when the code is, for
-     * what can come of it on this page (see Decisions::may()).
+     * what can come of it on this page (see Decisions::may()), and 'asks' => its number and whether it goes the same way
+     * as the first condition that asks the same.
      *
      * @param Closure(int, int): array{expr: string, offset: int} $span
      * @param Closure(int, int): bool $stateful
@@ -1804,6 +1810,11 @@ final class ComponentAnalyzer
             return $code;
         }
         $code['bool'] = $this->boolCode($toks, $from, $to, $ids['bool'] ?? []);
+        $question = str_contains($code['expr'], '__PE_JSX_') ? null : $this->question($toks, $from, $to, $ids['asked'] ?? [], true);
+        if ($question !== null) {
+            $ids['states'] ??= Decisions::STATE;
+            $code['asks'] = [$ids["state {$question[0]}"] ??= $ids['states']++, $question[1]];
+        }
         $followed = static fn (array $c): bool => isset($c['decide']) || isset($c['terms']) || isset($c['not']) || isset($c['may']);
         $part = function (int $f, int $t) use ($toks, $span, $stateful, &$single, $flag, $closureLocal, &$ids): array {
             return $this->condition($toks, $f, $t, $span, $stateful, $single, $flag, $closureLocal, $ids);
@@ -1835,7 +1846,7 @@ final class ComponentAnalyzer
             if (isset($seen['terms']) || isset($seen['not'])) {
                 return $seen;
             }
-            return isset($seen['may']) ? $code + ['may' => $seen['may']] : ['bool' => self::isBool($seen)] + $code;
+            return isset($seen['may']) ? $code + ['may' => $seen['may']] : ['bool' => self::isBool($seen)] + array_intersect_key($seen, ['asks' => true]) + $code;
         }
 
         // From the operator that binds least. What binds less than the ones here (=, print, fn): just code
@@ -1938,6 +1949,45 @@ final class ComponentAnalyzer
     private function sameDecision(array $toks, int $from, int $to, array $code, array &$ids): array
     {
         $id = $code['decide'];
+        $question = $this->question($toks, $from, $to, $ids['fixed'], false);
+        if ($question === null) {
+            return [$id, true];
+        }
+        [$text, $way] = $question;
+        $first = $ids["={$text}"] ??= [$id, $way, $code + ['as' => [$id, true]]];
+        return [$first[0], $first[1] === $way, ...($first[0] === $id ? [] : [$first[2]])];
+    }
+
+    /** Functions that give the same for the same arguments, and don't change them */
+    private const READ_ONLY = ['count', 'sizeof', 'strlen', 'mb_strlen', 'trim', 'strtolower', 'strtoupper', 'mb_strtolower', 'mb_strtoupper', 'in_array',
+        'array_key_exists', 'str_contains', 'str_starts_with', 'str_ends_with', 'is_null', 'is_array', 'is_string', 'is_int', 'is_numeric', 'intval', 'abs', 'min', 'max'];
+
+    /** Whether the function a variable is an argument of, on its own, is one of READ_ONLY. */
+    private static function onlyReads(array $toks, int $k): bool
+    {
+        for ($depth = 0, $j = $k - 1; $j > 0; $j--) {
+            $t = $toks[$j]['t'];
+            if ($t === ')' || $t === ']' || $t === '}') {
+                $depth++;
+            } elseif (($t === '(' || $t === '[' || $t === '{') && $depth-- === 0) {
+                return $t === '(' && $toks[$j - 1]['t'] === T_STRING && in_array(strtolower($toks[$j - 1]['v']), self::READ_ONLY, true)
+                    && !in_array($toks[$j - 2]['t'], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_NEW, T_FUNCTION], true);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What a condition asks, the same for all that always have the same answer or always the opposite one, and whether
+     * this one is true when the answer is yes. null when its answer may change: it calls something, or reads a
+     * variable that isn't one of $fixed.
+     *
+     * @param array<string, true> $fixed
+     * @param bool $calls whether it may call the functions of READ_ONLY
+     * @return array{0: string, 1: bool}|null
+     */
+    private function question(array $toks, int $from, int $to, array $fixed, bool $calls): ?array
+    {
         $way = true;
         for (;;) {
             if ($to - $from > 2 && $toks[$from]['t'] === '(' && $this->matchIn($toks, $from, '(', ')') === $to - 1) {
@@ -1950,17 +2000,27 @@ final class ComponentAnalyzer
                 break;
             }
         }
-        $text = '=';
+        // $a !== $b is !($a === $b)
+        $not = null;
+        $ops = $this->operators($toks, $from, $to);
+        if (array_intersect_key($ops, array_flip(['=', '?', T_COALESCE, T_LOGICAL_OR, T_LOGICAL_XOR, T_LOGICAL_AND, T_BOOLEAN_OR, T_BOOLEAN_AND, '|', '^',
+            T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG, T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG])) === []) {
+            $not = $ops[T_IS_NOT_IDENTICAL][0] ?? $ops[T_IS_NOT_EQUAL][0] ?? null;
+            $way = $not === null ? $way : !$way;
+        }
+        $text = '';
         for ($k = $from; $k < $to; $k++) {
             $t = $toks[$k]['t'];
-            if (($t === T_VARIABLE && !isset($ids['fixed'][substr($toks[$k]['v'], 1)])) || in_array($t, [T_NEW, T_INC, T_DEC, T_FN, T_FUNCTION, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, '`'], true)
-                || isset(self::ASSIGN_OPS[$t]) || ($t === '(' && $k > $from && in_array($toks[$k - 1]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_VARIABLE, ')', ']', '}'], true))) {
-                return [$id, true];
+            if ($calls && $t === '(' && $k > $from && $toks[$k - 1]['t'] === T_STRING && in_array(strtolower($toks[$k - 1]['v']), self::READ_ONLY, true)) {
+                $t = '';
             }
-            $text .= $toks[$k]['v'] . ' ';
+            if (($t === T_VARIABLE && !isset($fixed[substr($toks[$k]['v'], 1)])) || in_array($t, [T_NEW, T_INC, T_DEC, T_FN, T_FUNCTION, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, '`'], true)
+                || isset(self::ASSIGN_OPS[$t]) || ($t === '(' && $k > $from && in_array($toks[$k - 1]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_VARIABLE, ')', ']', '}'], true))) {
+                return null;
+            }
+            $text .= ($k === $not ? ($t === T_IS_NOT_IDENTICAL ? '===' : '==') : $toks[$k]['v']) . ' ';
         }
-        $first = $ids[$text] ??= [$id, $way, $code + ['as' => [$id, true]]];
-        return [$first[0], $first[1] === $way, ...($first[0] === $id ? [] : [$first[2]])];
+        return [$text, $way];
     }
 
     /**

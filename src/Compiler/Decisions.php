@@ -12,10 +12,18 @@ namespace Lyn\Compiler;
  * went false]. The lowest number comes first, so the same answer always looks the same, and a condition is only asked
  * after the ones before it in the source (`if (!$user) ... elseif ($user->isAdmin())`).
  *
+ * A condition that reads state has a number from STATE up: the browser evaluates a tree with one state, so in
+ * `if ($open && !$admin) ... elseif ($open) ...` both `$open`s are the same. visible() leaves those out again.
+ *
  * @phpstan-type Answer bool|array{0: int, 1: mixed, 2: mixed}
  */
 final class Decisions
 {
+    public const STATE = 1_000_000;
+
+    /** An answer bigger than this forgets how conditions on state hang together, so more may be sent */
+    private const FOLLOWED = 200;
+
     /**
      * Whether a condition can come out as $value on this page.
      *
@@ -32,10 +40,10 @@ final class Decisions
             return [$id, $same === $value, $same !== $value];
         }
         if (isset($cond['cond'])) {
-            return self::either(
+            return self::bounded(self::either(
                 self::both(self::may($cond['cond'], true), self::may($cond['then'], $value)),
                 self::both(self::may($cond['cond'], false), self::may($cond['else'], $value)),
-            );
+            ));
         }
         if (isset($cond['not'])) {
             return self::may($cond['not'], !$value);
@@ -44,11 +52,46 @@ final class Decisions
             $all = ($cond['op'] === '&&') === $value;
             $out = $all;
             foreach ($cond['terms'] as $term) {
-                $out = self::join($all, $out, self::may($term, $value));
+                $out = self::bounded(self::join($all, $out, self::may($term, $value)));
             }
             return $out;
         }
-        return isset($cond['may']) ? self::may($cond['may'], $value) : true;
+        if (isset($cond['may'])) {
+            return self::may($cond['may'], $value);
+        }
+        if (isset($cond['asks'])) {
+            [$id, $same] = $cond['asks'];
+            return [$id, $same === $value, $same !== $value];
+        }
+        return true;
+    }
+
+    /**
+     * When an answer can be true whatever the state becomes: what the server has to go by.
+     *
+     * @param Answer $f
+     * @return Answer
+     */
+    public static function visible(bool|array $f): bool|array
+    {
+        if (is_bool($f)) {
+            return $f;
+        }
+        if ($f[0] >= self::STATE) {
+            return true; // (the conditions on state come last, and an answer that is never true is false)
+        }
+        $t = self::visible($f[1]);
+        $e = self::visible($f[2]);
+        return $t === $e ? $t : [$f[0], $t, $e];
+    }
+
+    /**
+     * @param Answer $f
+     * @return Answer
+     */
+    public static function bounded(bool|array $f): bool|array
+    {
+        return self::size($f) > self::FOLLOWED ? self::visible($f) : $f;
     }
 
     /**

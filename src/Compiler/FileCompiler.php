@@ -505,11 +505,12 @@ final class FileCompiler
                 $names = array_merge($names, $comp->decisions[$id]['vars']);
             }
             foreach ($root['exits'] as $exit) {
-                $both = $read['path'];
+                // (the state can be another one when the browser reads it than when the server stopped here)
+                $stops = true;
                 foreach ($exit['path'] as [$cond, $way]) {
-                    $both = Decisions::both($both, Decisions::may($cond, $way));
+                    $stops = Decisions::bounded(Decisions::both($stops, Decisions::may($cond, $way)));
                 }
-                if ($both === false) {
+                if (Decisions::both($read['path'], Decisions::visible($stops)) === false) {
                     continue;
                 }
                 foreach ($names as $name) {

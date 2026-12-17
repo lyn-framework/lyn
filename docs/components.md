@@ -215,6 +215,10 @@ A visitor who isn't an admin gets no `$rows`. The same goes for values assigned 
 assigned, or that the component returns, works like the `if` it stands for. A condition that reads no state can use
 anything PHP can, as it never runs in the browser.
 
+A condition on state that is written twice counts as one: after `if ($open && !$isAdmin) return ...;`, what
+`if ($open)` guards isn't in the page of a visitor who isn't an admin. Conditions that only mean the same
+(`$n > 0` and `$n >= 1`) don't.
+
 Two things it doesn't cover:
 
 - The code of every branch, with the text written in it, is in the page's JavaScript. Data belongs in variables.
