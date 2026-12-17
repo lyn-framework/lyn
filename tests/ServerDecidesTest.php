@@ -137,6 +137,35 @@ function SdTitle(bool $admin): mixed
     return <p onClick={() => $n++}>low</p>;
 }
 
+function SdLocal(bool $admin): mixed
+{
+    $n = state(0);
+    $secret = 'TOPSECRET';
+    $open = $n > 0;
+    $show = ($open && $admin);
+    $same = $show;
+    if ($same) return <p onClick={() => $n++}>{$secret} {$n}</p>;
+    return <p onClick={() => $n++}>closed {$n}</p>;
+}
+
+function SdNot(bool $admin): mixed
+{
+    $n = state(0);
+    $secret = 'TOPSECRET';
+    $hide = !$admin || $n === 0;
+    if (!$hide) return <p onClick={() => $n++}>{$secret} {$n}</p>;
+    if (!(!$admin || $n > 0)) return <p onClick={() => $n++}>{$secret}!</p>;
+    return <p onClick={() => $n++}>closed {$n}</p>;
+}
+
+function SdTernary(bool $admin): mixed
+{
+    $n = state(0);
+    $secret = 'TOPSECRET';
+    $word = $admin && $n > 0 ? $secret : 'no' . $n;
+    return $n > 1 ? ($admin ? <p>{$secret}</p> : <p onClick={() => $n++}>nothing</p>) : <p onClick={() => $n++}>{$word}</p>;
+}
+
 function sdAdmin(bool $admin): bool
 {
     return $admin && getenv('HOME') !== null;
@@ -165,6 +194,9 @@ PHP;
         'SdHandler' => [['', 'guest1', 'guest2'], ['', 'TOPSECRET1', 'TOPSECRET2']],
         'SdPage' => [['denied 0', 'denied 1', 'denied 2'], ['TOPSECRET 0', 'TOPSECRET 1', 'TOPSECRET 2']],
         'SdTitle' => [['low', 'low', 'high'], ['low', 'low', 'high']],
+        'SdLocal' => [['closed 0', 'closed 1', 'closed 2'], ['closed 0', 'TOPSECRET 1', 'TOPSECRET 2']],
+        'SdNot' => [['closed 0', 'closed 1', 'closed 2'], ['TOPSECRET!', 'TOPSECRET 1', 'TOPSECRET 2']],
+        'SdTernary' => [['no0', 'no1', 'nothing'], ['no0', 'TOPSECRET', 'TOPSECRET']],
         'SdFunction' => [['denied 0', 'denied 1', 'denied 2'], ['open', 'TOPSECRET 1', 'TOPSECRET 2']],
     ];
 
@@ -280,6 +312,13 @@ PHP;
             Assert::contains('p.big', $js(str_replace('COND', $cond, 'function D(bool $big) { $n = state(0); if (COND) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }')), $cond);
         }
         Assert::contains('((p["if:1"] && __pe.php.bool(s.n)) ? 1 : 2)', $js('function E(bool $big) { $n = state(0); if ($big && $n) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }'));
+
+        // A local with one value is seen through; one that gets its value in branches, or from itself, is not
+        $f = static fn (string $body): string => "function F(bool \$big) { \$n = state(0); {$body} if (\$s) { \$v = 1; } else { \$v = 2; } return <i onClick={() => \$n++}>{\$v}</i>; }";
+        Assert::notContains('p.big', $js($f('$s = $big && $n;')));
+        Assert::contains('p["if:', $js($f('$s = false; if ($big) { $s = $n > 0; }')));
+        Assert::throws(fn () => $js($f('$s = $s && $n && $big;')), 'is defined in terms of itself');
+        Assert::contains('? 1 : 2)', $js($f('$s = $n ?: $big;')), 'an elvis is not a ?:');
 
         // In markup the browser renders, the props are its own: it decides
         $src = 'function Row(bool $big) { $o = state(0); if ($big) { $v = "B" . $o; } else { $v = "S" . $o; } return <i onClick={() => $o++}>{$v}</i>; } function L() { $n = state([1, 2]); return <div onClick={() => $n = []}>{array_map(fn($x) => <Row big={$x > 1} />, $n)}</div>; }';

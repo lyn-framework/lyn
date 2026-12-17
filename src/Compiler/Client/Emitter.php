@@ -1289,6 +1289,10 @@ final class Emitter
         if (isset($tree['decide'])) {
             return ['k' => 'decided', 'decide' => $tree['decide'], 'p' => $map($base)];
         }
+        if (isset($tree['not'])) {
+            $inner = $this->treeAst($tree['not']);
+            return ['k' => 'none', 'not' => $inner, 'p' => $inner['p']];
+        }
         if (isset($tree['terms'])) {
             return ['k' => 'all', 'op' => $tree['op'], 'terms' => array_map($this->treeAst(...), $tree['terms']), 'p' => $map($base)];
         }
@@ -1331,6 +1335,9 @@ final class Emitter
             $js = 'p[' . self::json(Captures::decisionProp($cond['decide'])) . ']';
             $this->rowRead($js);
             return $js;
+        }
+        if ($cond['k'] === 'none') {
+            return '!' . $this->ifCond($cond['not'], $scope);
         }
         if ($cond['k'] !== 'all') {
             return $this->cond($cond, $scope);
