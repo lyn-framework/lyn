@@ -514,13 +514,19 @@ final class Queue
         $conn = $connection ?? self::$connection;
         self::ensureTables($conn);
 
-        return Db::transaction(static function () use ($conn, $failedId, $now): int {
+        return self::requeue($failedId, $conn, $now) ?? throw new RuntimeException("Failed job #{$failedId} not found");
+    }
+
+    /** The new job's id, or null when the failed job is gone: deleting it comes first, so of two retries one finds it. */
+    private static function requeue(int $failedId, ?string $conn, ?int $now): ?int
+    {
+        return Db::transaction(static function () use ($conn, $failedId, $now): ?int {
             $row = Db::table(self::FAILED_TABLE, $conn)->where('id', $failedId)->first();
-            if ($row === null) {
-                throw new RuntimeException("Failed job #{$failedId} not found");
+            if ($row === null || Db::table(self::FAILED_TABLE, $conn)->where('id', $failedId)->delete() < 1) {
+                return null;
             }
             $payload = json_decode((string) ($row['payload'] ?? '{}'), true);
-            $newId = self::dispatch(
+            return self::dispatch(
                 (string) $row['name'],
                 is_array($payload) ? $payload : [],
                 (string) ($row['queue'] ?? 'default'),
@@ -529,8 +535,6 @@ final class Queue
                 connection: $conn,
                 now: $now,
             );
-            Db::table(self::FAILED_TABLE, $conn)->where('id', $failedId)->delete();
-            return $newId;
         }, $conn);
     }
 
@@ -542,8 +546,7 @@ final class Queue
         $rows = Db::table(self::FAILED_TABLE, $conn)->orderBy('id', 'asc')->get();
         $count = 0;
         foreach ($rows as $row) {
-            self::retry((int) $row['id'], $conn, $now);
-            $count++;
+            $count += self::requeue((int) $row['id'], $conn, $now) !== null ? 1 : 0;
         }
         return $count;
     }

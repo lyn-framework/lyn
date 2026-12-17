@@ -262,7 +262,7 @@ final class App
         // Cookies come from the Cookie header, the address from REMOTE_ADDR (or X-Forwarded-For from a trusted
         // proxy): middleware, endpoints and #[RateLimit] all see the same request
         $request = new Request($method, $uri, $query, $headers, $body, [], Request::clientIp());
-        return $this->withSecurityHeaders(self::keepPrivate($this->handleRequest($request, $path)), $request);
+        return $this->withSecurityHeaders(self::keepPrivate(\Lyn\Permissions::forRequest(fn (): Response => $this->handleRequest($request, $path))), $request);
     }
 
     /**

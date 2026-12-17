@@ -16,6 +16,7 @@ use Lyn\Http\Response;
 use Lyn\Live\Live;
 use Lyn\Lyn;
 use Lyn\Permissions;
+use Lyn\Project;
 use Lyn\Runtime\ServerRegistry;
 use Lyn\Ui\RemoteRegistry;
 use Lyn\Ui\UiKit;
@@ -518,6 +519,115 @@ final class HardeningRound2Test
         Assert::same(200, $call('little')->status);
         Assert::same(1, $ran);
         \Lyn\Admin::reset();
+    }
+
+    /** A middleware that compares the path sees the one the router opens, however the browser wrote it */
+    private function middlewareSeesThePathThatOpens(): void
+    {
+        file_put_contents($this->dir . '/lyn.json', json_encode(['sources' => ['ui' => 'Hr2\\Paths'], 'cache' => '.lyn-cache', 'pages' => 'ui/Pages']));
+        mkdir($this->dir . '/ui/Pages', 0777, true);
+        file_put_contents($this->dir . '/ui/Pages/Admin.lyn', "<?php\nnamespace Hr2\\Paths\\Pages;\nfunction Admin(): mixed { return <p>INSIDE</p>; }\n");
+        file_put_contents($this->dir . '/ui/api.lyn', "<?php\nnamespace Hr2\\Paths;\nuse Lyn\\Route;\n#[Route('/api/admin')]\nfunction report(): array { return ['INSIDE']; }\n");
+        $app = App::fromConfig($this->dir . '/lyn.json');
+        $app->use(static fn (Request $r, \Closure $next): Response => in_array($r->path, ['/admin', '/api/admin'], true) ? new Response(403, [], 'no') : $next($r));
+        foreach (['/admin', '/%61dmin', '/admin/', '//admin', '/%61dmi%6E/', '/admin%0A', '/admin%20', '/ADMIN', '/admin%2f', '/./admin',
+            '/api/admin', '/api/%61dmin', '/api/admin/', '//api/admin', '/api//admin', '/api/admin%0A'] as $path) {
+            Assert::notContains('INSIDE', $app->handle('GET', $path)->body, $path);
+        }
+        Assert::same('/a%2Fb/%C3%A9%25/c', (new Request('GET', '/a%2Fb/%C3%A9%25/%63?q=%61'))->path, 'only what means the same is decoded, once');
+        Assert::same('/%2561', (new Request('GET', '/%2561'))->path);
+    }
+
+    /** Input sizes that cost seconds: a long multipart boundary, and text strtotime() takes ages over */
+    private function longInputIsCheap(): void
+    {
+        $start = hrtime(true);
+        $boundary = str_repeat('-', 4000) . 'x' . str_repeat('-', 3999);
+        Assert::same([[], []], Request::parseMultipart("multipart/form-data; boundary={$boundary}", str_repeat('-', 2_000_000)));
+        Assert::throws(static fn () => \Lyn\Validation\Validator::validate(['v' => str_repeat('-', 200_000) . "\n"], ['v' => 'date']), 'valid date');
+        Assert::true((hrtime(true) - $start) / 1e9 < 1.0, 'both within a second, took ' . round((hrtime(true) - $start) / 1e9, 1) . ' s');
+        Assert::same(['v' => 'Thu, 21 Dec 2000 16:01:07 +0200'], \Lyn\Validation\Validator::validate(['v' => 'Thu, 21 Dec 2000 16:01:07 +0200'], ['v' => 'date']));
+        $max = str_repeat('b', 70);
+        Assert::same('1', Request::parseMultipart("multipart/form-data; boundary={$max}", "--{$max}\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--{$max}--")[0]['a'] ?? null);
+    }
+
+    /** Permissions granted while answering one visitor aren't the next one's, where one process answers many */
+    private function grantsEndWithTheRequest(): void
+    {
+        $this->project('Hr2\\Grant', ['Pages/Vault.lyn' => "namespace Hr2\\Grant\\Pages;\nuse Lyn\\Permission;\n#[Permission('vault.open')]\nfunction Vault(): mixed { return <p>INSIDE</p>; }"]);
+        $app = App::fromConfig($this->dir . '/lyn.json');
+        $app->use(static function (Request $r, \Closure $next): Response {
+            if ($r->header('X-Key') === 'right') {
+                Permissions::grant(['vault.open']);
+            }
+            return $next($r);
+        });
+        Assert::contains('INSIDE', $app->handle('GET', '/vault', ['X-Key' => 'right'])->body);
+        Assert::notContains('INSIDE', $app->handle('GET', '/vault')->body, 'the next visitor');
+        Permissions::grant(['vault.*']); // outside a request: a script's or a test's own
+        Assert::contains('INSIDE', $app->handle('GET', '/vault')->body);
+        Assert::contains('INSIDE', $app->handle('GET', '/vault')->body);
+    }
+
+    /** A guard runs for calls from outside, so one on a function nothing outside reaches would never run */
+    private function guardsThatNeverRunAreReported(): void
+    {
+        $this->project('Hr2\\Unused', ['app.lyn' => "namespace Hr2\\Unused;\nuse Lyn\\{Admin, Auth, Permission, Route, Service};\n"
+            . "#[Auth('admin')]\nfunction refund(int \$id): int { return \$id; }\n"
+            . "#[Auth]\nfunction save(int \$id): int { return refund(\$id); }\n"
+            . "#[Auth]\n#[Route('/api/a')]\nfunction listed(): array { return []; }\n"
+            . "#[Auth]\n#[Admin(group: 'G')]\nfunction managed(): int { return 1; }\n"
+            . "#[Auth]\n#[Service('billing')]\nfunction remote(): int { return 1; }\n"
+            . "function plain(): int { return 1; }\n"
+            . "#[Auth]\nfunction unused(): int { return 1; }\n"
+            . "function App(): mixed { \$n = state(1); return <button onClick={() => \$n = save(\$n)}>{\$n}</button>; }"]);
+        $problems = array_map(static fn (\Throwable $e): string => $e->getMessage(), Project::fromConfigFile($this->dir . '/lyn.json')->problems());
+        Assert::same(1, count($problems), implode("\n", $problems));
+        Assert::contains('Hr2\\Unused\\refund() has #[Auth], but nothing outside the app can call it', $problems[0]);
+        Assert::throws(static fn () => self::page("#[Middleware]\nfunction f(): int { return 1; }", ''), 'names no middleware');
+        Assert::throws(static fn () => new \Lyn\Middleware(), 'names no middleware');
+    }
+
+    /** A gateway doesn't sign and send a guest's call to a service that would refuse it */
+    private function gatewaysRefuseGuests(): void
+    {
+        \Lyn\Service\Mesh::register('hr2billing', 'http://127.0.0.1:1/_lyn/rpc', secret: str_repeat('k', 40), prefixes: ['Hr2\\Billing\\'], retries: 0);
+        ServerRegistry::register('Hr2\\Billing\\charge', #[Auth] static fn (): int => 1);
+        ServerRegistry::register('Hr2\\Billing\\rates', static fn (): int => 1);
+        $status = static fn (string $fn): int => ServerRegistry::dispatch((string) json_encode(['fn' => $fn, 'args' => []]))['status'];
+        Assert::same(401, $status('Hr2\\Billing\\charge'));
+        Assert::true($status('Hr2\\Billing\\rates') >= 500, 'an open function is sent on (nobody answers here)');
+        Auth::login(['id' => 1]);
+        Assert::true($status('Hr2\\Billing\\charge') >= 500, 'and so is a signed-in user\'s call');
+        \Lyn\Service\Mesh::reset();
+    }
+
+    /** Two people retrying one failed job: the one whose DELETE finds it queues it. Only the order is checked here */
+    private function retryTakesTheFailedJobFirst(): void
+    {
+        Db::connect('sqlite::memory:');
+        \Lyn\Queue\Queue::register('hr2', static fn () => throw new \RuntimeException('no'));
+        \Lyn\Queue\Queue::dispatch('hr2', maxAttempts: 1);
+        \Lyn\Queue\Queue::workNext();
+        $failed = \Lyn\Queue\Queue::failed();
+        Assert::same(1, count($failed));
+        Db::enableQueryLog();
+        \Lyn\Queue\Queue::retry((int) $failed[0]['id']);
+        $writes = array_values(array_filter(array_map(static fn (array $q): string => strtoupper(substr(ltrim($q['sql']), 0, 6)), Db::queryLog()),
+            static fn (string $verb): bool => in_array($verb, ['DELETE', 'INSERT'], true)));
+        Assert::same(['DELETE', 'INSERT'], array_slice($writes, 0, 2));
+        Assert::throws(static fn () => \Lyn\Queue\Queue::retry((int) $failed[0]['id']), 'not found');
+        \Lyn\Queue\Queue::reset();
+    }
+
+    /** @param array<string, string> $files */
+    private function project(string $namespace, array $files): void
+    {
+        mkdir($this->dir . '/ui/Pages', 0777, true);
+        file_put_contents($this->dir . '/lyn.json', json_encode(['sources' => ['ui' => $namespace], 'cache' => '.lyn-cache', 'pages' => 'ui/Pages']));
+        foreach ($files as $name => $source) {
+            file_put_contents($this->dir . '/ui/' . $name, "<?php\n" . $source . "\n");
+        }
     }
 
     /** Compiles a one-file app: $functions, then an App whose markup is $markup (state $s). */

@@ -251,6 +251,23 @@ final class Attributes
         }
     }
 
+    /**
+     * Refuses a visitor who isn't signed in if the function has #[Auth] or #[Permission], before a gateway signs and
+     * sends the call to the service that owns it. That service checks the attributes in full.
+     *
+     * @throws RpcError 401
+     */
+    public static function refuseGuest(ReflectionFunction $ref): void
+    {
+        $needsUser = $ref->getAttributes(Auth::class) !== [];
+        foreach ($ref->getAttributes(Permission::class) as $attr) {
+            $needsUser = $needsUser || $attr->newInstance()->enforce;
+        }
+        if ($needsUser && Auth::guest()) {
+            throw new RpcError('Unauthenticated', 401);
+        }
+    }
+
     /** @return list<string> */
     private static function middlewaresOf(ReflectionFunction $ref): array
     {

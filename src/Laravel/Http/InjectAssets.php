@@ -10,6 +10,7 @@ use Lyn\Auth;
 use Lyn\Auth\Session;
 use Lyn\Context;
 use Lyn\Integration\Islands;
+use Lyn\Permissions;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -29,7 +30,7 @@ final class InjectAssets
         Auth::clearCache();
         Session::endRequest(); // (nor for someone signed in while the worker started)
         try {
-            $response = $next($request);
+            $response = Permissions::forRequest(static fn (): mixed => $next($request));
         } finally {
             // Values are per request; long-running workers (Octane) keep the classes, and the next visitor must not
             // be taken for this one

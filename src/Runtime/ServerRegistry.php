@@ -337,6 +337,9 @@ final class ServerRegistry
             $declared = self::$names[strtolower($name)] ?? \Lyn\Service\Mesh::canonicalName($name);
             try {
                 self::checkGuard($declared, $args);
+                if (self::has($name)) {
+                    \Lyn\Http\Attributes::refuseGuest(new ReflectionFunction(self::$functions[strtolower($name)]));
+                }
                 $result = \Lyn\Service\Mesh::call($remoteService, $declared, $args);
                 return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
             } catch (RpcError $e) {
