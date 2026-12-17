@@ -309,12 +309,12 @@ function A(string $who = 'x'): mixed {
 }
 PHP;
         $out = $php($src);
-        Assert::contains("return \$__pe->reactiveBlock(0, ( new \\Lyn\\Runtime\\RawHtml('<p>' . \\Lyn\\Runtime\\Html::child((\$who)) . '</p>')), ['who' => \$who]);", $out);
-        Assert::contains("return \$__pe->reactiveBlock(0, (null), ['who' => \$who]);", $out, 'an empty return');
-        Assert::contains("return \$__pe->reactiveBlock(0, null, ['who' => \$who ?? null]);\n}", $out, 'the end of the body, when it can be reached');
+        Assert::contains("return \$__pe->reactiveBlock(0, ( new \\Lyn\\Runtime\\RawHtml('<p>' . \\Lyn\\Runtime\\Html::child((\$who)) . '</p>')), ['if:1' => (\$__pe->decisions[1] ?? \$__pe->decide(1, @(\$who === 'y'))), 'who' => \$who]);", $out);
+        Assert::contains("return \$__pe->reactiveBlock(0, (null), ['if:1' => (\$__pe->decisions[1] ?? \$__pe->decide(1, @(\$who === 'y'))), 'who' => \$who]);", $out, 'an empty return');
+        Assert::contains("return \$__pe->reactiveBlock(0, null, ['if:1' => (\$__pe->decisions[1] ?? \$__pe->decide(1, @(\$who === 'y'))), 'who' => \$who ?? null]);\n}", $out, 'the end of the body, when it can be reached');
         Assert::notContains('data-pe-e', $out, 'the browser attaches the handlers of the markup it renders');
         Assert::contains('0: (s, p) => ((__pe.php.bool(s.open) ? __pe.h("p", { "onClick"', $js($src));
-        Assert::contains(': ((p.who === "y") ? null : null)))', $js($src));
+        Assert::contains(': (p["if:1"] ? null : null)))', $js($src));
 
         // A ?: that reads state at the top of a return
         Assert::contains('blocks: {', $js('function B() { $on = state(true); return $on ? <b>on</b> : <i>off</i>; }'));
@@ -337,7 +337,7 @@ PHP;
         $out = $js($src);
         // (s.n could be null or a string: compared as PHP compares them, not with JS's >)
         Assert::contains('((__pe.php.cmp(s.n, 5) > 0) ? "many" : ((__pe.php.cmp(s.n, 0) > 0) ? "some" : "none"))', $out);
-        Assert::contains('(__pe.php.bool(p.compact) ? ((__pe.php.cmp(s.n, 2) > 0) ? "big" : "small") : "full")', $out);
+        Assert::contains('(p["if:1"] ? ((__pe.php.cmp(s.n, 2) > 0) ? "big" : "small") : "full")', $out);
         Assert::contains('blocks: {', $out, 'a value holding markup re-renders as a block');
         Assert::contains("\$panel = new \\Lyn\\Runtime\\RawHtml('<b>' . \\Lyn\\Runtime\\Html::child((\$label)) . '</b>');", $php($src), 'and the server renders it as the browser does');
 
@@ -350,6 +350,7 @@ function S(int $start = 0): mixed {
         if ($n > 1) { $word = 'big'; } else if ($n > 0) { $word = 'one'; } else { $word = 'none'; }
     }
     if ($start > 0): $x = 1; endif;
+    if ($n > 7): $size = 'L'; if ($n > 8): $size = 'XL'; endif; elseif ($n > 6): $size = 'M'; else: $size = 'S'; endif;
     foreach ([1] as $i): foreach ([2] as $j): if ($i): endif; endforeach; endforeach;
     foreach ([1] as $i) echo '';
     do { $k = 1; } while (false);
@@ -357,13 +358,14 @@ function S(int $start = 0): mixed {
     function sInner(): int { return 1; }
     if ($n > 3) { $start = 1; }
     if ($n > 5) return <b>{$word}</b>;
-    return <i>{$word}</i>;
+    return <i>{$word}{$size}</i>;
 }
 PHP;
         $out = $js($src);
         Assert::contains('((__pe.php.cmp(s.n, 1) > 0) ? "big" : ((__pe.php.cmp(s.n, 0) > 0) ? "one" : "none"))', $out, 'else if, in a block');
+        Assert::contains('((__pe.php.cmp(s.n, 7) > 0) ? ((__pe.php.cmp(s.n, 8) > 0) ? "XL" : "L") : ((__pe.php.cmp(s.n, 6) > 0) ? "M" : "S"))', $out, 'if: elseif: else: endif;');
         Assert::contains('blocks: {', $out);
-        Assert::throws(fn () => $js(str_replace('<i>{$word}</i>', '<i>{$start}</i>', $src)), '$start depends on state', 'a parameter assigned in an if on state');
+        Assert::throws(fn () => $js(str_replace('<i>{$word}{$size}</i>', '<i>{$start}</i>', $src)), '$start depends on state', 'a parameter assigned in an if on state');
         Assert::contains('if ($n) }', $php('function T() { $n = state(0); if ($n) }'), 'an if with nothing after it is left for PHP to report');
         Assert::contains('foreach ([1] as $i): }', $php('function U() { $n = state(0); foreach ([1] as $i): }'));
 

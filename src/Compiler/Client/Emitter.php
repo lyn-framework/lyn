@@ -9,7 +9,9 @@ use Lyn\Compiler\Ast\JsxAttributeNode;
 use Lyn\Compiler\Ast\JsxElementNode;
 use Lyn\Compiler\Ast\JsxExprNode;
 use Lyn\Compiler\Ast\JsxTextNode;
+use Lyn\Compiler\Captures;
 use Lyn\Compiler\CompileError;
+use Lyn\Compiler\ComponentAnalyzer;
 use Lyn\Compiler\SourceMap;
 use Lyn\Compiler\Project\Symbol;
 use stdClass;
@@ -44,7 +46,7 @@ final class Emitter
     /** @var list<array<int, JsxElementNode>> */
     private array $jsxStack = [];
 
-    /** @var list<array<string, true>> */
+    /** @var list<Captures> */
     private array $captureStack = [];
 
     /** @var array<string, true> lowercase file functions compiled to JS that this code calls */
@@ -88,15 +90,12 @@ final class Emitter
     private bool $lastLambdaAsync = false;
 
     /**
-     * What browser code reads of each server-side value it reads (a component-body variable or parameter), so the
-     * page gets just that and not, say, every column of every row when a handler reads $row['id'] (see
-     * readPaths()). Each is true (all of it) or ['keys' => [key => what], 'each' => what]: what it reads under
-     * those keys, and under every key (an array it loops over, or reads with a key known only in the browser).
-     * [] is nothing but its being there.
+     * The conditions the server decides that the code being compiled sits behind, and which way they go (see
+     * Captures): in `if ($admin) { $label = $secret; }`, $secret is read only where $admin is true.
      *
-     * @var array<string, array<string, mixed>|true>
+     * @var array<int, bool>
      */
-    private array $reads = [];
+    private array $path = [];
 
     /**
      * Set while compiling the variable at the bottom of $v['a'][$i]->b (or a variable looped over): the keys read
@@ -291,109 +290,22 @@ final class Emitter
 
     public function beginCapture(): void
     {
-        $this->captureStack[] = [];
+        $this->captureStack[] = new Captures($this->component->decisions ?? []);
     }
 
-    /** @return list<string> server-rendered variables the code compiled since beginCapture() reads */
-    public function endCapture(): array
+    /** The server-side values the code compiled since beginCapture() reads: the page is sent those. */
+    public function endCapture(): Captures
     {
-        $names = array_keys(array_pop($this->captureStack) ?? []);
-        sort($names);
-        return $names;
-    }
-
-    /**
-     * What browser code reads of the server-side values it reads, for those it doesn't read all of (see $reads):
-     * the page is sent only that. Values it reads whole, passes on, or reads in a way not followed here are left out
-     * (sent whole).
-     *
-     * @return array<string, array<string, mixed>>
-     */
-    public function readPaths(): array
-    {
-        $out = [];
-        foreach ($this->reads as $name => $what) {
-            $what = self::spreadEach($what);
-            if ($what !== true) {
-                $out[$name] = $what;
-            }
-        }
-        ksort($out);
-        return $out;
+        return array_pop($this->captureStack);
     }
 
     /** Notes that browser code reads $steps of the server-side value $name: all of what is there, or just its keys. */
     private function noteRead(string $name, array $steps, bool $whole): void
     {
-        $this->reads[$name] = self::addRead($this->reads[$name] ?? [], $steps, $whole);
-    }
-
-    /**
-     * @param array<string, mixed>|true $what
-     * @param list<int|string|null> $steps
-     * @return array<string, mixed>|true
-     */
-    private static function addRead(array|bool $what, array $steps, bool $whole): array|bool
-    {
-        if ($what === true) {
-            return true;
+        $top = count($this->captureStack) - 1;
+        if ($top >= 0) {
+            $this->captureStack[$top]->read($this->path, $name, $steps, $whole);
         }
-        if ($steps === []) {
-            return $whole ? true : $what;
-        }
-        $step = array_shift($steps);
-        if ($step === null) {
-            $what['each'] = self::addRead($what['each'] ?? [], $steps, $whole);
-        } else {
-            $what['keys'][$step] = self::addRead($what['keys'][$step] ?? [], $steps, $whole);
-        }
-        return $what;
-    }
-
-    /**
-     * What is read under every key is read under each named key too: $rows[0]['name'] and a loop reading
-     * $row['id'] need both from row 0. A key whose reads come to all of it becomes true.
-     *
-     * @param array<string, mixed>|true $what
-     * @return array<string, mixed>|true
-     */
-    private static function spreadEach(array|bool $what): array|bool
-    {
-        if ($what === true) {
-            return true;
-        }
-        if (isset($what['each'])) {
-            $what['each'] = self::spreadEach($what['each']);
-            if ($what['each'] === true) {
-                return true; // all of every item is all of it
-            }
-            foreach ($what['keys'] ?? [] as $key => $sub) {
-                $what['keys'][$key] = self::mergeReads($sub, $what['each']);
-            }
-        }
-        foreach ($what['keys'] ?? [] as $key => $sub) {
-            $what['keys'][$key] = self::spreadEach($sub);
-        }
-        return $what;
-    }
-
-    /**
-     * @param array<string, mixed>|true $a
-     * @param array<string, mixed>|true $b
-     * @return array<string, mixed>|true
-     */
-    private static function mergeReads(array|bool $a, array|bool $b): array|bool
-    {
-        if ($a === true || $b === true) {
-            return true;
-        }
-        foreach ($b['keys'] ?? [] as $key => $sub) {
-            $a['keys'][$key] = isset($a['keys'][$key]) ? self::mergeReads($a['keys'][$key], $sub) : $sub;
-        }
-        if (isset($b['each'])) {
-            $a['each'] = isset($a['each']) ? self::mergeReads($a['each'], $b['each']) : $b['each'];
-        }
-        return $a;
     }
 
     /**
@@ -451,7 +363,7 @@ final class Emitter
     }
 
     /**
-     * Notes a read of $steps of the server-side value $name (see $reads), and for a tagged read, what was read.
+     * Notes a read of $steps of the server-side value $name (see Reads), and for a tagged read, what was read.
      *
      * @param list<int|string|null> $steps
      * @param array{steps: list<int|string|null>, whole: bool, tag: int|null}|null $path
@@ -1088,6 +1000,8 @@ final class Emitter
                 return ["(__pe.php.at({$n['tmp']}, {$key}) ?? null)", 'any'];
             case 'skip':
                 throw new CompileError('Empty array elements are not supported', $n['p']);
+            case 'if':
+                return $this->ifExpr($n, $scope);
             case 'tern':
                 $c = $this->cond($n['c'], $scope);
                 [$t, $tt] = $this->expr($n['t'], $scope);
@@ -1281,10 +1195,6 @@ final class Emitter
             return ['p.' . $name, 'any'];
         }
         if (isset($c->locals[$name]) || in_array($name, $c->paramNames, true)) {
-            $top = count($this->captureStack) - 1;
-            if ($top >= 0) {
-                $this->captureStack[$top][$name] = true;
-            }
             $this->readServerValue($name, $path['steps'] ?? [], $path);
             $this->rowRead('p.' . $name);
             return ['p.' . $name, 'any'];
@@ -1362,20 +1272,81 @@ final class Emitter
 
     /**
      * The AST of code the analyzer found in the body: ['expr' => code, 'offset' => template offset], or a tree
-     * of if/else conditions ['cond' => code, 'then' => tree, 'else' => tree], which becomes nested ?:.
+     * of if/else conditions ['cond' => code, 'then' => tree, 'else' => tree], which becomes nested ?: ('if').
+     * The server decides a condition that reads no state ('decide' => its number), so its code isn't compiled.
      *
      * @param array<string, mixed> $tree
      * @return array<string, mixed>
      */
     private function treeAst(array $tree): array
     {
+        $map = $this->env->templateToSource;
+        $base = $tree['offset'] ?? 0;
         if (isset($tree['cond'])) {
             $cond = $this->treeAst($tree['cond']);
-            return ['k' => 'tern', 'c' => $cond, 't' => $this->treeAst($tree['then']), 'f' => $this->treeAst($tree['else']), 'p' => $cond['p']];
+            return ['k' => 'if', 'c' => $cond, 't' => $this->treeAst($tree['then']), 'f' => $this->treeAst($tree['else']), 'p' => $cond['p']];
         }
-        $map = $this->env->templateToSource;
-        $base = $tree['offset'];
+        if (isset($tree['decide'])) {
+            return ['k' => 'decided', 'decide' => $tree['decide'], 'p' => $map($base)];
+        }
+        if (isset($tree['terms'])) {
+            return ['k' => 'all', 'op' => $tree['op'], 'terms' => array_map($this->treeAst(...), $tree['terms']), 'p' => $map($base)];
+        }
         return (new Parser($tree['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
+    }
+
+    /**
+     * An if of the component's body, as ?:. Each side is compiled on the path its condition puts it on (see $path).
+     *
+     * @param array<string, mixed> $n
+     * @return array{0: string, 1: string}
+     */
+    private function ifExpr(array $n, Scope $scope): array
+    {
+        $cond = $n['c'];
+        if ($cond['k'] === 'decided' && isset($this->path[$cond['decide']])) {
+            return $this->expr($this->path[$cond['decide']] ? $n['t'] : $n['f'], $scope); // the same if, further out
+        }
+        $c = $this->ifCond($cond, $scope);
+        $outer = $this->path;
+        try {
+            $this->path = $outer + ComponentAnalyzer::decidedBy($cond, true);
+            [$t, $tt] = $this->expr($n['t'], $scope);
+            $this->path = $outer + ComponentAnalyzer::decidedBy($cond, false);
+            [$f, $ft] = $this->expr($n['f'], $scope);
+        } finally {
+            $this->path = $outer;
+        }
+        return ["({$c} ? {$t} : {$f})", $tt === $ft ? $tt : 'any'];
+    }
+
+    /** @param array<string, mixed> $cond */
+    private function ifCond(array $cond, Scope $scope): string
+    {
+        if ($cond['k'] === 'decided') {
+            $top = count($this->captureStack) - 1;
+            if ($top >= 0) {
+                $this->captureStack[$top]->decision($this->path, $cond['decide']);
+            }
+            $js = 'p[' . self::json(Captures::decisionProp($cond['decide'])) . ']';
+            $this->rowRead($js);
+            return $js;
+        }
+        if ($cond['k'] !== 'all') {
+            return $this->cond($cond, $scope);
+        }
+        // $admin && $code === $secret: what comes after $admin is read only when it is true
+        $outer = $this->path;
+        try {
+            $terms = [];
+            foreach ($cond['terms'] as $term) {
+                $terms[] = $this->ifCond($term, $scope);
+                $this->path += ComponentAnalyzer::decidedBy($term, $cond['op'] === '&&');
+            }
+        } finally {
+            $this->path = $outer;
+        }
+        return '(' . implode(" {$cond['op']} ", $terms) . ')';
     }
 
     /** @param array<string, mixed> $n */
@@ -2226,7 +2197,7 @@ final class Emitter
         }
 
         // What is read of a server-side value: count($rows) reads only its keys, and array_map(fn($row) => ...,
-        // $rows) its keys and what the function reads of $row (see $reads)
+        // $rows) its keys and what the function reads of $row (see Reads)
         $early = [];
         $suffix = null;
         if (!$hasSpread && ($lower === 'count' || $lower === 'sizeof') && $count === 1) {
@@ -2638,7 +2609,7 @@ final class Emitter
             $this->readVar($use['name'], $use['p'], $scope);
         }
 
-        // The list reads the keys of a server-side value; its rows, what they read of their item (see $reads)
+        // The list reads the keys of a server-side value; its rows, what they read of their item (see Reads)
         $tag = ++$this->readTagCounter;
         [$arrJs] = $param['php'] ? $this->exprReading($args[1]['x'], $scope, [null], false, $tag) : $this->expr($args[1]['x'], $scope);
         $rowScope = $scope->child();

@@ -85,6 +85,7 @@ Whatever browser code needs is in the page, and anyone who loads the page can re
 A value is in the page as soon as browser code reads it, even in a branch that rarely runs:
 `onClick={() => $debug ? log($apiKey) : null}` puts `$apiKey` in every page. Keep secrets (API keys, tokens,
 `env()` values) out of browser code: read them in a server function the handler calls, which runs on the server.
+The exception is an `if` the server decides: see [Branches for some visitors only](#branches-for-some-visitors-only).
 
 **Only what browser code reads is sent.** When it reads a value through keys written in the code, the page gets
 just those keys:
@@ -181,14 +182,54 @@ function Inbox(string $user): mixed
 ```
 
 The browser turns the branches into `?:`: `$label` is recomputed from them, and when `$open` changes, it renders
-the markup of the return that now applies. Markup assigned in a branch (`$panel = <div>...</div>;`) works too.
+the markup of the return that now applies. Markup assigned in a branch (`$panel = <div>...</div>;`) works too, and
+so do `elseif`, branches without braces and `if (...): ... endif;`.
+
+`Page::title()`, `Page::head()` and `Page::redirect()` follow the same paths: after
+`if ($open !== null) return ...;`, a title applies only while that return doesn't.
+
+### Branches for some visitors only
+
+The server decides a condition that reads no state. The browser gets the answer, and the page carries nothing that
+only the other branch reads:
+
+```php
+function Salaries(bool $isAdmin): mixed
+{
+    $open = state(false);
+    if (!$isAdmin) {
+        return <p onClick={() => $open = !$open}>{$open ? 'Ask your manager for access.' : 'Not for you'}</p>;
+    }
+    $rows = Db::select('SELECT name, salary FROM staff');
+    if ($open) {
+        return <ul>{array_map(fn($r) => <li key={$r['name']}>{$r['name']}: {$r['salary']}</li>, $rows)}</ul>;
+    }
+    return <button onClick={() => $open = true}>Show salaries</button>;
+}
+```
+
+A visitor who isn't an admin gets no `$rows`. The same goes for values assigned in branches
+(`if ($isAdmin) { $label = $secret; }`) and for the part of a condition that reads no state
+(`if ($open && $isAdmin)`). Such a condition can use anything PHP can, as it never runs in the browser.
+
+Two things it doesn't cover:
+
+- The code of every branch, with the text written in it, is in the page's JavaScript. Data belongs in variables.
+- It is about `if`. In a `?:`, `&&` or `match` inside markup or a handler, the browser decides, so it gets every
+  value they read.
+
+The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even
+when the page doesn't show that branch yet.
+
+### What can't be followed
 
 A few things keep a value from being recomputed. The compiler reports each of them:
 
 - Changing it in a loop, or with `.=` or `++`, instead of assigning it with `=`.
 - Reading it between two of its assignments.
 - A local computed after a return that depends on state, when a later return reads it. The browser has no value
-  for it when it switches to that markup, so compute it before the first `if`.
+  for it when it switches to that markup, so compute it before that `if`. (After a return the server decides, like
+  `if (!$isAdmin)` above, it is fine.)
 - A `return` inside a loop, a `switch` or a `try`, when the returned markup depends on state. Use if/else, `?:`
   or `match` to choose what to return.
 
