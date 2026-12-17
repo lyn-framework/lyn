@@ -379,7 +379,7 @@ final class FileCompiler
         }
         // if ($admin)  →  if ($__pe->decide(1, ($admin))): the browser gets the answer (see Captures)
         foreach ($comp->decisions as $id => $d) {
-            $edits[] = [$d['from'], $d['to'], "\$__pe->decide({$id}, (", '))', false];
+            $edits[] = [$d['from'], $d['to'], '$__pe->' . ($d['keep'] ? 'decideValue' : 'decide') . "({$id}, (", '))', false];
         }
         foreach ($comp->calls as $c) {
             $client->beginCapture();
@@ -505,10 +505,13 @@ final class FileCompiler
                 $names = array_merge($names, $comp->decisions[$id]['vars']);
             }
             foreach ($root['exits'] as $exit) {
-                foreach ($exit['path'] as $id => $way) {
-                    if (($read['path'][$id] ?? $way) !== $way) {
-                        continue 2;
-                    }
+                // (the state can be another one when the browser reads it than when the server stopped here)
+                $stops = true;
+                foreach ($exit['path'] as [$cond, $way]) {
+                    $stops = Decisions::bounded(Decisions::both($stops, Decisions::may($cond, $way)));
+                }
+                if (Decisions::both($read['path'], Decisions::visible($stops)) === false) {
+                    continue;
                 }
                 foreach ($names as $name) {
                     if (($root['assigned'][$name] ?? -1) > $exit['at']) {

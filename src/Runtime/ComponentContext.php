@@ -178,6 +178,13 @@ final class ComponentContext
         return $this->decisions[$id] = (bool) $condition;
     }
 
+    /** decide() for what a local is assigned (`$show = $isEditor;`, then `if ($show && $open)`): it keeps its value. */
+    public function decideValue(int $id, mixed $value): mixed
+    {
+        $this->decisions[$id] = (bool) $value;
+        return $value;
+    }
+
     /** Captures server locals read by reactive Page::* effects and returns the rendered markup unchanged. */
     public function pageCaptures(mixed $result, array ...$captures): mixed
     {

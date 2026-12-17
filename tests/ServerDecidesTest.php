@@ -210,6 +210,7 @@ PHP;
     {
         $this->testPages();
         $this->testCompiled();
+        $this->testFlags();
         $this->testLocalsAfterAReturn();
     }
 
@@ -307,13 +308,18 @@ PHP;
         Assert::notContains('decide', $php('function B(bool $big) { $n = state(0); if ($big) { return <b>{$n}</b>; } return <i>{$n}</i>; }'));
         Assert::notContains('decide', $php('function C(bool $big) { if ($big) { $a = 1; } else { $a = 2; } return <i>{$a}</i>; }'));
 
-        // Operators that bind looser than && and ||: the whole condition is the browser's
-        foreach (['$n and $big', '$big && $n ?: $big', '$n ?? $big && $big'] as $cond) {
+        // Operators that bind looser than && and || (and don't do the same): the whole condition is the browser's
+        foreach (['$n xor $big', '$big && $n ?: $big', '$n ?? $big && $big'] as $cond) {
             Assert::contains('p.big', $js(str_replace('COND', $cond, 'function D(bool $big) { $n = state(0); if (COND) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }')), $cond);
         }
         Assert::contains('((p["if:1"] && __pe.php.bool(s.n)) ? 1 : 2)', $js('function E(bool $big) { $n = state(0); if ($big && $n) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }'));
 
-        // A local with one value is seen through; one that gets its value in branches, or from itself, is not
+        Assert::contains('((__pe.php.bool(s.n) && p["if:1"]) ? 1 : 2)', $js('function E(bool $big) { $n = state(0); if ($n and $big) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }'));
+
+        // A condition that asks the same as one further out isn't asked again
+        Assert::notContains('never', $js('function G(bool $big) { $n = state(0); $v = 0; if ($big) { if (!$big) { $v = "never"; } else { $v = $n; } } return <i onClick={() => $n++}>{$v}</i>; }'));
+
+        // A local with one value is seen through; one that gets its value in branches keeps its own code
         $f = static fn (string $body): string => "function F(bool \$big) { \$n = state(0); {$body} if (\$s) { \$v = 1; } else { \$v = 2; } return <i onClick={() => \$n++}>{\$v}</i>; }";
         Assert::notContains('p.big', $js($f('$s = $big && $n;')));
         Assert::contains('p["if:', $js($f('$s = false; if ($big) { $s = $n > 0; }')));
@@ -323,6 +329,71 @@ PHP;
         // In markup the browser renders, the props are its own: it decides
         $src = 'function Row(bool $big) { $o = state(0); if ($big) { $v = "B" . $o; } else { $v = "S" . $o; } return <i onClick={() => $o++}>{$v}</i>; } function L() { $n = state([1, 2]); return <div onClick={() => $n = []}>{array_map(fn($x) => <Row big={$x > 1} />, $n)}</div>; }';
         Assert::contains('__pe.php.bool(p.big)', $js($src));
+    }
+
+    /** `$show` set in several steps: whether it can be true for this visitor decides what the page carries. */
+    private function testFlags(): void
+    {
+        $leak = '$v = "no"; if ($show) { $v = $secret; }';
+        $forms = [
+            '$show = false; if ($admin) { $show = $n > 0; } ' . $leak,
+            'if ($admin) { $show = $n > 0; } else { $show = false; } ' . $leak,
+            '$show = $n > 0; if (!$admin) $show = false; ' . $leak,
+            '$show = $admin ? $n > 0 : false; $v = $show ? $secret : "no";',
+            '$show = $n > 0; if (!$admin) { $show = false; } $also = $show; if ($also && $n < 9) { $v = $secret; } else { $v = "no"; }',
+            '$hide = false; if (!$admin) $hide = true; elseif ($n === 0) $hide = true; $v = "no"; if (!$hide) { $v = $secret; }',
+            '$show = $admin ? $n > 0 : false; $v = "no"; if ($show !== false) { $v = $secret; }',
+            '$show = $admin && $n > 0; $v = "no"; if ($show === true) { $v = $secret; }',
+            '$show = $admin; if ($n === 0) $show = false; $v = "no"; if ((bool) $show) { $v = $secret; }',
+            '$v = "no"; if (($n > 0 && $admin) || ($n > 1 && $admin)) { $v = $secret; }',
+            '$v = "no"; if ($n > 0 and $admin) { $v = $secret; }',
+            '$show = $n > 0; if (!$admin) { $show = false; } if (!$show) { return <p onClick={() => $n++}>no</p>; } return <p onClick={() => $n++}>{$secret}</p>;',
+        ];
+        // The same question twice: past `$n > 0 && !$admin`, `$n > 0` is for admins only
+        $denied = '{ return <p onClick={() => $n++}>denied</p>; }';
+        $twice = [
+            '$v = "no"; if ($n > 0 && !$admin) ' . $denied . ' if ($n > 0) { return <p onClick={() => $n++}>{$secret}</p>; }',
+            '$v = "no"; if ($n > 0 && !$admin) { $v = "denied"; } elseif ($n > 0) { $v = $secret; }',
+            '$v = "no"; if ($n > 0) { if (!$admin) ' . $denied . ' } if ($n > 0) { $v = $secret; }',
+            '$open = $n > 0; $v = "no"; if ($open && !$admin) { $v = "denied"; } elseif ($n > 0) { $v = $secret; }',
+            '$v = "no"; if ($n === 0) { $v = "no"; } elseif (!$admin) { $v = "denied"; } else { $v = $secret; }',
+            '$v = "no"; if ($n !== 0 && !$admin) { $v = "denied"; } elseif (!($n === 0)) { $v = $secret; }',
+            '$l = str_repeat("x", $n); $v = "no"; if (strlen($l) > 0 && !$admin) { $v = "denied"; } elseif (strlen($l) > 0) { $v = $secret; }',
+        ];
+        $dir = sys_get_temp_dir() . '/lyn_sf_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        try {
+            $src = "<?php\n";
+            foreach ([...$forms, ...$twice] as $i => $body) {
+                $src .= "function Sf{$i}(bool \$admin) { \$n = state(0); \$secret = strrev('TERCESPOT'); {$body} return <p onClick={() => \$n++}>{\$v}</p>; }\n";
+            }
+            // A condition isn't asked before the one that guards it, also when the browser needs both answers
+            $src .= 'function SfOrder(?\\ArrayObject $user) { $n = state(0); $show = $n > 0; if ($user === null) { $show = false; } elseif ($user->count() > 5) { $show = true; }'
+                . ' if ($n > 8) { return <p onClick={() => $n++}>{$show ? "a" : "b"}</p>; } return <p onClick={() => $n++}>{$show ? "yes" : "no"}</p>; }';
+            // What these guard can be shown: the conditions are different ones, or a handler changes the state in between
+            $src .= 'function SfOther(bool $admin) { $n = state(0); $m = state(0); $v = "no"; if ($n > 0 && !$admin) { $v = "denied"; } elseif ($m > 0) { $v = strrev("TERCESPOT"); } return <p onClick={() => $m++}>{$v}</p>; }'
+                . ' function SfLater() { $n = state(0); $seen = state(""); if (!($n > 0)) { $v = "x"; } else { $v = strrev("TERCESPOT"); } if (!($n > 0)) { return <p onClick={() => { $n = 1; $seen = $v; }}>no</p>; } return <p onClick={() => $n++}>{$seen}</p>; }';
+            $compiled = Lyn::compileSource($src);
+            file_put_contents("{$dir}/components.php", $compiled->phpCode);
+            file_put_contents("{$dir}/components.js", \Lyn\Runtime\BrowserRuntime::withComponents(\Lyn\Compiler\JsMinifier::minify($compiled->jsCode)));
+            require "{$dir}/components.php";
+            $pages = [];
+            foreach ([...$forms, ...$twice] as $i => $body) {
+                $guest = (string) ComponentRegistry::render("Sf{$i}", ['admin' => false]);
+                Assert::notContains('TOPSECRET', $guest, "a guest's page: {$body}");
+                $admin = (string) ComponentRegistry::render("Sf{$i}", ['admin' => true]);
+                $pages[] = ['name' => "{$body} (guest)", 'html' => $guest, 'texts' => $i < count($forms) ? ['no', 'no', 'no'] : ['no', 'denied', 'denied'], 'titles' => null];
+                $pages[] = ['name' => "{$body} (admin)", 'html' => $admin, 'texts' => ['no', 'TOPSECRET', 'TOPSECRET'], 'titles' => null];
+            }
+            $pages[] = ['name' => 'another condition', 'html' => (string) ComponentRegistry::render('SfOther', ['admin' => false]), 'texts' => ['no', 'TOPSECRET', 'TOPSECRET'], 'titles' => null];
+            $pages[] = ['name' => 'a handler', 'html' => (string) ComponentRegistry::render('SfLater', []), 'texts' => ['no', 'TOPSECRET', 'TOPSECRET'], 'titles' => null];
+            $pages[] = ['name' => 'no user', 'html' => (string) ComponentRegistry::render('SfOrder', ['user' => null]), 'texts' => ['no', 'no', 'no'], 'titles' => null];
+            $pages[] = ['name' => 'a user', 'html' => (string) ComponentRegistry::render('SfOrder', ['user' => new \ArrayObject([1])]), 'texts' => ['no', 'yes', 'yes'], 'titles' => null];
+            $this->click($dir, $pages);
+        } finally {
+            array_map('unlink', glob("{$dir}/*") ?: []);
+            @rmdir($dir);
+        }
     }
 
     /** A local computed after a return is there when the server, not the browser, chose that return. */

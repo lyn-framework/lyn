@@ -43,7 +43,7 @@ final class ComponentAnalyzer
         $functions = [];
         foreach ($found['declarations'] as $decl) {
             if ($decl['isComponent']) {
-                $analysis = $this->analyzeComponentBody($decl['name'], $decl['body'], $decl['bodyStartOffset'], $decl['paramNames']);
+                $analysis = $this->analyzeComponentBody($decl['name'], $decl['body'], $decl['bodyStartOffset'], $decl['paramNames'], boolParams: $decl['boolParams']);
                 $components[] = new ComponentDefinition(
                     name: $decl['name'],
                     signatureParams: $decl['signatureParams'],
@@ -95,7 +95,7 @@ final class ComponentAnalyzer
     public function browserDefinition(array $decl, Closure $templateToSource): ComponentDefinition
     {
         $this->toSource = $templateToSource;
-        $analysis = $this->analyzeComponentBody($decl['name'], $decl['body'], $decl['bodyStartOffset'], $decl['paramNames'], true);
+        $analysis = $this->analyzeComponentBody($decl['name'], $decl['body'], $decl['bodyStartOffset'], $decl['paramNames'], true, $decl['boolParams']);
         return new ComponentDefinition(
             name: $decl['name'],
             signatureParams: $decl['signatureParams'],
@@ -340,6 +340,7 @@ final class ComponentAnalyzer
                 'returnType' => $returnType,
                 'params' => $params,
                 'paramNames' => array_column($params, 'name'),
+                'boolParams' => array_column(array_filter($params, static fn (array $p): bool => strtolower($p['type']) === 'bool'), 'name'),
                 'body' => substr($phpTemplate, $bodyStartOffset, $bodyEndOffset - $bodyStartOffset),
                 'startOffset' => $offsets[$i],
                 'endOffset' => $offsets[$bodyCloseIdx] + 1,
@@ -759,10 +760,11 @@ final class ComponentAnalyzer
      * Classifies the variables of a component body.
      *
      * @param string[] $paramNames
+     * @param string[] $boolParams those of type bool
      * @param bool $browser for browserDefinition(): every assigned variable is computed in the browser
      * @return array{states: array<string, string>, derived: array<string, array{expr: string, offset: int}>, dependents: array<string, true>, locals: array<string, true>}
      */
-    private function analyzeComponentBody(string $component, string $body, int $bodyOffset, array $paramNames, bool $browser = false): array
+    private function analyzeComponentBody(string $component, string $body, int $bodyOffset, array $paramNames, bool $browser = false, array $boolParams = []): array
     {
         // Significant tokens with byte positions relative to $body
         $raw = token_get_all('<?php ' . $body);
@@ -1249,13 +1251,44 @@ final class ComponentAnalyzer
         }
         // A condition of an if, for a tree: one that reads no state is the server's to decide (see condition()).
         // A value for a tree: `$admin ? $a : $b` is an if too
-        $decisionIds = [];
+        $fixed = array_fill_keys($paramNames, true);
+        foreach ($byVar as $var => $list) {
+            $fixed[$var] = count($list) === 1 && !isset($fixed[$var]) && $list[0]['op'] === '=' && $list[0]['depth'] === 0 && !$inGuard($list[0]['from']);
+        }
+        // Variables that stay the same while the browser evaluates a condition twice: state too, when only handlers set it
+        $asked = array_filter($fixed) + array_fill_keys(array_diff(array_keys($states), array_keys($byVar)), true);
+        for ($k = 2; $k + 1 < $n; $k++) {
+            // (an argument may be changed by reference: array_pop($rows))
+            if ($toks[$k]['t'] === T_VARIABLE && in_array($toks[$k + 1]['t'], [',', ')'], true)
+                && ($toks[$k - 1]['t'] === ',' || ($toks[$k - 1]['t'] === '(' && in_array($toks[$k - 2]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_VARIABLE, ')'], true)))) {
+                unset($fixed[substr($toks[$k]['v'], 1)]);
+                if (!self::onlyReads($toks, $k)) {
+                    unset($asked[substr($toks[$k]['v'], 1)]);
+                }
+            }
+        }
+        $decisionIds = ['fixed' => array_filter($fixed), 'asked' => $asked, 'bool' => array_fill_keys(array_filter($boolParams, static fn (string $p): bool => !isset($byVar[$p])), true)];
         $stateful = static fn (int $from, int $to): bool => $refs($from, $to) || $hasPagePath($from, $to);
         $cond = $browser
             ? static fn (int $from, int $to): array => $span($from - 1, $to)
-            : function (int $from, int $to) use ($toks, $span, $stateful, $single, $closureLocal, &$decisionIds): array {
-                return $this->condition($toks, $from, $to, $span, $stateful, $single, $closureLocal, $decisionIds);
+            : function (int $from, int $to) use ($toks, $span, $stateful, $single, $closureLocal, &$decisionIds, &$flag): array {
+                return $this->condition($toks, $from, $to, $span, $stateful, $single, $flag, $closureLocal, $decisionIds);
             };
+        // `$show = $n > 0; if (!$admin) $show = false;`: when a local with more than one value can be true
+        $flags = [];
+        $flag = function (string $var) use (&$flags, &$decisionIds, &$flag, $dependent, $byVar, $paramNames, $stmts, $toks, $span, $stateful, $single, $closureLocal, $cond, $bodyOffset): ?array {
+            if (!array_key_exists($var, $flags)) {
+                $flags[$var] = null;
+                if (isset($dependent[$var]) && !in_array($var, $paramNames, true)) {
+                    // (not an arrow function: it would number the decisions in a copy)
+                    $truth = function (int $from, int $to) use ($toks, $span, $stateful, $single, &$flag, $closureLocal, &$decisionIds): array {
+                        return $this->truth($toks, $from, $to, $span, $stateful, $single, $flag, $closureLocal, $decisionIds);
+                    };
+                    $flags[$var] = $this->branchValue($var, $byVar[$var], $stmts, $toks, $closureLocal, $truth, $cond, $bodyOffset);
+                }
+            }
+            return $flags[$var];
+        };
         $value = $browser
             ? static fn (int $from, int $to): array => $span($from - 1, $to)
             : fn (int $from, int $to): array => $this->valueTree($toks, $from, $to, $span, $cond);
@@ -1289,7 +1322,7 @@ final class ComponentAnalyzer
         foreach ([...array_values($derived), ...($root !== null ? [$root['tree']] : []), ...array_column($pageEffects, 'tree')] as $tree) {
             $decisions += $this->decisions($tree, $toks, $bodyOffset);
         }
-        ksort($decisions);
+        [$decisions, [$derived, $root, $pageEffects]] = $this->inSourceOrder($decisions, [$derived, $root, $pageEffects]);
 
         $returns = [];
         foreach (array_keys($returnToks) as $k) {
@@ -1721,7 +1754,7 @@ final class ComponentAnalyzer
             }
             return $cur;
         };
-        $tree = $walk($stmts, ['expr' => 'null', 'offset' => $bodyOffset + $toks[$list[0]['from']]['p']]);
+        $tree = $walk($stmts, ['expr' => 'null', 'offset' => $bodyOffset + $toks[$list[0]['from']]['p'], 'const' => false]);
         return $seen === count($list) ? $tree : null;
     }
 
@@ -1751,47 +1784,309 @@ final class ComponentAnalyzer
      * 'decide' => the number the server decides it under, so the browser gets the answer and not what it reads.
      * In one that reads state, the operands of its && and || that don't are the server's too, also through ! and
      * locals computed once: ['op' => '&&' or '||', 'terms' => conditions, 'offset' => ...] or ['not' => condition, ...].
+     * Code the browser evaluates as it is may have a 'may': a tree of conditions that is true when the code is, for
+     * what can come of it on this page (see Decisions::may()), and 'asks' => its number and whether it goes the same way
+     * as the first condition that asks the same.
      *
      * @param Closure(int, int): array{expr: string, offset: int} $span
      * @param Closure(int, int): bool $stateful
      * @param array<string, array{0: int, 1: int}> $single locals with one value, and the tokens of it
+     * @param Closure(string): (array<string, mixed>|null) $flag the tree of truth()s of a local with more than one value
      * @param array<int, true> $closureLocal
-     * @param array<int, int> $ids token a condition starts at => its number
+     * @param array<string, int|array<string, true>> $ids tokens of a condition => its number (and 'next', the next
+     *        one; 'fixed', the variables with one value; and what sameDecision() keeps)
      * @return array<string, mixed>
      */
-    private function condition(array $toks, int $from, int $to, Closure $span, Closure $stateful, array $single, array $closureLocal, array &$ids): array
+    private function condition(array $toks, int $from, int $to, Closure $span, Closure $stateful, array $single, Closure $flag, array $closureLocal, array &$ids): array
     {
         $code = $span($from - 1, $to);
         if (!$stateful($from, $to)) {
             if (!str_contains($code['expr'], '__PE_JSX_')) {
-                $code['decide'] = $ids[$from] ??= count($ids) + 1;
+                $ids['next'] ??= 1;
+                $code['decide'] = $ids["{$from}-{$to}"] ??= $ids['next']++;
                 $code['toks'] = [$from, $to];
+                $code['as'] = $this->sameDecision($toks, $from, $to, $code, $ids);
             }
             return $code;
         }
+        $code['bool'] = $this->boolCode($toks, $from, $to, $ids['bool'] ?? []);
+        $question = str_contains($code['expr'], '__PE_JSX_') ? null : $this->question($toks, $from, $to, $ids['asked'] ?? [], true);
+        if ($question !== null) {
+            $ids['states'] ??= Decisions::STATE;
+            $code['asks'] = [$ids["state {$question[0]}"] ??= $ids['states']++, $question[1]];
+        }
+        $followed = static fn (array $c): bool => isset($c['decide']) || isset($c['terms']) || isset($c['not']) || isset($c['may']);
+        $part = function (int $f, int $t) use ($toks, $span, $stateful, &$single, $flag, $closureLocal, &$ids): array {
+            return $this->condition($toks, $f, $t, $span, $stateful, $single, $flag, $closureLocal, $ids);
+        };
+        $truth = function (int $f, int $t) use ($toks, $span, $stateful, &$single, $flag, $closureLocal, &$ids): array {
+            return $this->truth($toks, $f, $t, $span, $stateful, $single, $flag, $closureLocal, $ids);
+        };
         while ($to - $from > 2 && $toks[$from]['t'] === '(' && $this->matchIn($toks, $from, '(', ')') === $to - 1) {
             $from++;
             $to--;
         }
         if ($to - $from === 1 && $toks[$from]['t'] === T_VARIABLE) {
             $name = substr($toks[$from]['v'], 1);
-            if (!isset($single[$name]) || isset($closureLocal[$from])) {
+            if (isset($closureLocal[$from])) {
                 return $code;
+            }
+            if (!isset($single[$name])) {
+                $may = $flag($name);
+                return $may !== null ? $code + ['may' => $may] : $code;
             }
             [$f, $t] = $single[$name];
             unset($single[$name]); // ($a = $b; $b = $a;)
-            $seen = $this->condition($toks, $f, $t, $span, $stateful, $single, $closureLocal, $ids);
-            return isset($seen['terms']) || isset($seen['not']) ? $seen : $code;
+            foreach ($this->operators($toks, $f, $t) as $op => $_) {
+                if (in_array($op, [T_LOGICAL_AND, T_LOGICAL_OR, T_LOGICAL_XOR], true)) {
+                    return $code; // ($show = $open and $admin is ($show = $open) and $admin)
+                }
+            }
+            $seen = $part($f, $t);
+            if (isset($seen['terms']) || isset($seen['not'])) {
+                return $seen;
+            }
+            return isset($seen['may']) ? $code + ['may' => $seen['may']] : ['bool' => self::isBool($seen)] + array_intersect_key($seen, ['asks' => true]) + $code;
         }
-        if ($toks[$from]['t'] === '!') {
+
+        // From the operator that binds least. What binds less than the ones here (=, print, fn): just code
+        $ops = $this->operators($toks, $from, $to);
+        foreach ([[T_LOGICAL_OR, '||'], [T_LOGICAL_XOR, null], [T_LOGICAL_AND, '&&'], ['=', null], ['?', '?'], [T_COALESCE, null], [T_BOOLEAN_OR, '||'], [T_BOOLEAN_AND, '&&'],
+            ['|', null], ['^', null], [T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG, null], [T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG, null]] as [$t, $op]) {
+            if (!isset($ops[$t])) {
+                continue;
+            }
+            if ($op === null) {
+                return $code;
+            }
+            if ($op === '?') {
+                $if = $ops['?'][0];
+                $else = $ops[':'][0] ?? null;
+                if ($else === null || count($ops['?']) > 1) {
+                    return $code; // (PHP has a ?: in a ?: in parentheses)
+                }
+                return $code + ['may' => $else === $if + 1
+                    ? ['op' => '||', 'terms' => [$a = $truth($from, $if), $b = $truth($else + 1, $to)], 'bool' => self::isBool($a) && self::isBool($b)]
+                    : ['cond' => $part($from, $if), 'then' => $truth($if + 1, $else), 'else' => $truth($else + 1, $to)]];
+            }
+            $terms = [];
+            $start = $from;
+            foreach ([...$ops[$t], $to] as $k) {
+                $terms[] = $part($start, $k);
+                $start = $k + 1;
+            }
+            return array_filter($terms, $followed) !== [] ? ['op' => $op, 'terms' => $terms, 'offset' => $code['offset']] : $code;
+        }
+
+        // $show === true, false == $show: no more than $show (or !$show) says
+        foreach ([T_IS_IDENTICAL => true, T_IS_EQUAL => true, T_IS_NOT_IDENTICAL => false, T_IS_NOT_EQUAL => false] as $t => $same) {
+            $k = $ops[$t][0] ?? null;
+            if ($k === null || count($ops[$t]) > 1) {
+                continue;
+            }
+            foreach ([[$from, $k, $k + 1, $to], [$k + 1, $to, $from, $k]] as [$lf, $lt, $f, $t2]) {
+                $word = $lt - $lf === 1 && $toks[$lf]['t'] === T_STRING ? strtolower($toks[$lf]['v']) : '';
+                if ($word === 'true' || $word === 'false') {
+                    $of = $truth($f, $t2);
+                    $is = $word === 'true' ? $of : ['not' => $of];
+                    if (($t === T_IS_IDENTICAL || $t === T_IS_NOT_IDENTICAL) && !self::isBool($of)) {
+                        $is = ['op' => '&&', 'terms' => [$is, ['expr' => '']]]; // (1 === true is false)
+                    }
+                    return $code + ['may' => $same ? $is : ['not' => $is]];
+                }
+            }
+            return $code;
+        }
+        if ($toks[$from]['t'] === '!' || $toks[$from]['t'] === T_BOOL_CAST) {
             $rest = $from + 1;
-            $whole = $to - $rest === 1 || ($toks[$rest]['t'] === '(' && $this->matchIn($toks, $rest, '(', ')') === $to - 1) || $toks[$rest]['t'] === '!';
+            $whole = $to - $rest === 1 || ($toks[$rest]['t'] === '(' && $this->matchIn($toks, $rest, '(', ')') === $to - 1) || in_array($toks[$rest]['t'], ['!', T_BOOL_CAST], true);
             if ($whole) {
-                $inner = $this->condition($toks, $rest, $to, $span, $stateful, $single, $closureLocal, $ids);
-                return isset($inner['terms']) || isset($inner['not']) ? ['not' => $inner, 'offset' => $code['offset']] : $code;
+                $inner = $part($rest, $to);
+                if (!$followed($inner)) {
+                    return $code;
+                }
+                return $toks[$from]['t'] === '!' ? ['not' => $inner, 'offset' => $code['offset']] : $code + ['may' => $inner];
             }
         }
-        $at = [T_BOOLEAN_OR => [], T_BOOLEAN_AND => []];
+        return $code;
+    }
+
+    /**
+     * Numbers the server's decisions by where they are in the body, and has those that ask the same refer to the
+     * first one there: what asks for them later does it in that order (see Decisions).
+     *
+     * @param array<int, array<string, mixed>> $decisions
+     * @param array<mixed> $trees
+     * @return array{0: array<int, array<string, mixed>>, 1: array<mixed>}
+     */
+    private function inSourceOrder(array $decisions, array $trees): array
+    {
+        uasort($decisions, static fn (array $a, array $b): int => [$a['from'], $b['to']] <=> [$b['from'], $a['to']]);
+        $numbers = [];
+        $first = [];
+        $as = [];
+        foreach ($decisions as $id => $d) {
+            $numbers[$id] = count($numbers) + 1;
+            [$of, $same] = $d['as'];
+            $first[$of] ??= [$numbers[$id], $same];
+            $as[$id] = [$first[$of][0], $first[$of][1] === $same];
+        }
+        $out = [];
+        foreach ($decisions as $id => $d) {
+            $out[$numbers[$id]] = ['as' => $as[$id]] + $d;
+        }
+        return [$out, Decisions::renumber($trees, $numbers, $as)];
+    }
+
+    /**
+     * The first decision that asks the same as this one, and whether it has to go the same way: `if (!$admin) ...`
+     * after `if ($admin) ...`. Only for what stays the same: variables with one value, no calls and no objects.
+     *
+     * @param array<string, mixed> $code the decision
+     * @param array<string, mixed> $ids
+     * @return array{0: int, 1: bool, 2?: array<string, mixed>} 2: the first decision
+     */
+    private function sameDecision(array $toks, int $from, int $to, array $code, array &$ids): array
+    {
+        $id = $code['decide'];
+        $question = $this->question($toks, $from, $to, $ids['fixed'], false);
+        if ($question === null) {
+            return [$id, true];
+        }
+        [$text, $way] = $question;
+        $first = $ids["={$text}"] ??= [$id, $way, $code + ['as' => [$id, true]]];
+        return [$first[0], $first[1] === $way, ...($first[0] === $id ? [] : [$first[2]])];
+    }
+
+    /** Functions that give the same for the same arguments, and don't change them */
+    private const READ_ONLY = ['count', 'sizeof', 'strlen', 'mb_strlen', 'trim', 'strtolower', 'strtoupper', 'mb_strtolower', 'mb_strtoupper', 'in_array',
+        'array_key_exists', 'str_contains', 'str_starts_with', 'str_ends_with', 'is_null', 'is_array', 'is_string', 'is_int', 'is_numeric', 'intval', 'abs', 'min', 'max'];
+
+    /** Whether the function a variable is an argument of, on its own, is one of READ_ONLY. */
+    private static function onlyReads(array $toks, int $k): bool
+    {
+        for ($depth = 0, $j = $k - 1; $j > 0; $j--) {
+            $t = $toks[$j]['t'];
+            if ($t === ')' || $t === ']' || $t === '}') {
+                $depth++;
+            } elseif (($t === '(' || $t === '[' || $t === '{') && $depth-- === 0) {
+                return $t === '(' && $toks[$j - 1]['t'] === T_STRING && in_array(strtolower($toks[$j - 1]['v']), self::READ_ONLY, true)
+                    && !in_array($toks[$j - 2]['t'], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_NEW, T_FUNCTION], true);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What a condition asks, the same for all that always have the same answer or always the opposite one, and whether
+     * this one is true when the answer is yes. null when its answer may change: it calls something, or reads a
+     * variable that isn't one of $fixed.
+     *
+     * @param array<string, true> $fixed
+     * @param bool $calls whether it may call the functions of READ_ONLY
+     * @return array{0: string, 1: bool}|null
+     */
+    private function question(array $toks, int $from, int $to, array $fixed, bool $calls): ?array
+    {
+        $way = true;
+        for (;;) {
+            if ($to - $from > 2 && $toks[$from]['t'] === '(' && $this->matchIn($toks, $from, '(', ')') === $to - 1) {
+                $from++;
+                $to--;
+            } elseif ($toks[$from]['t'] === '!' && ($to - $from === 2 || ($toks[$from + 1]['t'] === '(' && $this->matchIn($toks, $from + 1, '(', ')') === $to - 1))) {
+                $from++;
+                $way = !$way;
+            } else {
+                break;
+            }
+        }
+        // $a !== $b is !($a === $b)
+        $not = null;
+        $ops = $this->operators($toks, $from, $to);
+        if (array_intersect_key($ops, array_flip(['=', '?', T_COALESCE, T_LOGICAL_OR, T_LOGICAL_XOR, T_LOGICAL_AND, T_BOOLEAN_OR, T_BOOLEAN_AND, '|', '^',
+            T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG, T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG])) === []) {
+            $not = $ops[T_IS_NOT_IDENTICAL][0] ?? $ops[T_IS_NOT_EQUAL][0] ?? null;
+            $way = $not === null ? $way : !$way;
+        }
+        $text = '';
+        for ($k = $from; $k < $to; $k++) {
+            $t = $toks[$k]['t'];
+            if ($calls && $t === '(' && $k > $from && $toks[$k - 1]['t'] === T_STRING && in_array(strtolower($toks[$k - 1]['v']), self::READ_ONLY, true)) {
+                $t = '';
+            }
+            if (($t === T_VARIABLE && !isset($fixed[substr($toks[$k]['v'], 1)])) || in_array($t, [T_NEW, T_INC, T_DEC, T_FN, T_FUNCTION, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, '`'], true)
+                || isset(self::ASSIGN_OPS[$t]) || ($t === '(' && $k > $from && in_array($toks[$k - 1]['t'], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_VARIABLE, ')', ']', '}'], true))) {
+                return null;
+            }
+            $text .= ($k === $not ? ($t === T_IS_NOT_IDENTICAL ? '===' : '==') : $toks[$k]['v']) . ' ';
+        }
+        return [$text, $way];
+    }
+
+    /**
+     * Whether a condition() or truth() is true or false, and nothing else that counts as one of them.
+     *
+     * @param array<string, mixed> $tree
+     */
+    private static function isBool(array $tree): bool
+    {
+        if (isset($tree['may'])) {
+            return self::isBool($tree['may']);
+        }
+        if (isset($tree['cond'])) {
+            return self::isBool($tree['then']) && self::isBool($tree['else']);
+        }
+        return $tree['bool'] ?? (isset($tree['terms']) || isset($tree['not']));
+    }
+
+    /**
+     * Whether code can only be true or false, by how it looks: a comparison, &&, !, isset(), true, a bool parameter.
+     *
+     * @param array<string, true> $bools parameters of type bool
+     */
+    private function boolCode(array $toks, int $from, int $to, array $bools): bool
+    {
+        while ($to - $from > 2 && $toks[$from]['t'] === '(' && $this->matchIn($toks, $from, '(', ')') === $to - 1) {
+            $from++;
+            $to--;
+        }
+        $first = $toks[$from];
+        if ($to - $from === 1) {
+            return ($first['t'] === T_STRING && in_array(strtolower($first['v']), ['true', 'false'], true)) || ($first['t'] === T_VARIABLE && isset($bools[substr($first['v'], 1)]));
+        }
+        $ops = $this->operators($toks, $from, $to);
+        foreach (['=', '?', T_COALESCE] as $t) {
+            if (isset($ops[$t])) {
+                return false;
+            }
+        }
+        foreach ([T_LOGICAL_OR, T_LOGICAL_XOR, T_LOGICAL_AND, T_BOOLEAN_OR, T_BOOLEAN_AND] as $t) {
+            if (isset($ops[$t])) {
+                return true;
+            }
+        }
+        foreach (['|', '^', T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG, T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG, T_SPACESHIP] as $t) {
+            if (isset($ops[$t])) {
+                return false;
+            }
+        }
+        foreach ([T_IS_EQUAL, T_IS_NOT_EQUAL, T_IS_IDENTICAL, T_IS_NOT_IDENTICAL, '<', '>', T_IS_SMALLER_OR_EQUAL, T_IS_GREATER_OR_EQUAL, T_INSTANCEOF] as $t) {
+            if (isset($ops[$t])) {
+                return true;
+            }
+        }
+        $at = $toks[$from + 1]['t'] === '(' ? $this->matchIn($toks, $from + 1, '(', ')') : $from + 1;
+        return in_array($first['t'], ['!', T_BOOL_CAST, T_ISSET, T_EMPTY], true) && $at === $to - 1;
+    }
+
+    /**
+     * The operators of an expression that aren't inside brackets, by the ones condition() and truth() look for.
+     *
+     * @return array<int|string, list<int>> token type => where they are
+     */
+    private function operators(array $toks, int $from, int $to): array
+    {
+        $out = [];
         $depth = 0;
         for ($k = $from; $k < $to; $k++) {
             $t = $toks[$k]['t'];
@@ -1799,30 +2094,51 @@ final class ComponentAnalyzer
                 $depth++;
             } elseif ($t === ')' || $t === ']' || $t === '}') {
                 $depth--;
-            } elseif ($depth === 0 && isset($at[$t])) {
-                $at[$t][] = $k;
-            } elseif ($depth === 0 && ($t === '?' || isset(self::ASSIGN_OPS[$t]) || in_array($t, [T_COALESCE, T_LOGICAL_AND, T_LOGICAL_OR, T_LOGICAL_XOR, T_FN, T_PRINT, T_THROW], true))) {
-                return $code; // binds looser than || or &&: the operands aren't what they look like
-            }
-        }
-        foreach ($at as $op => $splits) {
-            if ($splits === []) {
-                continue;
-            }
-            $terms = [];
-            $start = $from;
-            foreach ([...$splits, $to] as $k) {
-                $terms[] = $this->condition($toks, $start, $k, $span, $stateful, $single, $closureLocal, $ids);
-                $start = $k + 1;
-            }
-            foreach ($terms as $term) {
-                if (isset($term['decide']) || isset($term['terms']) || isset($term['not'])) {
-                    return ['op' => $op === T_BOOLEAN_OR ? '||' : '&&', 'terms' => $terms, 'offset' => $code['offset']];
+            } elseif ($depth === 0) {
+                if (isset(self::ASSIGN_OPS[$t]) || in_array($t, [T_FN, T_FUNCTION, T_STATIC, T_PRINT, T_THROW, T_INCLUDE, T_REQUIRE, T_YIELD], true)) {
+                    $t = '=';
                 }
+                $out[$t][] = $k;
             }
-            return $code;
         }
-        return $code;
+        return $out;
+    }
+
+    /**
+     * A value of a local whose truth a condition asks (`$show = $n > 0;`), as a condition(): what reads no state in it
+     * is decided where it is assigned, and keeps its value ('keep').
+     *
+     * @param array<string, array{0: int, 1: int}> $single
+     * @param array<int, true> $closureLocal
+     * @param array<string, int> $ids
+     * @return array<string, mixed>
+     */
+    private function truth(array $toks, int $from, int $to, Closure $span, Closure $stateful, array $single, Closure $flag, array $closureLocal, array &$ids): array
+    {
+        while ($to - $from > 2 && $toks[$from]['t'] === '(' && $this->matchIn($toks, $from, '(', ')') === $to - 1) {
+            $from++;
+            $to--;
+        }
+        $code = $span($from - 1, $to);
+        if ($to - $from === 1) {
+            $word = strtolower($toks[$from]['v']);
+            if (in_array($toks[$from]['t'], [T_LNUMBER, T_DNUMBER], true)) {
+                return $code + ['const' => (float) str_replace('_', '', $word) !== 0.0 || preg_match('/^0[xbo]?0*[1-9a-f]/', $word) === 1];
+            }
+            if ($toks[$from]['t'] === T_CONSTANT_ENCAPSED_STRING) {
+                return $code + ['const' => !in_array(substr($word, 1, -1), ['', '0'], true)];
+            }
+            if ($toks[$from]['t'] === T_STRING && in_array($word, ['true', 'false', 'null'], true)) {
+                return $code + ['const' => $word === 'true', 'bool' => $word !== 'null'];
+            }
+        }
+        foreach ([T_LOGICAL_AND, T_LOGICAL_OR, T_LOGICAL_XOR] as $op) {
+            if (isset($this->operators($toks, $from, $to)[$op])) {
+                return $code; // ($show = $open and $admin is ($show = $open) and $admin)
+            }
+        }
+        $cond = $this->condition($toks, $from, $to, $span, $stateful, $single, $flag, $closureLocal, $ids);
+        return isset($cond['decide']) ? $cond + ['keep' => true, 'bool' => $this->boolCode($toks, $from, $to, $ids['bool'] ?? [])] : $cond;
     }
 
     /**
@@ -1866,7 +2182,7 @@ final class ComponentAnalyzer
             return $code; // (no ?:, or $a ?: $b)
         }
         $decided = static function (array $tree) use (&$decided): bool {
-            return isset($tree['decide']) || isset($tree['terms']) || isset($tree['not'])
+            return isset($tree['decide']) || isset($tree['terms']) || isset($tree['not']) || isset($tree['may'])
                 || (isset($tree['cond']) && ($decided($tree['cond']) || $decided($tree['then']) || $decided($tree['else'])));
         };
         $tree = [
@@ -1882,7 +2198,8 @@ final class ComponentAnalyzer
      * line, without comments, for the places that need the decision when the server didn't get to the if.
      *
      * @param array<string, mixed> $tree
-     * @return array<int, array{from: int, to: int, expr: string, vars: list<string>}> by number
+     * @return array<int, array{from: int, to: int, expr: string, vars: list<string>, keep: bool, as: array{0: int, 1: bool}}> by number: keep is
+     *         for a local's value, which stays what it is
      */
     private function decisions(array $tree, array $toks, int $bodyOffset): array
     {
@@ -1890,7 +2207,7 @@ final class ComponentAnalyzer
             return $this->decisions($tree['cond'], $toks, $bodyOffset) + $this->decisions($tree['then'], $toks, $bodyOffset) + $this->decisions($tree['else'], $toks, $bodyOffset);
         }
         $out = [];
-        foreach ($tree['terms'] ?? (isset($tree['not']) ? [$tree['not']] : []) as $term) {
+        foreach ($tree['terms'] ?? (isset($tree['not']) ? [$tree['not']] : (isset($tree['may']) ? [$tree['may']] : [])) as $term) {
             $out += $this->decisions($term, $toks, $bodyOffset);
         }
         if (isset($tree['decide'])) {
@@ -1906,8 +2223,11 @@ final class ComponentAnalyzer
                 $skip = is_array($tok) && in_array($tok[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true);
                 $expr .= $skip ? ' ' : (is_array($tok) ? $tok[1] : $tok);
             }
+            if (isset($tree['as'][2])) {
+                $out += $this->decisions($tree['as'][2], $toks, $bodyOffset);
+            }
             // (up to its last token: a comment may follow, and run to the end of the line)
-            $out[$tree['decide']] = ['from' => $toks[$from]['p'], 'to' => $toks[$to - 1]['p'] + strlen($toks[$to - 1]['v']), 'expr' => trim($expr), 'vars' => array_map(strval(...), array_keys($vars))];
+            $out[$tree['decide']] = ['from' => $toks[$from]['p'], 'to' => $toks[$to - 1]['p'] + strlen($toks[$to - 1]['v']), 'expr' => trim($expr), 'vars' => array_map(strval(...), array_keys($vars)), 'keep' => isset($tree['keep']), 'as' => [$tree['as'][0], $tree['as'][1]]];
         }
         return $out;
     }
@@ -1917,7 +2237,7 @@ final class ComponentAnalyzer
      * like `$open ? <A/> : <B/>`), what it returns as a tree of conditions (see branchValue), the returns to
      * wrap on the server, and the locals that are computed after the first return.
      *
-     * @return array{tree: array, returns: list<array{0: int, 1: int}>, fallsThrough: bool, exits: list<array{at: int, path: array<int, bool>}>, assigned: array<string, int>, at: int}|null
+     * @return array{tree: array, returns: list<array{0: int, 1: int}>, fallsThrough: bool, exits: list<array{at: int, path: list<array{0: array<string, mixed>, 1: bool}>}>, assigned: array<string, int>, at: int}|null
      *         exits: where it returns before its end, each with the conditions the server decided on the way there;
      *         assigned: where each local gets its last value
      */
@@ -1967,8 +2287,8 @@ final class ComponentAnalyzer
                         }
                         $reactive = $reactive || $refs($b['cond'][0], $b['cond'][1]);
                         $c = $cond($b['cond'][0], $b['cond'][1]);
-                        $values[] = $build(array_merge($b['body'], $rest), $path + self::decidedBy($c, true));
-                        $path += self::decidedBy($c, false);
+                        $values[] = $build(array_merge($b['body'], $rest), [...$path, [$c, true]]);
+                        $path[] = [$c, false];
                     }
                     $fallback = $s['branches'][count($s['branches']) - 1]['cond'] === null ? [] : $build($rest, $path);
                     return $this->chain($s['branches'], $values, $fallback, $cond);
@@ -2007,30 +2327,6 @@ final class ComponentAnalyzer
             }
         }
         return ['tree' => $tree, 'returns' => $returns, 'fallsThrough' => $fallsThrough, 'exits' => $exits, 'assigned' => $assigned, 'at' => $first];
-    }
-
-    /**
-     * Which way the conditions the server decides went when $cond came out as $value: all of them in an && that is
-     * true, or an || that is false.
-     *
-     * @param array<string, mixed> $cond a condition() of a tree
-     * @return array<int, bool> number => the way it went
-     */
-    public static function decidedBy(array $cond, bool $value): array
-    {
-        if (isset($cond['decide'])) {
-            return [$cond['decide'] => $value];
-        }
-        if (isset($cond['not'])) {
-            return self::decidedBy($cond['not'], !$value);
-        }
-        $out = [];
-        if (isset($cond['terms']) && ($cond['op'] === '&&') === $value) {
-            foreach ($cond['terms'] as $term) {
-                $out += self::decidedBy($term, $value);
-            }
-        }
-        return $out;
     }
 
     /** @return list<array{expr: string, offset: int}> the code at the ends of a tree of conditions */

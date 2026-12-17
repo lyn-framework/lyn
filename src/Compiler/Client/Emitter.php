@@ -11,7 +11,7 @@ use Lyn\Compiler\Ast\JsxExprNode;
 use Lyn\Compiler\Ast\JsxTextNode;
 use Lyn\Compiler\Captures;
 use Lyn\Compiler\CompileError;
-use Lyn\Compiler\ComponentAnalyzer;
+use Lyn\Compiler\Decisions;
 use Lyn\Compiler\SourceMap;
 use Lyn\Compiler\Project\Symbol;
 use stdClass;
@@ -93,9 +93,9 @@ final class Emitter
      * The conditions the server decides that the code being compiled sits behind, and which way they go (see
      * Captures): in `if ($admin) { $label = $secret; }`, $secret is read only where $admin is true.
      *
-     * @var array<int, bool>
+     * @var bool|array<int, mixed>
      */
-    private array $path = [];
+    private bool|array $path = true;
 
     /**
      * Set while compiling the variable at the bottom of $v['a'][$i]->b (or a variable looped over): the keys read
@@ -199,6 +199,8 @@ final class Emitter
         $this->jsxStack[] = $expr->nestedJsx;
         $frame = $this->pushFrame('handler', true);
         $frame->async = $ast['async'];
+        $path = $this->path;
+        $this->path = Decisions::visible($path); // (it runs later, and can change the state)
         try {
             $inner = $scope->child();
             $frame->letScope = $inner;
@@ -227,6 +229,7 @@ final class Emitter
             $body = $this->withLets($frame, $lines, 1);
             return ($frame->async ? 'async ' : '') . "(s, p, {$eventJs}{$extraParam}) => {\n" . implode("\n", $body) . "\n}";
         } finally {
+            $this->path = $path;
             array_pop($this->frames);
             array_pop($this->jsxStack);
         }
@@ -1287,7 +1290,7 @@ final class Emitter
             return ['k' => 'if', 'c' => $cond, 't' => $this->treeAst($tree['then']), 'f' => $this->treeAst($tree['else']), 'p' => $cond['p']];
         }
         if (isset($tree['decide'])) {
-            return ['k' => 'decided', 'decide' => $tree['decide'], 'p' => $map($base)];
+            return ['k' => 'decided', 'decide' => $tree['decide'], 'as' => $tree['as'], 'p' => $map($base)];
         }
         if (isset($tree['not'])) {
             $inner = $this->treeAst($tree['not']);
@@ -1296,7 +1299,8 @@ final class Emitter
         if (isset($tree['terms'])) {
             return ['k' => 'all', 'op' => $tree['op'], 'terms' => array_map($this->treeAst(...), $tree['terms']), 'p' => $map($base)];
         }
-        return (new Parser($tree['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
+        $ast = (new Parser($tree['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
+        return $ast + array_intersect_key($tree, ['may' => true, 'asks' => true]);
     }
 
     /**
@@ -1308,20 +1312,39 @@ final class Emitter
     private function ifExpr(array $n, Scope $scope): array
     {
         $cond = $n['c'];
-        if ($cond['k'] === 'decided' && isset($this->path[$cond['decide']])) {
-            return $this->expr($this->path[$cond['decide']] ? $n['t'] : $n['f'], $scope); // the same if, further out
-        }
-        $c = $this->ifCond($cond, $scope);
         $outer = $this->path;
+        $then = $this->after($cond, true);
+        $else = $this->after($cond, false);
         try {
-            $this->path = $outer + ComponentAnalyzer::decidedBy($cond, true);
+            if ($then === false || $else === false) {
+                // This was asked further out (if ($admin) { ... if ($admin) ... }): only one side can come
+                $this->path = $then === false ? $else : $then;
+                return $this->expr($then === false ? $n['f'] : $n['t'], $scope);
+            }
+            $c = $this->ifCond($cond, $scope);
+            $this->path = $then;
             [$t, $tt] = $this->expr($n['t'], $scope);
-            $this->path = $outer + ComponentAnalyzer::decidedBy($cond, false);
+            $this->path = $else;
             [$f, $ft] = $this->expr($n['f'], $scope);
         } finally {
             $this->path = $outer;
         }
         return ["({$c} ? {$t} : {$f})", $tt === $ft ? $tt : 'any'];
+    }
+
+    /**
+     * When the browser can get past $cond with $value, from where it is now (see $path and Decisions).
+     *
+     * @param array<string, mixed> $cond
+     * @return bool|array<int, mixed>
+     */
+    private function after(array $cond, bool $value): bool|array
+    {
+        $path = Decisions::bounded(Decisions::both($this->path, Decisions::may($cond, $value)));
+        if (Decisions::size(Decisions::visible($path)) > 60) {
+            throw new CompileError('Too many conditions decide this one for the compiler to tell what the browser needs. Compute it in fewer steps', $cond['p']);
+        }
+        return $path;
     }
 
     /** @param array<string, mixed> $cond */
@@ -1348,7 +1371,7 @@ final class Emitter
             $terms = [];
             foreach ($cond['terms'] as $term) {
                 $terms[] = $this->ifCond($term, $scope);
-                $this->path += ComponentAnalyzer::decidedBy($term, $cond['op'] === '&&');
+                $this->path = $this->after($term, $cond['op'] === '&&');
             }
         } finally {
             $this->path = $outer;
@@ -1714,6 +1737,10 @@ final class Emitter
         $frame->async = $n['async'];
         $calledAtOnce = $this->calledAtOnce;
         $this->calledAtOnce = false;
+        $path = $this->path;
+        if (!$calledAtOnce) {
+            $this->path = Decisions::visible($path); // (the state may be another one when it runs)
+        }
         $alias = $this->pendingAlias;
         $this->pendingAlias = null;
         try {
@@ -1756,6 +1783,7 @@ final class Emitter
         } finally {
             array_pop($this->frames);
             $this->calledAtOnce = $calledAtOnce;
+            $this->path = $path;
         }
     }
 
