@@ -1,0 +1,54 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Auth\Session;
+
+function sess_bump(): array
+{
+    $_SESSION['n'] = ($_SESSION['n'] ?? 0) + 1;
+    Session::put('m', (Session::get('m') ?? 0) + 1);
+    return ['n' => $_SESSION['n'], 'm' => Session::get('m'), 'status' => session_status(), 'id' => session_id()];
+}
+
+function Sess(): mixed
+{
+    $_SESSION['pageHits'] = ($_SESSION['pageHits'] ?? 0) + 1;
+    $out = state('');
+    return (
+        <main>
+            <p id="ssr">n={$_SESSION['n'] ?? 'unset'} m={Session::get('m') ?? 'unset'} hits={$_SESSION['pageHits']} status={session_status()} id={session_id()}</p>
+            <button id="bump" onClick={() => $out = json_encode(sess_bump())}>bump</button>
+            <p id="out">{$out}</p>
+        </main>
+    );
+}
+
+function pure_bump(): int
+{
+    $_SESSION['p'] = ($_SESSION['p'] ?? 0) + 1;
+    return $_SESSION['p'];
+}
+
+function SessPure(): mixed
+{
+    $out = state(0);
+    return <button onClick={() => $out = pure_bump()}>{$out}</button>;
+}
+
+function sess_probe(): array
+{
+    $before = array_keys($_SESSION);
+    $_SESSION['q'] = 5;
+    $mid = $_SESSION['q'] ?? 'missing';
+    $viaApi = Session::get('q');
+    Session::put('r', 7);
+    $after = $_SESSION['q'] ?? 'missing-after-put';
+    return ['before' => $before, 'mid' => $mid, 'viaApi' => $viaApi, 'after' => $after, 'r_via_global' => $_SESSION['r'] ?? 'missing', 'keys' => array_keys($_SESSION)];
+}
+
+function SessProbe(): mixed
+{
+    $o = state('');
+    return <button id="p" onClick={() => $o = json_encode(sess_probe())}>{$o}</button>;
+}

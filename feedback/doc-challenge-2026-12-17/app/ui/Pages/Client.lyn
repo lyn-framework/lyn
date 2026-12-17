@@ -1,0 +1,103 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+use function App\Ui\Lib\{parse_quick, validate_project_name, move_item, stats};
+
+function Client(): mixed
+{
+    Page::title('Client logic');
+    $projects = state([
+        ['id' => 1, 'name' => 'Alpha', 'tasks' => [
+            ['id' => 11, 'title' => 'Write spec', 'done' => true, 'tags' => ['docs']],
+            ['id' => 12, 'title' => 'Ship <b>it</b>', 'done' => false, 'tags' => ['release', 'docs']],
+        ]],
+        ['id' => 2, 'name' => 'Beta', 'tasks' => []],
+    ]);
+    $nextId = state(100);
+    $quick = state('');
+    $newName = state('');
+    $search = state('');
+    $log = state([]);
+
+    $parsed = parse_quick($quick);
+    $nameError = validate_project_name($newName, $projects, 0);
+    $st = stats($projects);
+    $needle = mb_strtolower(trim($search));
+    $visible = array_values(array_filter($projects, fn($p) => $needle === '' || str_contains(mb_strtolower($p['name']), $needle)
+        || count(array_filter($p['tasks'], fn($t) => str_contains(mb_strtolower($t['title']), $needle))) > 0));
+
+    $addProject = (e) => {
+        e.preventDefault();
+        if ($nameError !== '') {
+            return;
+        }
+        $projects = [...$projects, ['id' => $nextId, 'name' => trim($newName), 'tasks' => []]];
+        $nextId++;
+        $newName = '';
+    };
+
+    $quickAdd = (e) => {
+        e.preventDefault();
+        if (!$parsed['ok']) {
+            return;
+        }
+        $target = $parsed['project'] === '' ? $projects[0]['id'] : null;
+        foreach ($projects as $p) {
+            if ($target === null && mb_strtolower($p['name']) === mb_strtolower($parsed['project'])) {
+                $target = $p['id'];
+            }
+        }
+        if ($target === null) {
+            $projects = [...$projects, ['id' => $nextId, 'name' => $parsed['project'], 'tasks' => []]];
+            $target = $nextId;
+            $nextId++;
+        }
+        $task = ['id' => $nextId, 'title' => $parsed['title'], 'done' => false, 'tags' => $parsed['tags']];
+        $nextId++;
+        $projects = array_map(fn($p) => $p['id'] === $target ? [...$p, 'tasks' => [...$p['tasks'], $task]] : $p, $projects);
+        $log = [...$log, 'added ' . $task['title'] . ' to #' . $target];
+        $quick = '';
+    };
+
+    return (
+        <main>
+            <h1>Projects</h1>
+            <p id="stats">{$st['tasks']} tasks, {$st['done']} done ({$st['pct']}); tags: {implode(', ', array_map(fn($k) => $k . '×' . $st['tags'][$k], array_keys($st['tags'])))}</p>
+            <input id="search" placeholder="search" value={$search} onInput={(e) => $search = e.target.value} />
+            <form id="pform" onSubmit={$addProject}>
+                <input id="pname" value={$newName} onInput={(e) => $newName = e.target.value} />
+                <button id="padd" type="submit" disabled={$nameError !== ''}>Add project</button>
+                {$newName !== '' && $nameError !== '' ? <span id="perr" class="err">{$nameError}</span> : null}
+            </form>
+            <form id="qform" onSubmit={$quickAdd}>
+                <input id="quick" value={$quick} onInput={(e) => $quick = e.target.value} />
+                <button id="qadd" type="submit">Quick add</button>
+                <span id="qpreview">{$parsed['ok'] ? 'ok: ' . $parsed['title'] . ' → ' . ($parsed['project'] === '' ? '(first)' : $parsed['project']) . ' tags=' . implode('|', $parsed['tags']) . ' prio=' . $parsed['prio'] : 'error: ' . $parsed['error']}</span>
+            </form>
+            <ol id="projects">
+                {array_map(fn($p) => (
+                    <li key={$p['id']} class="project" data-id={$p['id']}>
+                        <input class="pn" value={$p['name']} onInput={(e) => $projects = array_map(fn($x) => $x['id'] === $p['id'] ? [...$x, 'name' => e.target.value] : $x, $projects)} />
+                        <button class="up" onClick={() => $projects = move_item($projects, array_search($p, $projects), -1)}>↑</button>
+                        <button class="down" onClick={() => $projects = move_item($projects, array_search($p, $projects), 1)}>↓</button>
+                        <button class="del" onClick={() => $projects = array_values(array_filter($projects, fn($x) => $x['id'] !== $p['id']))}>×</button>
+                        <span class="count">{count($p['tasks'])} tasks</span>
+                        <ul>
+                            {array_map(fn($t) => (
+                                <li key={$t['id']} class={['task', 'done' => $t['done']]} data-id={$t['id']}>
+                                    <input type="checkbox" class="tg" checked={$t['done']} onChange={() => $projects = array_map(fn($x) => $x['id'] !== $p['id'] ? $x : [...$x, 'tasks' => array_map(fn($y) => $y['id'] === $t['id'] ? [...$y, 'done' => !$y['done']] : $y, $x['tasks'])], $projects)} />
+                                    <span class="tt">{$t['title']}</span>
+                                    <span class="tags">{implode(',', $t['tags'])}</span>
+                                    <button class="tdel" onClick={() => $projects = array_map(fn($x) => $x['id'] !== $p['id'] ? $x : [...$x, 'tasks' => array_filter($x['tasks'], fn($y) => $y['id'] !== $t['id'])], $projects)}>del</button>
+                                </li>
+                            ), $p['tasks'])}
+                        </ul>
+                    </li>
+                ), $visible)}
+            </ol>
+            <ul id="log">{array_map(fn($l) => <li>{$l}</li>, $log)}</ul>
+        </main>
+    );
+}

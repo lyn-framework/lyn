@@ -1,0 +1,12 @@
+{
+    "name": "challenge/phpeir-app",
+    "type": "project",
+    "repositories": [
+        {"type": "path", "url": "../phpeir-wt", "options": {"symlink": true}}
+    ],
+    "minimum-stability": "dev",
+    "prefer-stable": true,
+    "require": {
+        "lynjsx/lyn-php": "*"
+    }
+}

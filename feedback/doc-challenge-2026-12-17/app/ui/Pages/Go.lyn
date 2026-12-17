@@ -1,0 +1,21 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+
+function Go(string $next = '/', bool $ext = false): mixed
+{
+    if ($next !== '') {
+        Page::redirect($next, external: $ext);
+    }
+    $to = state('');
+    $err = state('');
+    return (
+        <main>
+            <input id="to" value={$to} onInput={(e) => $to = e.target.value} />
+            <button id="nav" onClick={() => { try { navigate($to); } catch (\Throwable $e) { $err = 'ERR ' . $e->getMessage(); } }}>go</button>
+            <p id="err">{$err}</p>
+        </main>
+    );
+}

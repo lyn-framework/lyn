@@ -1,0 +1,18 @@
+<?php
+
+namespace App\Ui\Pages;
+
+function Keyed(): mixed
+{
+    $rows = state([['id' => 1, 'n' => 'one'], ['id' => 2, 'n' => 'two'], ['id' => 3, 'n' => 'three'], ['id' => 4, 'n' => 'four']]);
+    return (
+        <main>
+            <button id="rev" onClick={() => $rows = array_reverse($rows)}>reverse</button>
+            <button id="rot" onClick={() => $rows = [...array_slice($rows, 1), $rows[0]]}>rotate</button>
+            <button id="drop2" onClick={() => $rows = array_values(array_filter($rows, fn($r) => $r['id'] !== 2))}>drop 2</button>
+            <button id="ins" onClick={() => $rows = [['id' => 9, 'n' => 'nine'], ...$rows]}>insert first</button>
+            <ul id="keyed">{array_map(fn($r) => <li key={$r['id']} data-id={$r['id']}><input class="free" /><input class="bound" value={$r['n']} onInput={(e) => $rows = array_map(fn($x) => $x['id'] === $r['id'] ? [...$x, 'n' => e.target.value] : $x, $rows)} /></li>, $rows)}</ul>
+            <ul id="unkeyed">{array_map(fn($r) => <li data-id={$r['id']}><input class="free" /></li>, $rows)}</ul>
+        </main>
+    );
+}

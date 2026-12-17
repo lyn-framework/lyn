@@ -1,0 +1,11 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+
+function NotFound(): mixed
+{
+    Page::title('Not found');
+    return <main><h1 id="nf">Nothing at {Page::path()}</h1></main>;
+}

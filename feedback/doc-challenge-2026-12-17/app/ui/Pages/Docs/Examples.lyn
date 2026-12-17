@@ -1,0 +1,197 @@
+<?php
+
+namespace App\Ui\Pages\Docs;
+
+use function App\Ui\DocEx\{DocCounter, SnipCounter};
+
+use Lyn\Runtime\Handler;
+
+function TodoItem(array $todo, ?Handler $onRemove = null): mixed
+{
+    $done = state(false);
+    return <li class={$done ? 'done' : ''}>
+        <input type="checkbox" checked={$done} onChange={() => $done = !$done} />
+        {$todo['title']}
+        <button onClick={$onRemove}>Remove</button>
+    </li>;
+}
+
+function Todos(): mixed
+{
+    $todos = state([['id' => 1, 'title' => 'Milk'], ['id' => 2, 'title' => 'Bread']]);
+    return <ul>{array_map(fn($t) => <TodoItem key={$t['id']} todo={$t}
+        onRemove={() => $todos = array_values(array_filter($todos, fn($x) => $x['id'] !== $t['id']))} />, $todos)}</ul>;
+}
+
+function CartSummary(float $taxRate = 0.08): mixed
+{
+    $items = state([
+        ['name' => 'Coffee', 'price' => 14.50, 'qty' => 2],
+        ['name' => 'Mug', 'price' => 18.00, 'qty' => 1],
+    ]);
+
+    $subtotal = array_sum(array_map(fn ($i) => $i['price'] * $i['qty'], $items));
+    $tax = $subtotal * $taxRate;
+    $total = $subtotal + $tax;
+
+    return (
+        <aside>
+            <p>Subtotal: ${number_format($subtotal, 2)}</p>
+            <p>Tax: ${number_format($tax, 2)}</p>
+            <p><strong>Total: ${number_format($total, 2)}</strong></p>
+        </aside>
+    );
+}
+
+function TaskBoard(): mixed
+{
+    $tasks = state([
+        ['id' => 1, 'title' => 'Write tests', 'done' => true],
+        ['id' => 2, 'title' => 'Deploy v0.6', 'done' => false],
+    ]);
+    $draft = state('');
+    $filter = state('all'); // 'all' | 'open' | 'done'
+
+    $visible = array_values(array_filter($tasks, fn ($t) =>
+        $filter === 'all' || ($filter === 'done' ? $t['done'] : !$t['done'])
+    ));
+
+    $add = (e) => {
+        e.preventDefault();
+        $clean = trim($draft);
+        if ($clean === '') return;
+        $tasks = [...$tasks, ['id' => count($tasks) + 1, 'title' => $clean, 'done' => false]];
+        $draft = '';
+    };
+
+    return (
+        <section>
+            <form onSubmit={$add}>
+                <input value={$draft} onInput={(e) => $draft = e.target.value} placeholder="New task..." />
+                <button type="submit">Add</button>
+            </form>
+
+            <div>
+                <button onClick={() => $filter = 'all'}>All</button>
+                <button onClick={() => $filter = 'open'}>Open</button>
+                <button onClick={() => $filter = 'done'}>Done</button>
+            </div>
+
+            <ul>
+                {array_map(fn ($t) => (
+                    <li key={$t['id']}>
+                        <input
+                            type="checkbox"
+                            checked={$t['done']}
+                            onChange={() => $tasks = array_map(
+                                fn ($x) => $x['id'] === $t['id'] ? [...$x, 'done' => !$x['done']] : $x,
+                                $tasks,
+                            )}
+                        />
+                        <span>{$t['title']}</span>
+                        <button onClick={() => $tasks = array_values(array_filter($tasks, fn ($x) => $x['id'] !== $t['id']))}>
+                            ×
+                        </button>
+                    </li>
+                ), $visible)}
+            </ul>
+        </section>
+    );
+}
+
+function TabsAndModal(): mixed
+{
+    $tab = state('details');
+    $open = state(false);
+    $modalZ = state(z_index('modal'));
+
+    $openModal = () => {
+        $modalZ = z_index_next('modal');
+        $open = true;
+    };
+
+    $closeModal = () => {
+        z_index_release('modal', $modalZ);
+        $open = false;
+    };
+
+    return (
+        <div>
+            <div>
+                <button class={$tab === 'details' ? 'active' : ''} onClick={() => $tab = 'details'}>Details</button>
+                <button class={$tab === 'activity' ? 'active' : ''} onClick={() => $tab = 'activity'}>Activity</button>
+                <button onClick={$openModal}>Confirm Action</button>
+            </div>
+
+            {$tab === 'details'
+                ? <p>Overview and specification details.</p>
+                : <p>Recent audit trail entries.</p>}
+
+            {$open ? (
+                <div style={['position' => 'fixed', 'inset' => '0', 'background' => 'rgba(0,0,0,.5)', 'z-index' => $modalZ]}>
+                    <div class="dialog">
+                        <h3>Confirm?</h3>
+                        <button onClick={$closeModal}>Close</button>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+function MiniBoard(): mixed
+{
+    $dragging = state(0);
+    $overCol = state('');
+    $items = state([
+        ['id' => 1, 'title' => 'Ship v0.8', 'col' => 'todo'],
+        ['id' => 2, 'title' => 'Write docs', 'col' => 'done'],
+    ]);
+
+    return (
+        <div class="board">
+            {array_map(fn ($col) => (
+                <section
+                    key={$col}
+                    class={$overCol === $col ? 'col drop-active' : 'col'}
+                    onDragOver={(e) => { e.preventDefault(); if ($overCol !== $col) $overCol = $col; }}
+                    onDrop={(e) => {
+                        e.preventDefault();
+                        $overCol = '';
+                        if ($dragging > 0) {
+                            $items = array_map(
+                                fn ($it) => $it['id'] === $dragging ? [...$it, 'col' => $col] : $it,
+                                $items,
+                            );
+                            $dragging = 0;
+                        }
+                    }}
+                >
+                    {array_map(fn ($it) => (
+                        <article
+                            key={$it['id']}
+                            draggable="true"
+                            onDragStart={() => $dragging = $it['id']}
+                            onDragEnd={() => { $dragging = 0; $overCol = ''; }}
+                        >
+                            {$it['title']}
+                        </article>
+                    ), array_values(array_filter($items, fn ($it) => $it['col'] === $col)))}
+                </section>
+            ), ['todo', 'done'])}
+        </div>
+    );
+}
+
+
+function Examples(): mixed
+{
+    return <div>
+        <section id="todos"><Todos /></section>
+        <section id="cart"><CartSummary /></section>
+        <section id="taskboard"><TaskBoard /></section>
+        <section id="tabs"><TabsAndModal /></section>
+        <section id="board"><MiniBoard /></section>
+        <section id="counters"><DocCounter step={2} /><SnipCounter step={3} /></section>
+    </div>;
+}

@@ -1,0 +1,24 @@
+<?php
+
+namespace App\Ui\Pages;
+
+function save_cut(string $s): string
+{
+    return 'saved ' . bin2hex($s);
+}
+
+function Cut(): mixed
+{
+    $text = state('😀 hi');
+    $n = state(0);
+    $cut = substr($text, 0, $n);
+    $out = state('');
+    return (
+        <main>
+            <button id="inc" onClick={() => $n++}>n={$n}</button>
+            <p id="cut">{$cut}|{strlen($cut)}</p>
+            <button id="save" onClick={() => { try { $out = save_cut($cut); } catch (\Throwable $e) { $out = 'ERR ' . $e->getMessage(); } }}>save</button>
+            <p id="out">{$out}</p>
+        </main>
+    );
+}

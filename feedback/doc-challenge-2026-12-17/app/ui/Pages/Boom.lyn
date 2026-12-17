@@ -1,0 +1,33 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Runtime\RpcError;
+
+function explode_server(int $kind): string
+{
+    if ($kind === 1) {
+        throw new \RuntimeException('internal: secret db password=hunter2');
+    }
+    if ($kind === 2) {
+        throw new RpcError('Shown to user <i>', 418);
+    }
+    if ($kind === 3) {
+        return str_repeat('x', 2 * 1024 * 1024);
+    }
+    return intdiv(1, 0) . '';
+}
+
+function Boom(int $kind = 0): mixed
+{
+    $out = state('');
+    if ($kind === 9) {
+        throw new \LogicException('page render failed: token=abc123');
+    }
+    return (
+        <main>
+            {array_map(fn($k) => <button key={$k} id={'b' . $k} onClick={() => { try { $out = 'ok ' . strlen(explode_server($k)); } catch (\Throwable $e) { $out = 'ERR(' . $e->getMessage() . ')'; } }}>{$k}</button>, [0, 1, 2, 3])}
+            <p id="out">{$out}</p>
+        </main>
+    );
+}

@@ -1,0 +1,123 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "33a7cee62972f009043b29874070672f",
+    "packages": [
+        {
+            "name": "lynjsx/lyn-php",
+            "version": "dev-doc-challenge",
+            "dist": {
+                "type": "path",
+                "url": "../phpeir-wt",
+                "reference": "fefd81ce134c7fabdb1315123e233b80a2bfd0be"
+            },
+            "require": {
+                "ext-json": "*",
+                "php": ">=8.2"
+            },
+            "replace": {
+                "lyn-framework/lyn": "self.version"
+            },
+            "suggest": {
+                "ext-mbstring": "Accurate UTF-8 length validation in Lyn\\Validation\\Validator",
+                "ext-pdo": "Use Lyn\\Db (Query Builder, Schema, Migrator, and Model ORM)",
+                "laravel/framework": "Use Lyn components in Blade views, with server functions behind Laravel's middleware (^11.0 or ^12.0)"
+            },
+            "bin": [
+                "bin/lyn"
+            ],
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "Lyn\\Laravel\\LynServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Lyn\\": "src/"
+                },
+                "files": [
+                    "src/Runtime/helpers.php"
+                ]
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "Lyn\\Tests\\": "tests/"
+                }
+            },
+            "scripts": {
+                "test": [
+                    "php tests/run.php"
+                ]
+            },
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Lyn Framework Contributors",
+                    "homepage": "https://lynjsx.com"
+                }
+            ],
+            "description": "Zero-dependency full-stack PHP 8.2+ framework with JSX-in-PHP components, zero async/await, reactive call() with upload progress, realtime live() (DB/Redis/Mercure/SSE), durable queues, cron scheduler, S3/R2 storage, Mailer, OAuth 2.0 PKCE, ActiveRecord ORM, Application Admin Console (/_lyn/admin) with CSV import & Granular RBAC Permission Objects, LSP server, E2E testing, and Lyn Studio.",
+            "homepage": "https://lynjsx.com/php",
+            "keywords": [
+                "admin",
+                "components",
+                "cron",
+                "framework",
+                "full-stack",
+                "islands",
+                "jobs",
+                "jsx",
+                "laravel",
+                "live",
+                "lsp",
+                "mailer",
+                "mercure",
+                "microservices",
+                "migrations",
+                "no-nodejs",
+                "oauth",
+                "orm",
+                "permissions",
+                "php",
+                "queue",
+                "rbac",
+                "realtime",
+                "redis",
+                "s3",
+                "scheduler",
+                "server-functions",
+                "ssr",
+                "studio",
+                "testing",
+                "uploads",
+                "zero-dependency"
+            ],
+            "support": {
+                "docs": "https://lynjsx.com/php/docs",
+                "issues": "https://github.com/lynjsx/lyn-php/issues",
+                "source": "https://github.com/lynjsx/lyn-php"
+            },
+            "transport-options": {
+                "symlink": true,
+                "relative": true
+            }
+        }
+    ],
+    "packages-dev": [],
+    "aliases": [],
+    "minimum-stability": "dev",
+    "stability-flags": {},
+    "prefer-stable": true,
+    "prefer-lowest": false,
+    "platform": {},
+    "platform-dev": {},
+    "plugin-api-version": "2.11.0"
+}

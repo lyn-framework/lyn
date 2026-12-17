@@ -1,0 +1,52 @@
+<?php
+
+namespace App\Ui\Pages;
+
+function count_chars_mb(string $s): int
+{
+    $n = mb_strlen($s);
+    $c = 0;
+    for ($i = 0; $i < $n; $i++) {
+        if (mb_substr($s, $i, 1) === 'é') {
+            $c++;
+        }
+    }
+    return $c;
+}
+
+function count_chars_ascii(string $s): int
+{
+    $n = strlen($s);
+    $c = 0;
+    for ($i = 0; $i < $n; $i++) {
+        if (substr($s, $i, 1) === 'a') {
+            $c++;
+        }
+    }
+    return $c;
+}
+
+function server_time(string $s, string $kind): array
+{
+    $t = hrtime(true);
+    $r = $kind === 'mb' ? count_chars_mb($s) : count_chars_ascii($s);
+    return ['r' => $r, 'ms' => round((hrtime(true) - $t) / 1e6, 1)];
+}
+
+function Perf(): mixed
+{
+    $s = state('');
+    $kind = state('mb');
+    $r = $kind === 'mb' ? count_chars_mb($s) : count_chars_ascii($s);
+    $srv = state('');
+    return (
+        <main>
+            <input id="s" value={$s} onInput={(e) => $s = e.target.value} />
+            <button id="kmb" onClick={() => $kind = 'mb'}>mb</button>
+            <button id="kas" onClick={() => $kind = 'ascii'}>ascii</button>
+            <button id="srv" onClick={() => $srv = json_encode(server_time($s, $kind))}>srv</button>
+            <p id="r">{$r}</p>
+            <p id="srvout">{$srv}</p>
+        </main>
+    );
+}

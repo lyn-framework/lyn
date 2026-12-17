@@ -1,0 +1,181 @@
+<?php
+
+namespace App\Ui\Pages\Wizard;
+
+use Lyn\Auth\Session;
+use Lyn\Page;
+use Lyn\Runtime\RpcError;
+use function App\Ui\Lib\csv_parse;
+
+function wizard_contact(string $name, string $email, int $age): string
+{
+    $clean = validate(['name' => $name, 'email' => $email, 'age' => $age], [
+        'name' => 'required|string|min:2|max:40',
+        'email' => 'required|email',
+        'age' => 'required|integer|between:18,120',
+    ]);
+    $w = Session::get('wizard') ?? [];
+    $w['contact'] = $clean;
+    unset($w['confirmed']);
+    Session::put('wizard', $w);
+    return '/wizard/step/2';
+}
+
+function wizard_items(string $csv): array
+{
+    $w = Session::get('wizard') ?? [];
+    if (!isset($w['contact'])) {
+        throw new RpcError('Start at step 1', 409);
+    }
+    $r = csv_parse($csv);
+    if (!$r['ok']) {
+        throw new RpcError('CSV: ' . $r['error'], 422);
+    }
+    $items = [];
+    $errors = [];
+    foreach ($r['rows'] as $i => $row) {
+        if (count($row) !== 3) {
+            $errors[] = 'line ' . ($i + 1) . ': expected 3 columns, got ' . count($row);
+            continue;
+        }
+        [$sku, $qty, $price] = $row;
+        if (!preg_match('/^[A-Z]{3}-\d{3}$/', $sku)) {
+            $errors[] = 'line ' . ($i + 1) . ": bad sku '{$sku}'";
+            continue;
+        }
+        if (!ctype_digit($qty) || (int) $qty < 1) {
+            $errors[] = 'line ' . ($i + 1) . ': qty must be a positive integer';
+            continue;
+        }
+        if (!is_numeric($price)) {
+            $errors[] = 'line ' . ($i + 1) . ': price is not a number';
+            continue;
+        }
+        $items[] = ['sku' => $sku, 'qty' => (int) $qty, 'price' => round((float) $price, 2)];
+    }
+    if ($errors !== []) {
+        throw new RpcError('Fix ' . count($errors) . ' line(s)', 422, data: ['errors' => $errors]);
+    }
+    $w['items'] = $items;
+    Session::put('wizard', $w);
+    return ['next' => '/wizard/step/3', 'count' => count($items)];
+}
+
+function wizard_confirm(bool $agree): string
+{
+    $w = Session::get('wizard') ?? [];
+    if (!isset($w['contact'], $w['items'])) {
+        throw new RpcError('Wizard incomplete', 409);
+    }
+    if (!$agree) {
+        throw new RpcError('You must agree', 422);
+    }
+    $w['confirmed'] = date('c');
+    Session::put('wizard', $w);
+    $orders = Session::get('orders') ?? [];
+    $orders[] = $w;
+    Session::put('orders', $orders);
+    return '/wizard/step/4';
+}
+
+function wizard_reset(): string
+{
+    Session::forget('wizard');
+    return '/wizard/step/1';
+}
+
+function Step(int $n): mixed
+{
+    $w = Session::get('wizard') ?? [];
+    if ($n >= 2 && !isset($w['contact'])) {
+        Page::redirect('/wizard/step/1');
+    }
+    if ($n >= 3 && !isset($w['items'])) {
+        Page::redirect('/wizard/step/2');
+    }
+    if ($n > 4 || $n < 1) {
+        Page::notFound();
+    }
+    Page::title("Wizard step {$n}");
+    $name = state($w['contact']['name'] ?? '');
+    $email = state($w['contact']['email'] ?? '');
+    $age = state((string) ($w['contact']['age'] ?? ''));
+    $csv = state('');
+    $agree = state(false);
+    $error = state('');
+    $lineErrors = state([]);
+    $items = $w['items'] ?? [];
+    $total = array_sum(array_map(fn($i) => $i['qty'] * $i['price'], $items));
+
+    if ($n === 1) {
+        return (
+            <section id="step1">
+                <h2>Contact</h2>
+                <input id="name" value={$name} onInput={(e) => $name = e.target.value} />
+                <input id="email" value={$email} onInput={(e) => $email = e.target.value} />
+                <input id="age" value={$age} onInput={(e) => $age = e.target.value} />
+                <button id="next1" onClick={() => {
+                    $error = '';
+                    if (!is_numeric($age)) {
+                        $error = 'Age must be a number';
+                        return;
+                    }
+                    try {
+                        navigate(wizard_contact($name, $email, intval($age)));
+                    } catch (\Throwable $e) {
+                        $error = $e->getMessage();
+                    }
+                }}>Next</button>
+                <p id="err">{$error}</p>
+            </section>
+        );
+    }
+    if ($n === 2) {
+        return (
+            <section id="step2">
+                <h2>Items for {$w['contact']['name']}</h2>
+                <textarea id="csv" onInput={(e) => $csv = e.target.value}></textarea>
+                <button id="next2" onClick={() => {
+                    $error = '';
+                    $lineErrors = [];
+                    try {
+                        $res = wizard_items($csv);
+                        navigate($res['next']);
+                    } catch (\Throwable $e) {
+                        $error = $e->getMessage();
+                        $lineErrors = $e->data['errors'] ?? [];
+                    }
+                }}>Next</button>
+                <p id="err">{$error}</p>
+                <ul id="lineerr">{array_map(fn($l) => <li>{$l}</li>, $lineErrors)}</ul>
+            </section>
+        );
+    }
+    if ($n === 3) {
+        return (
+            <section id="step3">
+                <h2>Review</h2>
+                <p id="who">{$w['contact']['name']} &lt;{$w['contact']['email']}&gt;, {$w['contact']['age']}</p>
+                <table id="items">{array_map(fn($i) => <tr key={$i['sku']}><td>{$i['sku']}</td><td>{$i['qty']}</td><td>{number_format($i['price'], 2)}</td></tr>, $items)}</table>
+                <p id="total">Total: {number_format($total, 2)}</p>
+                <label><input id="agree" type="checkbox" checked={$agree} onChange={(e) => $agree = e.target.checked} /> agree</label>
+                <button id="confirm" onClick={() => {
+                    $error = '';
+                    try {
+                        navigate(wizard_confirm($agree));
+                    } catch (\Throwable $e) {
+                        $error = $e->getMessage();
+                    }
+                }}>Confirm</button>
+                <p id="err">{$error}</p>
+            </section>
+        );
+    }
+    return (
+        <section id="step4">
+            <h2>Done</h2>
+            <p id="orders">{count(Session::get('orders') ?? [])} order(s) in this session</p>
+            <button id="again" onClick={() => navigate(wizard_reset())}>Start again</button>
+        </section>
+    );
+}

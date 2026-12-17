@@ -1,0 +1,146 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+
+function build_tree(int $depth, int $fan): array
+{
+    // A spine of $depth levels; each spine node also has $fan leaf children.
+    $node = ['id' => "n{$depth}", 'label' => "leaf-{$depth}", 'children' => []];
+    for ($d = $depth - 1; $d >= 0; $d--) {
+        $children = [$node];
+        for ($i = 0; $i < $fan; $i++) {
+            $children[] = ['id' => "n{$d}-{$i}", 'label' => "L{$d}.{$i}", 'children' => []];
+        }
+        $node = ['id' => "n{$d}", 'label' => "spine-{$d}", 'children' => $children];
+    }
+    return $node;
+}
+
+function count_nodes(array $n): int
+{
+    $c = 1;
+    foreach ($n['children'] as $ch) {
+        $c += count_nodes($ch);
+    }
+    return $c;
+}
+
+function classify(mixed $v): string
+{
+    if ($v === null) {
+        return 'null';
+    } elseif ($v === 0) {
+        return 'int-zero';
+    } elseif (is_float($v) && $v === 0.0 && fdiv(1, $v) < 0) {
+        return 'neg-zero';
+    } elseif (is_float($v) && $v == 0.0) {
+        return 'float-zero';
+    } elseif (is_int($v) && $v < 0) {
+        return 'neg-int';
+    } elseif (is_int($v) && $v > 9007199254740991) {
+        return 'big-int';
+    } elseif (is_int($v)) {
+        return 'int';
+    } elseif (is_float($v)) {
+        return 'float';
+    } elseif (is_string($v) && $v === '') {
+        return 'empty-string';
+    } elseif (is_string($v) && is_numeric($v)) {
+        return 'numeric-string';
+    } elseif (is_string($v)) {
+        return 'string';
+    } elseif (is_array($v) && $v === []) {
+        return 'empty-array';
+    } elseif (is_array($v)) {
+        return 'array';
+    } elseif (is_bool($v)) {
+        return $v ? 'true' : 'false';
+    }
+    return 'other';
+}
+
+function TreeNode(array $node, int $depth = 0): mixed
+{
+    return (
+        <li class={$depth % 2 === 0 ? 'even' : 'odd'} data-depth={$depth}>
+            <span>{$node['label']}</span>
+            {count($node['children']) > 0
+                ? <ul>{array_map(fn($c) => <TreeNode key={$c['id']} node={$c} depth={$depth + 1} />, $node['children'])}</ul>
+                : null}
+        </li>
+    );
+}
+
+function L1(mixed $children = null): mixed { return <div class="l1">{$children}</div>; }
+function L2(mixed $children = null): mixed { return <div class="l2"><L1>{$children}</L1></div>; }
+function L3(mixed $children = null): mixed { return <div class="l3"><L2>{$children}</L2></div>; }
+function L4(mixed $children = null): mixed { return <div class="l4"><L3>{$children}</L3></div>; }
+function L5(mixed $children = null): mixed { return <div class="l5"><L4>{$children}</L4></div>; }
+function L6(mixed $children = null): mixed { return <div class="l6"><L5>{$children}</L5></div>; }
+function L7(mixed $children = null): mixed { return <div class="l7"><L6>{$children}</L6></div>; }
+function L8(mixed $children = null): mixed { return <div class="l8"><L7>{$children}</L7></div>; }
+function L9(string $msg): mixed { return <section class="l9"><L8><b id="deepest">{$msg}</b></L8></section>; }
+
+function Deep(int $depth = 50, int $fan = 39): mixed
+{
+    Page::title('Deep render');
+    $tree = build_tree($depth, $fan);
+    $total = count_nodes($tree);
+
+    $values = [
+        'null' => null, 'zero' => 0, 'negzero' => -0.0, 'fzero' => 0.0, 'neg' => -5,
+        'big' => 9007199254740993, 'float' => 0.1 + 0.2, 'empty' => '', 'numstr' => '1e3',
+        'str' => 'hello', 'earr' => [], 'arr' => [1, 2], 'true' => true, 'false' => false,
+        'intmax' => PHP_INT_MAX,
+    ];
+
+    // nested loops three deep with skip and early exit
+    $grid = [];
+    foreach (range(1, 6) as $a) {
+        if ($a === 3) {
+            continue;
+        }
+        foreach (range(1, 6) as $b) {
+            if ($b > $a) {
+                break;
+            }
+            foreach (range(1, 6) as $c) {
+                if (($a + $b + $c) % 4 === 0) {
+                    continue;
+                }
+                if ($c > 4) {
+                    break;
+                }
+                $grid[] = "{$a}{$b}{$c}";
+            }
+        }
+    }
+    $empty = [];
+
+    return (
+        <main>
+            <h1>Deep render: {$total} nodes</h1>
+            <L9 msg="nine levels down" />
+            <h2>Values</h2>
+            <table id="values">
+                {array_map(fn($k) => (
+                    <tr key={$k}>
+                        <td>{$k}</td>
+                        <td class="v">{$values[$k]}</td>
+                        <td class="j">{json_encode($values[$k])}</td>
+                        <td class="c">{classify($values[$k])}</td>
+                        <td>{$values[$k] ? 'truthy' : 'falsy'}</td>
+                        <td>{$values[$k] ?? 'COALESCED'}</td>
+                        <td>{isset($values[$k]) && $values[$k] !== false ? 'set' : 'unset'}</td>
+                    </tr>
+                ), array_keys($values))}
+            </table>
+            <p id="sc">{$total > 1000 && $depth >= 50 ? 'big' : 'small'} / {$empty === [] || $empty[0] ? 'empty-ok' : 'x'} / {count($empty) > 0 && $empty[0] > 1 ? 'no' : 'short-circuit-ok'}</p>
+            <ul id="empty">{array_map(fn($x) => <li>{$x}</li>, $empty)}</ul>
+            <p id="grid" data-count={count($grid)}>{implode(',', $grid)}</p>
+            <ul id="tree"><TreeNode node={$tree} /></ul>
+        </main>
+    );
+}

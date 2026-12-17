@@ -1,0 +1,9 @@
+{
+    "sources": {
+        "ui": "App\\Ui"
+    },
+    "cache": ".lyn-cache",
+    "pages": "ui/Pages",
+    "navigation": "spa",
+    "bootstrap": "app/boot.php"
+}

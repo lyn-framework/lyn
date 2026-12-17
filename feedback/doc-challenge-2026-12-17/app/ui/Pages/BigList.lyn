@@ -1,0 +1,24 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use function App\Ui\Lib\make_rows;
+
+function BigList(int $n = 10000): mixed
+{
+    $rows = state(array_map(fn($r) => ['id' => $r['id'], 'name' => $r['name'], 'city' => $r['city'], 'score' => $r['score']], make_rows($n)));
+    $q = state('');
+    $desc = state(false);
+    $sel = state(0);
+    $needle = mb_strtolower($q);
+    $filtered = array_values(array_filter($rows, fn($r) => $needle === '' || str_contains(mb_strtolower($r['name'] . ' ' . $r['city']), $needle)));
+    $sorted = $desc ? array_reverse($filtered) : $filtered;
+    return (
+        <main>
+            <input id="q" value={$q} onInput={(e) => $q = e.target.value} />
+            <button id="sort" onClick={() => $desc = !$desc}>sort</button>
+            <p id="n">{count($sorted)} rows</p>
+            <table><tbody id="tb">{array_map(fn($r) => <tr key={$r['id']} class={$r['id'] === $sel ? 'sel' : ''} onClick={() => $sel = $r['id']}><td>{$r['id']}</td><td>{$r['name']}</td><td>{$r['city']}</td><td>{number_format($r['score'], 2)}</td></tr>, $sorted)}</tbody></table>
+        </main>
+    );
+}

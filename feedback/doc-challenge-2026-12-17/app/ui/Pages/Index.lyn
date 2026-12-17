@@ -1,0 +1,28 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Auth;
+use Lyn\Page;
+
+function Index(): mixed
+{
+    Page::title((string) env('APP_NAME', 'Lyn App'));
+    $user = Auth::user();
+    $count = state(0);
+
+    return (
+        <main style="max-width:640px;margin:48px auto;font-family:system-ui,sans-serif;padding:0 16px">
+            <h1>Welcome to {env('APP_NAME', 'Lyn App')}</h1>
+            <p>
+                {$user !== null ? 'Signed in as ' . $user['email'] : 'Full-stack PHP without the bloat.'}
+            </p>
+            <div style="display:flex;gap:12px;align-items:center;margin:20px 0">
+                <button onClick={() => $count++}>Clicked {$count} times</button>
+                <a href="/login">Sign in</a>
+                <a href="/dashboard">Dashboard</a>
+                <a href="/_lyn/studio">Lyn Studio</a>
+            </div>
+        </main>
+    );
+}

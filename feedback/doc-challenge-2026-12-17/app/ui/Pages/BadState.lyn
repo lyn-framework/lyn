@@ -1,0 +1,8 @@
+<?php
+namespace App\Ui\Pages;
+function BadState(int $k = 0): mixed
+{
+    $v = match ($k) { 1 => INF, 2 => new \DateTime('2020-01-01'), 3 => NAN, 4 => fn() => 1, 5 => "\xC0\xAF", default => 1 };
+    $s = state($v);
+    return <p id="bs" onClick={() => $s = 1}>x</p>;
+}
