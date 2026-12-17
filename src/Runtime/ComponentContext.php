@@ -203,12 +203,12 @@ final class ComponentContext
     }
 
     /**
-     * Initializes reactive state slots for `[$data, $status, $error, $loading, $run] = call(...)`.
+     * Initializes reactive state slots for `[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call(...)`.
      * External calls never execute during SSR; the browser runtime (`runtime/call.js`) runs them on mount or trigger.
      *
-     * @param array{data?: string, status?: string, error?: string, loading?: string} $vars
+     * @param array{data?: string, status?: string, error?: string, loading?: string, progress?: string, errorData?: string, code?: string} $vars
      * @param array<string, mixed> $captures
-     * @return array{0: mixed, 1: string, 2: null, 3: bool, 4: \Closure, 5: int, 6: null}
+     * @return array{0: mixed, 1: string, 2: null, 3: bool, 4: \Closure, 5: int, 6: null, 7: int}
      */
     public function call(array $vars, mixed $initial = null, array $captures = []): array
     {
@@ -220,7 +220,8 @@ final class ComponentContext
         $loading = isset($vars['loading']) ? $this->state($vars['loading'], false) : false;
         $progress = isset($vars['progress']) ? $this->state($vars['progress'], 0) : 0;
         $errorData = isset($vars['errorData']) ? $this->state($vars['errorData'], null) : null;
-        return [$data, $status, $error, $loading, static fn (mixed ...$args): mixed => null, $progress, $errorData];
+        $code = isset($vars['code']) ? $this->state($vars['code'], 0) : 0;
+        return [$data, $status, $error, $loading, static fn (mixed ...$args): mixed => null, $progress, $errorData, $code];
     }
 
     /** Marks an element that has event handlers or reactive attributes; returns its data-pe-e value. */

@@ -264,8 +264,9 @@ namespace UpProg\Ui\Pages;
 
 function Index(): mixed
 {
-    [$res, $status, $err, $loading, $upload, $progress] = call('/api/upload', method: 'POST', lazy: true, credentials: 'include', headers: ['X-Upload' => '1']);
+    [$res, $status, $err, $loading, $upload, $progress, , $code] = call('/api/upload', method: 'POST', lazy: true, credentials: 'include', headers: ['X-Upload' => '1']);
     return <section>
+        <p class="code">{$code}</p>
         <p class="out">{$status}|{$loading ? '1' : '0'}|{$progress}|{$err ?? ''}|{json_encode($res)}</p>
         <button class="go" onClick={() => $upload(window.__mockFile)}>Upload</button>
         <button class="unnamed" onClick={() => $upload('/api/empty', window.__mockUnnamedBlob)}>Unnamed</button>
@@ -356,6 +357,7 @@ const txt = (sel) => b.$(sel).textContent;
   assert.strictEqual(txt('p[class="out"]'), 'loading|1|50||null', 'live 50% upload progress streamed to \$progress');
   await settle(25);
   assert.strictEqual(txt('p[class="out"]'), 'success|0|100||{"stored":"avatars\\\\/pic.png"}');
+  assert.strictEqual(txt('p[class="code"]'), '201', "the XHR response's status in \$code");
   assert.ok(sentBody instanceof FormData, 'Blob/File automatically wrapped in FormData');
   assert.strictEqual(xhrWithCreds, true, 'credentials include propagated to XHR');
   assert.strictEqual(xhrHeaders['X-Upload'], '1', 'custom headers propagated to XHR');
@@ -365,6 +367,7 @@ const txt = (sel) => b.$(sel).textContent;
   click('button[class="unnamed"]');
   await settle(20);
   assert.strictEqual(txt('p[class="out"]'), 'success|0|100||null');
+  assert.strictEqual(txt('p[class="code"]'), '204');
   click('button[class="nobody"]');
   await settle(20);
   assert.strictEqual(txt('p[class="out"]'), 'success|0|100||null');
@@ -376,6 +379,7 @@ const txt = (sel) => b.$(sel).textContent;
   await settle(25);
   assert.ok(abortedXhr >= 1, 'previous XHR aborted');
   assert.strictEqual(txt('p[class="out"]'), 'error|0|0|Network error|null');
+  assert.strictEqual(txt('p[class="code"]'), '0', 'a network error gives 0');
 })().catch((e) => { origErr(e && e.stack || e); process.exit(1); });
 JS;
         $jsFile = $this->tempDir() . '/upload_prog.js';

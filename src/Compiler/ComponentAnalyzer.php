@@ -961,6 +961,11 @@ final class ComponentAnalyzer
                         $stateOffsets[$callSpec['vars']['errorData']] = $bodyOffset + $toks[$bracketClose + 2]['p'];
                         $mentioned[$callSpec['vars']['errorData']] = true;
                     }
+                    if ($callSpec['vars']['code'] !== null) {
+                        $states[$callSpec['vars']['code']] = '0';
+                        $stateOffsets[$callSpec['vars']['code']] = $bodyOffset + $toks[$bracketClose + 2]['p'];
+                        $mentioned[$callSpec['vars']['code']] = true;
+                    }
                     if ($callSpec['vars']['run'] !== null) {
                         $callTriggers[$callSpec['vars']['run']] = $idx;
                     }
@@ -1298,15 +1303,15 @@ final class ComponentAnalyzer
         array $callTriggers,
         Closure $err,
     ): array {
-        // 1. Parse destructuring slots [0..5]
-        $slotNames = ['data', 'status', 'error', 'loading', 'run', 'progress', 'errorData'];
-        $vars = ['data' => null, 'status' => null, 'error' => null, 'loading' => null, 'run' => null, 'progress' => null, 'errorData' => null];
+        // 1. Parse destructuring slots [0..7]
+        $slotNames = ['data', 'status', 'error', 'loading', 'run', 'progress', 'errorData', 'code'];
+        $vars = ['data' => null, 'status' => null, 'error' => null, 'loading' => null, 'run' => null, 'progress' => null, 'errorData' => null, 'code' => null];
         $slot = 0;
         $seen = [];
         $cur = [];
         $flushSlot = static function () use (&$cur, &$slot, &$vars, &$seen, $slotNames, $states, $callTriggers, $err, $toks, $bracketOpen): void {
             if ($slot >= count($slotNames)) {
-                throw $err('call() returns at most 7 values: [$data, $status, $error, $loading, $run, $progress, $errorData]', $cur[0]['p'] ?? $toks[$bracketOpen]['p']);
+                throw $err('call() returns at most 8 values: [$data, $status, $error, $loading, $run, $progress, $errorData, $code]', $cur[0]['p'] ?? $toks[$bracketOpen]['p']);
             }
             if ($cur !== []) {
                 if (count($cur) !== 1 || $cur[0]['t'] !== T_VARIABLE) {

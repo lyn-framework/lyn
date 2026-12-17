@@ -12,7 +12,7 @@
   `{...}` value (`onclick={$x}`, `ONCLICK={...}`) is a compile error: it isn't a handler, and it would render the
   value as inline JavaScript in the page, where escaping doesn't help. A quoted value (`onclick="history.back()"`)
   is your own code and stays allowed, as do a component's props (`<Status online={true} />`).
-- **`call()` wraps external client calls & file uploads with reactive state.** `[$data, $status, $error, $loading, $run, $progress] = call('https://api.example.com/items', initial: [])` handles external HTTP requests, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions with automatic loading/error/status tracking, race protection, and abort-on-unmount — zero `async`/`await`.
+- **`call()` wraps external client calls & file uploads with reactive state.** `[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call('https://api.example.com/items', initial: [])` handles external HTTP requests, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions with automatic loading/error/status tracking, the last response's HTTP status code, race protection, and abort-on-unmount — zero `async`/`await`.
 - **A function markup calls runs in the browser when it can, on the server when it can't.** `{pluralize($n,
   'item')}` is compiled to JavaScript; `{priceOf($qty)}`, which reads the database, runs on the server, and the
   browser asks for its value when `$qty` changes.
@@ -637,7 +637,7 @@ Lyn eliminates `async` and `await` from `.lyn` files completely:
 - **External HTTP APIs, browser Promise APIs, or server functions needing automatic loading/error state** use `call()` destructured at the top level of a component:
 
 ```php
-[$data, $status, $error, $loading, $run, $progress, $errorData] = call($target, initial: null, method: 'GET', headers: [], body: null, credentials: null, lazy: null);
+[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call($target, initial: null, method: 'GET', headers: [], body: null, credentials: null, lazy: null);
 ```
 
 | Slot | Variable | Initial (SSR) | Runtime values |
@@ -649,9 +649,20 @@ Lyn eliminates `async` and `await` from `.lyn` files completely:
 | `4` | `$run` | no-op on SSR | Callable trigger for event handlers (`onClick={$run}` or `onClick={() => $run($payload)}`) |
 | `5` | `$progress` | `0` | Upload progress integer `0`–`100` (populated automatically via `XMLHttpRequest` when uploading a `File`, `Blob`, or `FormData`) |
 | `6` | `$errorData` | `null` | After a failed call, what the error carries beyond its message: a URL's JSON `"data"` (or `{"errors": ...}` when it sent `"errors"`), or a server function's `RpcError` data. A `422` from `validate()` gives `['errors' => ['title' => [...]]]`. `null` again when the next call starts |
+| `7` | `$code` | `0` | HTTP status of the last response; `0` before the first response or after a network error. A URL's response gives its own status (`200`, `201`, `422`, ...); a server function gives `200` when it succeeds, or its RPC response's status when it fails (`401`/`403` from `RpcError`, `422` from `validate()`). A callback that resolves to something other than a `Response` (a server function's result, a browser Promise's value) counts as `200`. `0` again when the next call starts |
 
 Skip slots you don't need with an empty place: `[$saved, $status, $error, , $save, , $errorData] = call('/api/notes', method: 'POST');`
 then `{$errorData['errors']['title'][0] ?? ''}` next to the field.
+
+`$code` tells responses apart that `$status` doesn't, such as a `201 Created` from a `200`, or a `409 Conflict` from
+a `422`:
+
+```php
+[$saved, $status, $error, , $save, , $errorData, $code] = call('/api/notes', method: 'POST');
+// ...
+{$code === 201 ? <p>Created.</p> : null}
+{$code === 409 ? <p>Someone else changed this note. Reload it first.</p> : null}
+```
 
 ### Fetching an External REST API
 

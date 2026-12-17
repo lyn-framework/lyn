@@ -202,7 +202,7 @@ final class FileCompiler
         // $var = live($channel, ...)  →  $var = $__pe->live('var', $channel, ...[, $rpcFqn, [$rpcArgs]])
         $callVars = [];
         foreach ($comp->calls as $c) {
-            foreach (['data', 'status', 'error', 'loading', 'progress', 'errorData'] as $slot) {
+            foreach (['data', 'status', 'error', 'loading', 'progress', 'errorData', 'code'] as $slot) {
                 if ($c['vars'][$slot] !== null) {
                     $callVars[$c['vars'][$slot]] = true;
                 }
@@ -405,6 +405,7 @@ final class FileCompiler
                         'loading' => $c['vars']['loading'],
                         'progress' => $c['vars']['progress'],
                         'errorData' => $c['vars']['errorData'],
+                        'code' => $c['vars']['code'],
                     ],
                     static fn (?string $v): bool => $v !== null,
                 ),

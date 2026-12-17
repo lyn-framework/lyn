@@ -103,11 +103,12 @@ if (!function_exists('call')) {
      *   `[$data, $status, $error, $loading, $run] = call('https://api.example.com/items', initial: []);`
      *   `[$saved, $status, $error, $loading, $save] = call(($text) => save_note($text));`
      *
-     * Returns `[data, status ('idle'|'loading'|'success'|'error'), error (?string), loading (bool), trigger (Closure)]`.
+     * Returns `[data, status ('idle'|'loading'|'success'|'error'), error (?string), loading (bool), trigger (Closure),
+     * progress (int), errorData (mixed), code (int: the HTTP status of the last response, 0 before one)]`.
      *
      * @param string|callable $target URL string or callback function executed in the browser
      * @param array<string, string> $headers
-     * @return array{0: mixed, 1: string, 2: ?string, 3: bool, 4: \Closure}
+     * @return array{0: mixed, 1: string, 2: ?string, 3: bool, 4: \Closure, 5: int, 6: mixed, 7: int}
      */
     function call(
         string|callable $target,
@@ -118,7 +119,7 @@ if (!function_exists('call')) {
         ?string $credentials = null,
         ?bool $lazy = null,
     ): array {
-        return [$initial, 'idle', null, false, static fn (mixed ...$args): mixed => null, 0];
+        return [$initial, 'idle', null, false, static fn (mixed ...$args): mixed => null, 0, null, 0];
     }
 }
 

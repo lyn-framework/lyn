@@ -43,7 +43,7 @@ final class Analyzer
             'kind' => 3,
         ],
         'call' => [
-            'signature' => '[$data, $status, $error, $loading, $run, $progress] = call(string|callable $target, ...)',
+            'signature' => '[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call(string|callable $target, ...)',
             'doc' => "Wraps an external HTTP fetch, file upload, browser Promise API, or server action with reactive state, latest-wins race protection, and `AbortController` cleanup.\n\nOptions: `initial:`, `method:`, `headers:`, `body:`, `credentials:`, `lazy:`.",
             'snippet' => '[\$${1:data}, \$${2:status}, \$${3:error}, \$${4:loading}, \$${5:run}] = call(${6:\'/api/items\'}, initial: [])',
             'kind' => 3,
