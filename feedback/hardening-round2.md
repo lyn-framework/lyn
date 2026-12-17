@@ -1,6 +1,6 @@
 # Hardening round 2: Lyn PHP
 
-A second pass over Lyn PHP and the shared browser runtime (H-36 to H-53, plus what round 1 left open), on top of
+A second pass over Lyn PHP and the shared browser runtime (H-36 to H-53, what round 1 left open, and leads from the other ports' audits), on top of
 [hardening-baseline.md](hardening-baseline.md). Branch `hardening-round-2`, 2026-12-17.
 
 Every fix has a test that was run against the old code and failed there. R = `tests/HardeningRound2RuntimeTest.php`,
@@ -16,6 +16,16 @@ P = `tests/HardeningRound2Test.php`, G = `hmr/main_test.go`.
 | H-53 | High (Octane) | `Lyn\Auth` kept the signed-in user, and a sign-in made with it, in static state: in a long-running worker the next visitor was signed in as the one before. | Forgotten after each request (Laravel middleware); `App` asks a `currentUserResolver` again for each request. | `LaravelInProcessTest`, P `eachRequestAsksWhoTheVisitorIs` |
 | H-37 | High (dev, `--host`) | Behind lyn-hmr, a client on the network that sent `X_Forwarded_For: 127.0.0.1` counted as local, which opens Studio (SQL, impersonation). Confirmed against the real binary and `php -S`. | The binary drops such headers; PHP refuses them too, so older binaries are covered. | P `underscoreHeadersDontChangeTheAddress`, G `TestProxyDropsUnderscoreForwardingHeaders` |
 | H-45 | High | Anyone let into the console could use Access Control: give their own role `*`, join a stronger group, delete roles. | It needs an administrator or `admin.rbac`, whose holders can only hand out and change what they hold. | P `delegatesCantEscalate` |
+| Guards | High | A function with `#[Auth]`, `#[Permission]`, `#[RateLimit]`, `#[Middleware]` or `#[Service]` that reactive markup called was compiled to JavaScript: no guard ran, and every visitor could read it. | It stays on the server; the browser asks for its value and the guard runs. | P `guardedFunctionsStayOnTheServer` |
+| Guards | High | `#[Auth]` without `use Lyn\Auth;`, or misspelled, was ignored by PHP: the server function was open to everyone. So were guards on closures and parameters, and `#[Middleware]` without a class. | Compile errors. | P `guardsThatPhpWouldIgnoreAreErrors`, `guardsThatNeverRunAreReported` |
+| Guards | High | On a component inside a page, `#[Auth]`, `#[RateLimit]`, `#[Middleware]` and `#[Service]` never ran, and `#[Permission]` didn't when the browser rendered it. | `#[Auth]` hides it, `#[Permission]` is checked in the browser too; the others are compile errors there, as is `#[Auth]` in markup the browser re-renders. | P `guardedComponentsAreGuardedWhereverTheyShow` |
+| Guards | Medium | The guard of `ServerRegistry::configure()` wasn't asked for calls from the Admin Console. | It is. | P `theGlobalGuardCoversTheConsole` |
+| Guards | Medium | A guard on a function only the app's own PHP calls never ran, without a word. | `lyn check` and `freeze` report it. | P `guardsThatNeverRunAreReported` |
+| H-53 | Medium (long-running workers) | `Permissions::grant()` during a request gave the permissions to every later visitor; a sign-in made while a worker started was the first visitor's. | Grants end with the request; the session stand-in starts empty. | P `grantsEndWithTheRequest`, `LaravelInProcessTest` |
+| H-39 | Medium | `/%61dmin`, `/api/admin/` and `//api/admin` opened `/admin` and `/api/admin` while a middleware saw another path than it compared with. | `Request::$path` is the path of what opens. | P `middlewareSeesThePathThatOpens` |
+| H-36 | High (apps with a `date` rule) | 500 KB of `-` took the `date` rule 30 s; an 8 KB multipart boundary and a 5 MB body took 4.7 s in the raw parser. | Dates up to 100 characters, boundaries up to 200. | P `longInputIsCheap` |
+| H-42 | Low | A gateway signed and sent a guest's call to a function with `#[Auth]` before the service refused it. | 401 at the gateway. | P `gatewaysRefuseGuests` |
+| H-40 | Low | `Queue::retry()` queued the job before deleting the failed one, so two retries at once could queue it twice (MySQL, PostgreSQL; by reading the code, not reproduced). | It deletes first, and queues only if that found the job. | P `retryTakesTheFailedJobFirst` (the order only) |
 | H-45 | Medium (not production) | With a users table and no ability, guard or authenticator, every user of the app could sign in to the console. Production refuses that setup. | Only administrators' accounts. | P `ordinaryUsersStayOutOfTheConsole` |
 | H-45 | Low | Effective permissions were cached by user id and role, so a token with fewer permissions got those of the user's other one within a request (or a worker's life). | They are part of the key. | P `permissionsOfATokenAreItsOwn` |
 | H-45 | Medium | Every address of an IPv6 network had limits of its own, for sign-ins and `#[RateLimit]`. | Counted per `/64`. | P `ipv6NetworksCountOnce` |
@@ -36,7 +46,8 @@ P = `tests/HardeningRound2Test.php`, G = `hmr/main_test.go`.
 
 ## Runtime functions changed, for the ports
 
-Commit "Browser runtime: swap in only pages, ...". `runtime/dist` was rebuilt.
+One commit, 8812fc8 "Browser runtime: swap in only pages, ...". `runtime/dist` was rebuilt. (The compiler now also emits
+`__pe.php.is_allowed(...)` around components with `#[Permission]`; that function already existed.)
 
 - `lyn.js`: `URL_ATTRS` (`data`), new `nativeClosest`, `nativeParent`, `closestOf`, `parentElementOf`; `inHtml`,
   `hydrateIsland`, `hydrateAll`; `lyn.extend` also passes `inHtml`, `closestOf`, `parentElementOf`.
@@ -54,7 +65,30 @@ Commit "Browser runtime: swap in only pages, ...". `runtime/dist` was rebuilt.
 - The development quick sign-in refuses a Host that isn't local (403, already in round 1).
 - Database exceptions hold no SQL text. MySQL's and PostgreSQL's own messages can name the duplicate value.
 
+## Checked because of the Go and C# audits, and not a problem here
+
+- Every guard on every target (page, layout, component, endpoint, server function, batched call, Admin Console item), as a
+  guest and as a member without the ability: all refuse, except where the table says otherwise.
+- Guards written with a wrong option, a wrong type, an undefined constant, `#[Auth]` twice or a middleware that doesn't
+  exist end in an error, not a weaker guard: PHP evaluates the attribute itself.
+- Style maps escape their keys and values. `/admin%0A`, `/admin%20`, `/ADMIN`, `/admin%2f`, `/admin;x` and `/./admin` are 404.
+- The other validation rules took under 5 ms for 500 KB. Token revocations are one file per key, written atomically.
+- SMTP addresses are validated one by one and can't carry parameters. CORS lists add `Vary: Origin`. The Laravel controllers
+  keep Lyn's headers. Impersonation is per session.
+
 ## Upgrade notes
+
+- **Guards** (also in [docs/auth-and-middleware.md](../docs/auth-and-middleware.md#what-guards-cover)): run `lyn check`
+  before deploying. New errors: a guard that isn't imported or is misspelled, on a closure, a parameter or (`#[RateLimit]`,
+  `#[Middleware]`, `#[Service]`) a component inside a page, `#[Auth]` on a component in markup the browser re-renders, and
+  a guard on a function only PHP calls. Each was a guard that never ran.
+- A guarded function used in reactive markup is now asked from the server: its value arrives a moment later, and
+  `#[RateLimit]` counts those calls. Passing its name as a callback there is an error.
+- A component with `#[Auth]` inside a page, or rendered with `Lyn::render()`, shows nothing to those who may not see it.
+- **`ServerRegistry::configure(guard: ...)`** is asked for Admin Console calls too, by name for `Admin::register()` items.
+- **`Request::$path`** has no trailing or repeated slashes and no needless percent-encoding; `$uri` has what was sent.
+- **`Permissions::grant()`** called during a request ends with it.
+- The `date` rule refuses more than 100 characters; a multipart boundary over 200 characters gives an empty form.
 
 - **Password changes sign the user out**, in the session that made the change too. Call `Auth::login($id)` after it. Code
   that re-hashes a password itself after `Auth::login()` ends that session once. `Auth::id()` may now run the query that
@@ -86,6 +120,8 @@ Commit "Browser runtime: swap in only pages, ...". `runtime/dist` was rebuilt.
 - Released versions still download from the organisation's old name: upgrade.
 - In a long-running worker that calls `App::handle()` itself (not Laravel), sessions aren't kept apart: PHP has none on the
   command line, and the stand-in is one for the whole process. `App` doesn't claim to support that.
+- A guarded function that a page calls itself while rendering runs: guards check calls from outside (documented).
+- Components rendered by name from PHP or Blade don't run `#[RateLimit]` or `#[Middleware]`; only tags are checked.
 - User HTML with `<img name="querySelector">` and similar can still break the page it is on (no code runs).
 - `lyn serve` on a single file answers `/_lyn/hmr` without a Host check; it holds only a hash.
 - The dev profiler stores request URLs with their query, tokens included (development only).

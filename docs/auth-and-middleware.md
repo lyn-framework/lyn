@@ -74,7 +74,7 @@ function register(string $email, string $password, string $password_confirmation
 }
 ```
 
-Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date`, `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
+Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date` (up to 100 characters), `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
 
 How the size and list rules read their input:
 - `min`, `max` and `between` compare the **number** when the field also has `int`, `integer`, `float` or `numeric`, even though form and query values arrive as strings: `required|integer|min:1|max:10` rejects `"999"`. Otherwise they compare a string's length in characters.
@@ -322,6 +322,27 @@ then throws in the browser with that status and the response's `{"error": "..."}
 
 Attributes on a page or a layout don't cover the server functions its event handlers call: each server
 function is a URL of its own, so give it its own `#[Auth]`.
+
+`$request->path` is the one URL of what the router opens: `/admin/`, `//admin` and `/%61dmin` are all `/admin`, so a
+middleware can compare it. `$request->uri` is what the browser sent.
+
+#### What guards cover
+
+`#[Auth]`, `#[Permission]`, `#[RateLimit]` and `#[Middleware]` check calls from **outside**: a browser, an HTTP client,
+the Admin Console, another service. When your own PHP calls a guarded function, for example a page that calls it while
+it renders, it simply runs. Guard the page as well, or call `Auth::authorize('ability')` inside the function.
+
+- A guarded function that markup uses is never compiled to JavaScript: the browser asks the server for its value, and
+  the guard runs.
+- A component inside a page can have `#[Auth]` and `#[Permission]`: others see nothing of it (`#[Permission]` can show a
+  `fallback`). In markup that re-renders in the browser, `#[Permission]` hides it, but its markup is in the page's
+  JavaScript: keep secrets in server functions. `#[Auth]` is a compile error there.
+- `#[RateLimit]`, `#[Middleware]` and `#[Service]` on a component inside a page are compile errors: they need a whole
+  request.
+- A guard PHP would ignore is a compile error: `#[Auth]` without `use Lyn\Auth;`, a misspelled name, a guard on a
+  parameter or on a closure, `#[Middleware]` without a class.
+- `lyn check` reports a guard on a function that only your own PHP calls, since it would never run.
+- `ServerRegistry::configure(guard: ...)` covers every server function call, those from the Admin Console included.
 
 ### Writing a Custom Middleware Class
 

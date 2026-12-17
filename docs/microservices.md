@@ -82,6 +82,8 @@ Set these environment variables on your nodes (no `bootstrap.php` wiring needed 
   only sign as itself, and only to the nodes that list its key.
 - **Errors**: when a worker can't be reached, the browser sees "Microservice 'billing' is unavailable"; the
   internal URL and the transport error go to the error log (and to the browser only with debug on).
+- **Attributes**: the node that owns a function checks its `#[Auth]` and `#[Permission]`. For a function with
+  `#[Auth]`, the gateway already refuses visitors who aren't signed in, without sending the call.
 - **Guards**: `ServerRegistry::configure(guard: ...)` on the gateway receives the function's declared name, not
   the caller's spelling, so a prefix check like `str_starts_with($fn, 'App\\Admin\\')` can't be bypassed in
   lowercase.
