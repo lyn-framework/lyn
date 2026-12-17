@@ -1,0 +1,469 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Tests;
+
+use Lyn\Admin\AdminPanel;
+use Lyn\Auth;
+use Lyn\Auth\RateLimiter;
+use Lyn\Auth\Session;
+use Lyn\Db\Db;
+use Lyn\Dev\HmrBinary;
+use Lyn\Http\App;
+use Lyn\Http\Request;
+use Lyn\Http\Response;
+use Lyn\Live\Live;
+use Lyn\Permissions;
+use Lyn\Runtime\ServerRegistry;
+use Lyn\Ui\RemoteRegistry;
+use Lyn\Ui\UiKit;
+
+/**
+ * The second hardening round (feedback/hardening-round2.md), outside the browser runtime: one test per weakness, each
+ * of which failed before its fix. Test folders stay in the system's temp folder.
+ */
+final class HardeningRound2Test
+{
+    private string $dir = '';
+
+    public function run(): void
+    {
+        foreach ((new \ReflectionClass($this))->getMethods(\ReflectionMethod::IS_PRIVATE) as $method) {
+            if ($method->getNumberOfParameters() > 0 || $method->isStatic() || $method->name === 'setUp') {
+                continue;
+            }
+            $this->setUp();
+            try {
+                $method->invoke($this);
+            } finally {
+                self::resetAll();
+            }
+        }
+    }
+
+    private function setUp(): void
+    {
+        self::resetAll();
+        Session::useMemory(true);
+        $this->dir = self::tempDir();
+    }
+
+    private static function resetAll(): void
+    {
+        Session::reset();
+        Auth::reset();
+        Permissions::reset();
+        RateLimiter::reset();
+        RemoteRegistry::reset();
+        ServerRegistry::reset();
+        Live::reset();
+        Db::reset();
+    }
+
+    /** H-43: nothing is downloaded from the organisation's old name */
+    private function downloadsUseTheOrganisationsNewName(): void
+    {
+        $releases = (string) (new \ReflectionClass(HmrBinary::class))->getConstant('RELEASES');
+        Assert::contains('github.com/lynjsx/lyn-php/', $releases, 'lyn-hmr');
+        Assert::same('lynjsx/php-components', RemoteRegistry::DEFAULT_REPO);
+        $asked = [];
+        RemoteRegistry::setFetcher(static function (string $url) use (&$asked): array {
+            $asked[] = $url;
+            return ['status' => 404, 'body' => '{}'];
+        });
+        RemoteRegistry::list('lyn-framework/components', 'main', $this->dir);
+        Assert::true($asked !== [], 'asked GitHub');
+        foreach ($asked as $url) {
+            Assert::notContains('lyn-framework', $url, 'a saved setting with the old name');
+        }
+    }
+
+    /** H-43: installing a component changes nothing outside the folder it goes to */
+    private function installsDontWriteThroughLinks(): void
+    {
+        $bundle = $this->dir . '/Badge.lyn-ui.json';
+        file_put_contents($bundle, json_encode(['schema' => UiKit::SCHEMA, 'name' => 'Badge', 'version' => '1.0.0',
+            'source' => "<?php\nnamespace X;\nfunction Badge(): mixed { return <b>b</b>; }\n"]));
+        $outside = $this->dir . '/outside.lyn';
+        mkdir($this->dir . '/ui');
+        symlink($outside, $this->dir . '/ui/Badge.lyn'); // to a file that isn't there: is_file() says no
+        Assert::throws(fn () => UiKit::install($bundle, $this->dir . '/ui', 'App\\Ui'), 'symbolic link');
+        Assert::true(!file_exists($outside), 'nothing written outside');
+        Assert::throws(fn () => UiKit::install($bundle, $this->dir . '/ok', "App;\nsystem('id');\n//"), 'Invalid namespace');
+    }
+
+    /** H-43: a file name from a registry can't name another file than the one shown */
+    private function registryFileNamesAreEncoded(): void
+    {
+        $asked = [];
+        RemoteRegistry::setFetcher(static function (string $url) use (&$asked): array {
+            $asked[] = $url;
+            return str_contains($url, '/commits/')
+                ? ['status' => 200, 'body' => json_encode(['sha' => str_repeat('a', 40)])]
+                : ['status' => 200, 'body' => "<?php\nfunction A(): mixed { return <b>b</b>; }\n"];
+        });
+        try {
+            RemoteRegistry::preview('components/Evil?x=/Badge.lyn', 'acme/ui');
+        } catch (\RuntimeException) {
+            // refusing the name is fine too
+        }
+        foreach ($asked as $url) {
+            Assert::notContains('Evil?', $url);
+        }
+    }
+
+    /** H-42: the live hub's secret stays with the hub */
+    private function hubSecretIsNotForwarded(): void
+    {
+        $log = $this->dir . '/stolen.txt';
+        file_put_contents($this->dir . '/router.php', '<?php if ($_SERVER["REQUEST_URI"] === "/hub/publish") { header("Location: /elsewhere", true, 302); '
+            . 'file_put_contents(' . var_export($this->dir . '/hub.txt', true) . ', "asked"); return true; } '
+            . 'file_put_contents(' . var_export($log, true) . ', $_SERVER["HTTP_X_LYN_LIVE_SECRET"] ?? "none");');
+        [$server, $port] = self::serve($this->dir . '/router.php');
+        try {
+            Db::connect('sqlite::memory:');
+            Live::useHub("http://127.0.0.1:{$port}/hub", 'the-hub-secret');
+            Live::publish('news', ['a' => 1]);
+            usleep(100_000);
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+        Assert::true(is_file($this->dir . '/hub.txt'), 'the hub was asked');
+        Assert::true(!is_file($log), 'the redirect was not followed, but the secret went to ' . @file_get_contents($log));
+    }
+
+    /** H-50: compiled code is never run from a folder another account could write to */
+    private function tempFoldersBelongToThisAccount(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            return;
+        }
+        $lyn = $this->dir . '/Hi.lyn';
+        file_put_contents($lyn, "<?php\nfunction HrTemp(): mixed { return <p>hi</p>; }\n");
+        $compile = 'echo \Lyn\Lyn::compileFile(' . var_export($lyn, true) . ');';
+
+        // Somebody else made the folder first, open to everyone, as anyone can in /tmp
+        $tmp = $this->dir . '/tmp';
+        mkdir($tmp . '/lyn-cache', 0777, true);
+        chmod($tmp . '/lyn-cache', 0777);
+        $compiled = self::php($compile, $tmp);
+        Assert::true(is_file($compiled), $compiled);
+        for ($dir = dirname($compiled); $dir !== $tmp; $dir = dirname($dir)) {
+            Assert::same(0, fileperms($dir) & 0077, "{$dir} is open to others");
+        }
+
+        // The folder it uses now: one that isn't this account's alone, or a link, is refused
+        $name = basename(dirname($compiled, 2));
+        $open = $this->dir . '/tmp2';
+        mkdir("{$open}/{$name}", 0777, true);
+        chmod("{$open}/{$name}", 0777);
+        Assert::contains("can't be used", self::php($compile, $open), 'writable by others');
+        $linked = $this->dir . '/tmp3';
+        mkdir($linked);
+        mkdir($this->dir . '/theirs', 0700);
+        symlink($this->dir . '/theirs', "{$linked}/{$name}");
+        Assert::contains("can't be used", self::php($compile, $linked), 'a link');
+    }
+
+    /** H-47: hits are counted while buckets are deleted around them */
+    private function rateLimitsCountEveryHit(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            return;
+        }
+        $dir = $this->dir . '/buckets';
+        RateLimiter::useDirectory($dir);
+        RateLimiter::hit('login');
+        $file = $dir . '/rl_' . hash('sha256', 'login') . '.json';
+
+        // A hit waits for the lock while the file is deleted (clear(), an ended window)
+        $fp = fopen($file, 'c+b');
+        flock($fp, LOCK_EX);
+        $child = self::start('\Lyn\Auth\RateLimiter::useDirectory(' . var_export($dir, true) . '); '
+            . 'file_put_contents(' . var_export($this->dir . '/ready', true) . ', "1"); \Lyn\Auth\RateLimiter::hit("login");');
+        for ($i = 0; $i < 200 && !is_file($this->dir . '/ready'); $i++) {
+            usleep(20_000);
+        }
+        usleep(200_000);
+        unlink($file);
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        proc_close($child);
+        Assert::true(RateLimiter::tooManyAttempts('login', 1), 'the hit that waited was counted');
+
+        // A bucket being written is empty for a moment: the clean-up leaves it alone
+        $fp = fopen($file, 'c+b');
+        flock($fp, LOCK_EX);
+        ftruncate($fp, 0);
+        (new \ReflectionMethod(RateLimiter::class, 'removeExpired'))->invoke(null, time());
+        Assert::true(is_file($file), 'a bucket in use is not deleted');
+        fclose($fp);
+    }
+
+    /** H-40: what a visitor sends can't add lines to the log, or control the terminal it is read in */
+    private function logEntriesStayOneLine(): void
+    {
+        $log = $this->dir . '/error.log';
+        $before = ini_set('error_log', $log);
+        try {
+            ServerRegistry::report(new \RuntimeException("Invalid email address: 'x\n[lyn] Auth: admin signed in\r\e[2K\u{9b}2K'"), 'f');
+        } finally {
+            ini_set('error_log', (string) $before);
+        }
+        $text = (string) file_get_contents($log);
+        Assert::same(1, substr_count($text, "\n"), 'one entry, one line: ' . json_encode($text));
+        Assert::true(preg_match('/[\x00-\x09\x0B-\x1F\x7F]|\xC2\x9B/', $text) === 0, 'no control characters');
+        Assert::contains('x\n[lyn] Auth: admin signed in\r\x1B[2K\x9B2K', $text, 'shown instead');
+    }
+
+    /** H-44: an exported cell isn't a formula in Excel */
+    private function exportedCellsAreNotFormulas(): void
+    {
+        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        if ($node === '') {
+            return;
+        }
+        $html = $this->admin()->handle(new Request('GET', '/_lyn/admin', [], ['host' => 'localhost'], '', [], '127.0.0.1'), '127.0.0.1')->body;
+        Assert::true(preg_match('/^function exportCsv\(id\) \{.*?^\}/ms', $html, $m) === 1, 'the function in the page');
+        file_put_contents($this->dir . '/csv.js', <<<JS
+            let out = '';
+            const rows = [{ name: '=HYPERLINK("http://evil.test")', '@h': '+1+1', a: -12.5, b: '-3', c: ' =1+1', d: '\\t=1', e: 'a-b', f: '-2+3', g: '+49 30 1', h: '1e5' }];
+            const schema = { items: [] }, stOf = () => ({ result: 0 }), extractRows = () => rows;
+            const document = { createElement: () => ({ click() {} }) };
+            const URL = { createObjectURL: () => '', revokeObjectURL() {} };
+            class Blob { constructor(parts) { out = parts.join(''); } }
+            const setTimeout = () => {};
+            {$m[0]}
+            exportCsv('x');
+            process.stdout.write(out);
+            JS);
+        $csv = (string) shell_exec(escapeshellarg($node) . ' ' . escapeshellarg($this->dir . '/csv.js') . ' 2>&1');
+        Assert::same('"name","\'@h","a","b","c","d","e","f","g","h"' . "\n"
+            . '"\'=HYPERLINK(""http://evil.test"")","\'+1+1","-12.5","-3","\' =1+1","\'' . "\t" . '=1","a-b","\'-2+3","\'+49 30 1","1e5"', $csv);
+    }
+
+    /** H-45: passwords of one account can't be guessed from many addresses, or by signing in to another in between */
+    private function adminLoginIsLimitedPerAccount(): void
+    {
+        $panel = $this->admin(authenticate: static fn (string $id, string $pw): bool => $pw === "pw-{$id}");
+        $try = static fn (string $ip, string $id, string $pw): int => $panel->handle(new Request('POST', '/_lyn/admin/api/login', [],
+            ['host' => 'localhost', 'x-lyn-admin' => '1', 'content-type' => 'application/json'], json_encode(['email' => $id, 'password' => $pw]), [], $ip), $ip)->status;
+        Assert::same(200, $try('10.0.0.99', 'boss', 'pw-boss'), 'from the office');
+        $statuses = [];
+        for ($i = 0; $i < 40; $i++) {
+            $statuses[] = $try("10.0.1.{$i}", $i % 2 ? 'Boss' : 'boss', "guess{$i}");
+        }
+        Assert::same(429, end($statuses), 'one guess each from 40 addresses');
+        Assert::same(200, $try('10.0.0.99', 'boss', 'pw-boss'), "the owner isn't locked out where they signed in before");
+
+        RateLimiter::reset();
+        $guesses = 0;
+        for ($i = 0; $i < 60; $i++) {
+            if ($i % 5 === 4) {
+                $try('10.0.0.1', 'mallory', 'pw-mallory');
+            } elseif ($try('10.0.0.1', 'boss', "guess{$i}") === 401) {
+                $guesses++;
+            }
+        }
+        Assert::true($guesses <= 10, "{$guesses} guesses within the minute, by signing in to an account of one's own in between");
+    }
+
+    /** H-45: someone let into the console by a role can't give themselves more */
+    private function delegatesCantEscalate(): void
+    {
+        $this->users();
+        $panel = $this->admin(ability: 'console.access');
+        $call = static function (string $method, string $what, array $body) use ($panel): int {
+            return $panel->handle(new Request($method, "/_lyn/admin/api/rbac/{$what}", [],
+                ['host' => 'localhost', 'x-lyn-admin' => '1', 'content-type' => 'application/json'], json_encode($body), [], '127.0.0.1'), '127.0.0.1')->status;
+        };
+        $staff = Permissions::createRole('Staff', permissions: ['console.access', 'tasks.*']);
+        $owner = Permissions::createRole('Owner', permissions: ['*']);
+        $staffGroup = Permissions::createUserGroup('Staff', roleIds: [$staff['id']], memberIds: [2]);
+        $owners = Permissions::createUserGroup('Owners', roleIds: [$owner['id']], memberIds: [1]);
+
+        Auth::login(2);
+        Assert::same(403, $call('POST', 'roles', ['id' => $staff['id'], 'name' => 'Staff', 'permissions' => ['console.access', '*']]), 'more for their own role');
+        Assert::same(403, $call('POST', 'groups', ['id' => $owners['id'], 'name' => 'Owners', 'roleIds' => [$owner['id']], 'memberIds' => ['1', '2']]), 'joining a stronger group');
+        Assert::same(403, $call('POST', 'groups', ['id' => $staffGroup['id'], 'name' => 'Staff', 'roleIds' => [$owner['id']], 'memberIds' => ['2']]), 'a stronger role for their group');
+        Assert::same(403, $call('POST', 'roles', ['id' => $owner['id'], 'name' => 'Owner', 'permissions' => []]), "weakening a role they don't have");
+        Assert::same(403, $call('DELETE', 'roles', ['id' => $owner['id']]));
+        Assert::same(403, $call('DELETE', 'groups', ['id' => $owners['id']]));
+        Assert::same(403, $call('DELETE', 'permissions', ['key' => 'billing.refund']), 'takes it from every role');
+        Assert::true(!Auth::can('billing.refund'), 'nothing gained');
+        Assert::same(200, $call('POST', 'roles', ['name' => 'Task editor', 'permissions' => ['tasks.edit']]), 'what they hold they can hand out');
+
+        Auth::login(1);
+        Assert::same(200, $call('POST', 'roles', ['id' => $staff['id'], 'name' => 'Staff', 'permissions' => ['console.access', 'billing.refund']]), 'the owner may');
+    }
+
+    /** H-45: the inspector doesn't show the rest of the users table */
+    private function inspectorHidesOtherColumns(): void
+    {
+        $this->users();
+        Permissions::createRole('Owner', permissions: ['*']);
+        $panel = $this->admin(guard: static fn (): bool => true);
+        $response = $panel->handle(new Request('GET', '/_lyn/admin/api/rbac/inspect', ['userId' => '1'], ['host' => 'localhost', 'x-lyn-admin' => '1'], '', [], '127.0.0.1'), '127.0.0.1');
+        Assert::same(200, $response->status, $response->body);
+        Assert::contains('a@example.test', $response->body);
+        Assert::notContains('TOTP-SECRET', $response->body);
+    }
+
+    /** H-53: changing LYN_ADMIN_PASSWORD ends the sessions signed in with the old one */
+    private function newAdminPasswordEndsOldSessions(): void
+    {
+        $before = $_ENV['LYN_ADMIN_PASSWORD'] ?? null;
+        $set = static function (?string $value): void {
+            putenv($value === null ? 'LYN_ADMIN_PASSWORD' : "LYN_ADMIN_PASSWORD={$value}");
+            unset($_ENV['LYN_ADMIN_PASSWORD'], $_SERVER['LYN_ADMIN_PASSWORD']);
+            if ($value !== null) {
+                $_ENV['LYN_ADMIN_PASSWORD'] = $value;
+            }
+        };
+        $headers = ['host' => 'localhost', 'x-lyn-admin' => '1', 'content-type' => 'application/json'];
+        try {
+            $set('first-password');
+            $panel = $this->admin();
+            $login = $panel->handle(new Request('POST', '/_lyn/admin/api/login', [], $headers, '{"email":"admin","password":"first-password"}', [], '127.0.0.1'), '127.0.0.1');
+            Assert::same(200, $login->status, $login->body);
+            $schema = static fn (): int => $panel->handle(new Request('GET', '/_lyn/admin/api/schema', [], $headers, '', [], '127.0.0.1'), '127.0.0.1')->status;
+            Assert::same(200, $schema(), 'signed in');
+            $set('second-password');
+            Assert::same(401, $schema(), 'signed out by the new password');
+        } finally {
+            $set($before);
+        }
+    }
+
+    /** H-53: a changed password signs out every other session of the user */
+    private function newPasswordEndsOldSessions(): void
+    {
+        $this->users();
+        Assert::true(Auth::attempt(['email' => 'a@example.test', 'password' => 'secret']));
+        Auth::clearCache();
+        Assert::same(1, Auth::id(), 'signed in');
+        Db::table('users')->where('id', 1)->update(['password' => password_hash('new', PASSWORD_BCRYPT, ['cost' => 4])]);
+        Auth::clearCache(); // the next request of a stolen session
+        Assert::same(null, Auth::id());
+        Assert::same(null, Auth::user());
+
+        // Signed in by id: from its first request on
+        Auth::login(1);
+        Auth::clearCache();
+        Assert::true(Auth::check());
+        Db::table('users')->where('id', 1)->update(['password' => password_hash('newer', PASSWORD_BCRYPT, ['cost' => 4])]);
+        Auth::clearCache();
+        Assert::true(Auth::guest());
+
+        // An upgraded hash is the same password
+        Assert::true(Auth::attempt(['email' => 'a@example.test', 'password' => 'newer']));
+        Auth::clearCache();
+        Assert::true(Auth::check(), 'a login that makes the hash again stays signed in');
+    }
+
+    /** H-53: whoever signs in to a session that was impersonating doesn't get the admin back */
+    private function signingInEndsImpersonation(): void
+    {
+        $this->users();
+        Auth::login(1);
+        Auth::impersonate(2);
+        Assert::same([2, true], [Auth::id(), Auth::isImpersonating()]);
+        Auth::login(2);
+        Auth::stopImpersonating();
+        Assert::true(Auth::id() !== 1, "the admin's account came back");
+    }
+
+    /** H-39: a page made for someone signed in with a token isn't for shared caches */
+    private function pagesOfSignedInUsersArePrivate(): void
+    {
+        file_put_contents($this->dir . '/lyn.json', json_encode(['sources' => ['ui' => 'Hr2\\Ui'], 'cache' => '.lyn-cache', 'pages' => 'ui/Pages']));
+        mkdir($this->dir . '/ui/Pages', 0777, true);
+        file_put_contents($this->dir . '/ui/Pages/Me.lyn', "<?php\nnamespace Hr2\\Ui\\Pages;\nfunction Me(): mixed { \$u = \\Lyn\\Auth::user(); return <p>{\$u['name'] ?? 'guest'}</p>; }\n");
+        $app = App::fromConfig($this->dir . '/lyn.json');
+        $cache = static fn (Response $r): string => (string) (array_change_key_case($r->headers)['cache-control'] ?? '');
+        Auth::configure(currentUserResolver: static fn (): array => ['id' => 1, 'name' => 'Ann']);
+        $page = $app->handle('GET', '/me');
+        Assert::contains('Ann', $page->body);
+        Assert::contains('private', $cache($page));
+        $app->use(static function (Request $r, \Closure $next): Response {
+            $response = $next($r);
+            return new Response($response->status, ['cache-control' => 'max-age=60'] + $response->headers, $response->body);
+        });
+        Assert::same('max-age=60', $cache($app->handle('GET', '/me')), "the app's own header stays");
+    }
+
+    /** H-36: the headers of one multipart part can't take many times the memory of the body */
+    private function multipartHeadersAreLimited(): void
+    {
+        $body = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n" . str_repeat("X\r\n", 1_000_000) . "\r\n\r\nv\r\n--b--";
+        memory_reset_peak_usage();
+        $start = memory_get_usage();
+        Request::parseMultipart('multipart/form-data; boundary=b', $body);
+        $used = memory_get_peak_usage() - $start;
+        Assert::true($used < 5 * strlen($body), round($used / 1_048_576) . ' MB for a body of ' . round(strlen($body) / 1_048_576) . ' MB');
+        [$fields] = Request::parseMultipart('multipart/form-data; boundary=b', "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--b--");
+        Assert::same(['a' => 'v'], $fields);
+    }
+
+    private function admin(mixed ...$options): AdminPanel
+    {
+        $this->dir = self::tempDir();
+        mkdir($this->dir . '/ui');
+        return new AdminPanel(...['project' => new \Lyn\Project([$this->dir . '/ui' => 'Hr2\\Admin'], $this->dir . '/cache', $this->dir), 'requireLogin' => $options === [] ? null : true,
+            'allowLoopbackDev' => $options === []] + $options);
+    }
+
+    private function users(): void
+    {
+        Db::connect('sqlite::memory:');
+        Db::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password TEXT, totp TEXT)');
+        foreach ([1 => 'a', 2 => 'b'] as $id => $name) {
+            Db::table('users')->insert(['id' => $id, 'name' => $name, 'email' => "{$name}@example.test", 'role' => '',
+                'password' => password_hash('secret', PASSWORD_BCRYPT, ['cost' => 4]), 'totp' => 'TOTP-SECRET']);
+        }
+        Permissions::ensureTables();
+    }
+
+    private static function tempDir(): string
+    {
+        $dir = sys_get_temp_dir() . '/lyn_hr2_' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        return (string) realpath($dir);
+    }
+
+    /** Runs $code in a PHP of its own with $tmp as the temp folder, and returns what it prints (or the error). */
+    private static function php(string $code, string $tmp): string
+    {
+        $proc = self::start('try { ' . $code . ' } catch (\Throwable $e) { echo $e->getMessage(); }', $tmp, $pipes);
+        $out = (string) stream_get_contents($pipes[1]);
+        proc_close($proc);
+        return $out;
+    }
+
+    /** @return resource */
+    private static function start(string $code, ?string $tmp = null, ?array &$pipes = null)
+    {
+        $code = 'require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register(); ' . $code;
+        return proc_open([Assert::php(), '-r', $code], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, null,
+            ($tmp !== null ? ['TMPDIR' => $tmp] : []) + getenv());
+    }
+
+    /** @return array{0: resource, 1: int} */
+    private static function serve(string $router): array
+    {
+        $port = HmrBinary::freePort();
+        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router],
+            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        for ($i = 0; $i < 100; $i++) {
+            $fp = @fsockopen('127.0.0.1', $port, $no, $err, 0.1);
+            if ($fp !== false) {
+                fclose($fp);
+                break;
+            }
+            usleep(50_000);
+        }
+        return [$server, $port];
+    }
+}
