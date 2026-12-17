@@ -1,7 +1,7 @@
 /*
- * Lyn runtime module: call. [$data, $status, $error, $loading, $run, $progress, $errorData] = call(...) wraps external HTTP
- * fetches, browser Promise APIs, and server functions with reactive data, status, error, and loading
- * variables, latest-wins race protection, and AbortController cleanup when the island leaves the page.
+ * Lyn runtime module: call. [$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call(...) wraps
+ * external HTTP fetches, browser Promise APIs, and server functions with reactive data, status, error, loading and
+ * HTTP status code variables, latest-wins race protection, and AbortController cleanup when the island leaves the page.
  * Bundled only on pages that use call() (0 bytes on pages that don't).
  */
 __lyn.extend('call', ({ php, report }) => {
@@ -113,6 +113,7 @@ __lyn.extend('call', ({ php, report }) => {
         setVar('status', 'loading');
         setVar('error', null);
         setVar('errorData', null);
+        setVar('code', 0);
         setVar('progress', 0);
 
         try {
@@ -150,12 +151,17 @@ __lyn.extend('call', ({ php, report }) => {
               result = await fetch(url, opts);
             }
           }
+          // The HTTP status of the response (a URL's fetch or XHR, or a Response a callback returned); a callback
+          // that resolved to anything else, such as a server function's result, succeeded: 200
+          let code = 200;
           if (isResponse(result)) {
+            code = result.status;
             result = await unwrapResponse(result);
           }
           if (!alive || seq !== seqs[idx] || (rootEl && rootEl.isConnected === false)) return null;
           setVar('data', result);
           setVar('status', 'success');
+          setVar('code', code);
           setVar('error', null);
           setVar('loading', false);
           setVar('progress', 100);
@@ -167,6 +173,8 @@ __lyn.extend('call', ({ php, report }) => {
           setVar('error', msg);
           // (a server function's RpcError data, or a URL's response data: what to show per field)
           setVar('errorData', err && err.data !== undefined ? err.data : null);
+          // A failed response's status (unwrapResponse's, or a server function's RPC response); 0 for a network error
+          setVar('code', err && typeof err.status === 'number' ? err.status : 0);
           setVar('loading', false);
           report(err, compName, 'call()');
           return null;

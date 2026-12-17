@@ -11,7 +11,7 @@ use Lyn\Runtime\BrowserRuntime;
 use Lyn\Runtime\Loader;
 
 /**
- * Tests reactive `[$data, $status, $error, $loading, $run] = call(...)` across SSR,
+ * Tests reactive `[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call(...)` across SSR,
  * compiler diagnostics, BrowserRuntime bundling, and live browser execution (URL fetches,
  * callbacks, server functions, error paths, latest-wins race protection, and unmount abort).
  */
@@ -46,6 +46,9 @@ final class CallTest
         Assert::same(null, $error);
         Assert::same(false, $loading);
         Assert::same(null, $run());
+        $all = call('/api/x');
+        Assert::same(8, count($all), 'call() gives 8 values');
+        Assert::same(0, $all[7], '$code is 0 outside a component');
 
         $plain = Lyn::compileSource("<?php\nfunction Plain(): mixed { \$n = state(0); return <button onClick={() => \$n++}>{\$n}</button>; }\n");
         Assert::true(!in_array('call', BrowserRuntime::modulesFor($plain->jsCode), true), 'non-call pages bundle 0 bytes of call.js');
@@ -88,6 +91,18 @@ final class CallTest
         Assert::contains('!["GET","HEAD"].includes', $compiled->jsCode, 'dynamic method checks GET/HEAD at runtime');
         Assert::contains('$__pe->call(', $compiled->phpCode);
         Assert::contains('p.token', $compiled->jsCode, 'server local captured from headers');
+
+        // The 8th value, $code: a state slot the runtime sets, 0 on the server
+        $withCode = Lyn::compileSource(<<<'PHP'
+            <?php
+            function CodeDemo(): mixed
+            {
+                [$d, , , , $go, , $errs, $code] = call('/api/notes', method: 'POST');
+                return <div><p>{$code}</p><p>{json_encode($errs)}</p><button onClick={$go}>Go</button></div>;
+            }
+            PHP);
+        Assert::contains('"errorData":"errs","code":"code"', $withCode->jsCode, 'the runtime is told which state holds the code');
+        Assert::contains("'code' => 'code'", $withCode->phpCode, 'the server render gets the slot');
     }
 
     private function testCompileErrors(): void
@@ -101,8 +116,8 @@ final class CallTest
                 => 'call() can only be used as [$data, $status, $error, $loading, $run] = call(...)',
             "function C(): mixed { [] = call('/x'); return <p>x</p>; }"
                 => 'call() needs at least one destructured variable',
-            "function C(): mixed { [\$a, \$b, \$c, \$d, \$e, \$f, \$g, \$h] = call('/x'); return <p>{\$a}</p>; }"
-                => 'call() returns at most 7 values',
+            "function C(): mixed { [\$a, \$b, \$c, \$d, \$e, \$f, \$g, \$h, \$i] = call('/x'); return <p>{\$a}</p>; }"
+                => 'call() returns at most 8 values: [$data, $status, $error, $loading, $run, $progress, $errorData, $code]',
             "function C(): mixed { ['k' => \$a] = call('/x'); return <p>{\$a}</p>; }"
                 => 'call() destructuring expects variable names',
             "function C(): mixed { [\$a, \$a] = call('/x'); return <p>{\$a}</p>; }"
@@ -163,15 +178,16 @@ final class CallTest
                     $q = state('init');
 
                     // 1. Auto-run GET URL on mount
-                    [$users, $uStatus, $uErr, $uLoad, $reloadUsers] = call(
+                    [$users, $uStatus, $uErr, $uLoad, $reloadUsers, , , $uCode] = call(
                         'https://ext.test/users?q=' . urlencode($q),
                         initial: [],
                         headers: ['X-Token' => $token, 'X-Skip' => null],
                         credentials: 'include',
                     );
 
-                    // 2. Lazy POST URL (default lazy for POST); the 7th value is what a failed response carries
-                    [$created, $cStatus, $cErr, $cLoad, $createPost, , $cErrData] = call(
+                    // 2. Lazy POST URL (default lazy for POST); the 7th value is what a failed response carries, the
+                    // 8th the HTTP status of the last response
+                    [$created, $cStatus, $cErr, $cLoad, $createPost, , $cErrData, $cCode] = call(
                         'https://ext.test/posts',
                         method: 'POST',
                         headers: ['X-Token' => $token],
@@ -191,13 +207,19 @@ final class CallTest
                     );
 
                     // 5. Callback calling a Lyn server function (lazy because 1 param, zero async/await)
-                    [$saved, $sStatus, $sErr, $sLoad, $save] = call(
+                    [$saved, $sStatus, $sErr, $sLoad, $save, , $sErrData, $sCode] = call(
                         ($text) => save_note($text),
                     );
 
                     // 6. Slow endpoint for latest-wins race + unmount abort test
-                    [$slow, $slStatus, $slErr, $slLoad, $loadSlow] = call(
+                    [$slow, $slStatus, $slErr, $slLoad, $loadSlow, , , $slCode] = call(
                         'https://ext.test/slow',
+                        lazy: true,
+                    );
+
+                    // 7. A response that arrives after a newer one (its fetch ignores the abort): stale, so not shown
+                    [$stale, , , , $loadStale, , , $staleCode] = call(
+                        'https://ext.test/stale',
                         lazy: true,
                     );
 
@@ -215,6 +237,9 @@ final class CallTest
                         <p class="clip">{$clStatus}|{$clErr ?? ''}|{$clip ?? ''}</p>
                         <p class="saved">{$sStatus}|{$sErr ?? ''}|{json_encode($saved)}</p>
                         <p class="slow">{$slStatus}|{$slLoad ? '1' : '0'}|{$slow ?? ''}</p>
+                        <p class="saved-data">{json_encode($sErrData)}</p>
+                        <p class="stale">{$stale ?? ''}</p>
+                        <p class="codes">{$uCode}|{$cCode}|{$sCode}|{$slCode}|{$staleCode}</p>
 
                         <button class="reload" onClick={$reloadUsers}>reload</button>
                         <button class="load-text" onClick={() => $reloadUsers('https://ext.test/plain')}>plain</button>
@@ -236,6 +261,11 @@ final class CallTest
                         <button class="run-save" onClick={() => $save('hello')}>save</button>
                         <button class="slow-1" onClick={() => $loadSlow('https://ext.test/slow?v=1')}>s1</button>
                         <button class="slow-2" onClick={() => $loadSlow('https://ext.test/slow?v=2')}>s2</button>
+                        <button class="run-save-invalid" onClick={() => $save('invalid')}>si</button>
+                        <button class="run-save-denied" onClick={() => $save('denied')}>sd</button>
+                        <button class="run-save-offline" onClick={() => $save('offline')}>so</button>
+                        <button class="stale-1" onClick={() => $loadStale('https://ext.test/stale?v=1')}>st1</button>
+                        <button class="stale-2" onClick={() => $loadStale('https://ext.test/stale?v=2')}>st2</button>
                     </section>;
                 }
                 PHP,
@@ -255,6 +285,11 @@ final class CallTest
 
         // SSR rendered idle state without executing external fetches
         Assert::contains('idle', $pages['/']['body']);
+        Assert::true(
+            preg_match('/<p class="codes">(.*?)<\/p>/s', $pages['/']['body'], $codes) === 1
+                && preg_replace('/<!--.*?-->/s', '', $codes[1]) === '0|0|0|0|0',
+            'the server render gives 0 for each $code: ' . ($codes[1] ?? ''),
+        );
         Assert::true(preg_match('/__lyn\.extend\(["\']call["\']/', $pages['/']['body']) === 1, 'call module bundled inline');
 
         $jsonPages = json_encode($pages, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -286,12 +321,17 @@ final class CallTest
               const s = String(url);
               if (s === '/_lyn/rpc') {
                 const body = JSON.parse(opts.body);
-                return Promise.resolve({
-                  ok: true,
-                  status: 200,
+                const rpc = (status, payload) => Promise.resolve({
+                  ok: status >= 200 && status < 300,
+                  status,
                   headers: { get: () => 'application/json' },
-                  text: async () => JSON.stringify({ ok: true, result: { saved: body.args[0] } }),
+                  text: async () => JSON.stringify(payload),
                 });
+                // A server function's failures: validate()'s 422, an RpcError's 403, and no answer at all
+                if (body.args[0] === 'invalid') return rpc(422, { ok: false, error: 'Check the form', data: { errors: { text: ['Too short'] } } });
+                if (body.args[0] === 'denied') return rpc(403, { ok: false, error: 'Forbidden' });
+                if (body.args[0] === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
+                return rpc(200, { ok: true, result: { saved: body.args[0] } });
               }
               if (!s.startsWith('https://ext.test/')) {
                 return pageFetch(url, opts);
@@ -317,6 +357,11 @@ final class CallTest
               if (s.endsWith('/invalid-errors')) return Promise.resolve(mk(422, '{"message":"Invalid","errors":{"title":["Required"]}}', 'application/json'));
               if (s.endsWith('/raw')) return Promise.resolve(mk(200, JSON.stringify({ raw: opts.body }), 'application/json'));
               if (s.endsWith('/custom')) return Promise.resolve(mk(200, '{"custom":true}', 'application/json'));
+              if (s.includes('/stale')) {
+                // Ignores the abort, so the first (slow) answer still arrives, after the second
+                const first = s.includes('v=1');
+                return new Promise((resolve) => setTimeout(() => resolve(first ? mk(202, 'stale', 'text/plain') : mk(200, 'fresh', 'text/plain')), first ? 40 : 5));
+              }
               if (s.includes('/slow')) {
                 const delay = s.includes('v=1') ? 60 : 5;
                 return new Promise((resolve, reject) => {
@@ -351,6 +396,9 @@ final class CallTest
               assert.strictEqual(extReqs[0].opts.credentials, 'include');
               // Lazy POST did NOT run on mount
               assert.strictEqual(txt('p[class="created"]'), 'idle|0||null');
+              // \$code: the GET's 200; 0 for the calls that haven't run
+              assert.strictEqual(txt('p[class="codes"]'), '200|0|0|0|0');
+              const code = (i) => txt('p[class="codes"]').split('|')[i];
 
               // 2. Plain text & 204 responses via 1-arg URL override
               click('button[class="load-text"]');
@@ -359,40 +407,47 @@ final class CallTest
               click('button[class="load-204"]');
               await settle(20);
               assert.strictEqual(txt('p[class="users"]'), 'success|0||null');
+              assert.strictEqual(code(0), '204');
 
               // 3. Error branches: JSON error, JSON message, invalid JSON, text error, non-Error throw
               click('button[class="err-json"]');
               await settle(20);
               assert.strictEqual(txt('p[class="users"]'), 'error|0|Invalid token|null');
+              assert.strictEqual(code(0), '401', "a failed response's status");
               click('button[class="err-msg"]');
               await settle(20);
               assert.strictEqual(txt('p[class="users"]'), 'error|0|Rate limited|null');
               click('button[class="err-badjson"]');
               await settle(20);
               assert.strictEqual(txt('p[class="users"]'), 'error|0|HTTP 500|null');
+              assert.strictEqual(code(0), '500');
               click('button[class="err-text"]');
               await settle(20);
               assert.strictEqual(txt('p[class="users"]'), 'error|0|Forbidden text|null');
               click('button[class="err-net"]');
               await settle(20);
               assert.strictEqual(txt('p[class="users"]'), 'error|0|offline|null');
+              assert.strictEqual(code(0), '0', 'a network error gives 0');
 
               // 4. POST with JSON body + 2-arg URL + raw string body
               click('button[class="post-obj"]');
               await settle(20);
               assert.strictEqual(txt('p[class="created"]'), 'success|0||{"id":9,"got":{"title":"Hi"}}');
+              assert.strictEqual(code(1), '201', '201 Created, not only success');
               const postReq = extReqs.find((r) => r.url.endsWith('/posts'));
               assert.strictEqual(postReq.opts.headers['Content-Type'], 'application/json');
               click('button[class="post-raw"]');
               await settle(20);
               assert.strictEqual(txt('p[class="created"]'), 'success|0||{"raw":"raw-body"}');
               assert.strictEqual(txt('p[class="created-data"]'), 'null');
+              assert.strictEqual(code(1), '200');
 
               // A failed response's data (a 422's errors per field) in the 7th value; reset by the next call
               click('button[class="post-422"]');
               await settle(20);
               assert.strictEqual(txt('p[class="created"]'), 'error|0|Validation failed|{"raw":"raw-body"}');
               assert.strictEqual(txt('p[class="created-data"]'), '{"errors":{"title":["The title field is required."]}}');
+              assert.strictEqual(code(1), '422');
               click('button[class="post-errors"]');
               await settle(20);
               assert.strictEqual(txt('p[class="created-data"]'), '{"errors":{"title":["Required"]}}', 'or its "errors"');
@@ -414,6 +469,25 @@ final class CallTest
               click('button[class="run-save"]');
               await settle(20);
               assert.strictEqual(txt('p[class="saved"]'), 'success||{"saved":"hello"}');
+              assert.strictEqual(code(2), '200', 'a server function that succeeded: 200');
+
+              // A server function that fails: its RPC response's status, or 0 when the server can't be reached
+              click('button[class="run-save-invalid"]');
+              await settle(20);
+              assert.strictEqual(txt('p[class="saved"]'), 'error|Check the form|{"saved":"hello"}');
+              assert.strictEqual(txt('p[class="saved-data"]'), '{"errors":{"text":["Too short"]}}');
+              assert.strictEqual(code(2), '422');
+              click('button[class="run-save-denied"]');
+              await settle(20);
+              assert.strictEqual(txt('p[class="saved"]'), 'error|Forbidden|{"saved":"hello"}');
+              assert.strictEqual(code(2), '403');
+              click('button[class="run-save-offline"]');
+              await settle(20);
+              assert.ok(txt('p[class="saved"]').startsWith('error|Could not reach the server to call '), txt('p[class="saved"]'));
+              assert.strictEqual(code(2), '0');
+              click('button[class="run-save"]');
+              await settle(20);
+              assert.strictEqual(code(2), '200');
 
               // 6. Race protection (latest-wins aborts first slow request)
               click('button[class="slow-1"]');
@@ -422,12 +496,25 @@ final class CallTest
               await settle(80);
               assert.strictEqual(txt('p[class="slow"]'), 'success|0|second');
               assert.ok(abortedCount >= 1, 'stale in-flight request was aborted');
+              assert.strictEqual(code(3), '200', 'the aborted request leaves the code alone');
+
+              // A stale response (one that still arrives after a newer one) doesn't overwrite the code
+              click('button[class="stale-1"]');
+              await settle(2);
+              click('button[class="stale-2"]');
+              await settle(15);
+              assert.strictEqual(txt('p[class="stale"]'), 'fresh');
+              assert.strictEqual(code(4), '200');
+              await settle(50);
+              assert.strictEqual(txt('p[class="stale"]'), 'fresh', 'the stale 202 is ignored');
+              assert.strictEqual(code(4), '200', "and so is its status");
 
               // 7. Unmount during SPA navigation aborts in-flight call() request and ignores later triggers
               const homeState = b.$('section').__peState;
               const beforeAbort = abortedCount;
               click('button[class="slow-1"]');
               await settle(5);
+              assert.strictEqual(code(3), '0', 'a call that starts resets the code to 0');
               await window.__lyn.navigate('/other');
               await settle(25);
               assert.strictEqual(location.pathname, '/other');
