@@ -462,11 +462,19 @@ final class FileCompiler
             }
         }
         // From the end, so earlier offsets stay valid
-        usort($edits, static fn (array $a, array $b): int => [$b[0], $b[1]] <=> [$a[0], $a[1]]);
+        // (one inside another first: the outer one grows with it)
+        usort($edits, static fn (array $a, array $b): int => [$b[0], $a[1]] <=> [$a[0], $b[1]]);
+        $grown = [];
         foreach ($edits as $edit) {
             [$from, $to, $prefix, $suffix] = $edit;
+            $end = $to;
+            foreach ($grown as [$at, $by]) {
+                $to += $at < $end ? $by : 0;
+            }
+            $length = strlen($body);
             if ($edit[5] ?? false) {
                 $body = substr_replace($body, (string) $prefix, $from, $to - $from);
+                $grown[] = [$from, strlen($body) - $length];
                 continue;
             }
             $markBlock = $edit[4] ?? true;
@@ -478,6 +486,7 @@ final class FileCompiler
                 $code = $prefix . (trim($code) === '' ? 'null' : $code) . $suffix;
             }
             $body = substr_replace($body, $code, $from, $to - $from);
+            $grown[] = [$from, strlen($body) - $length];
         }
         return $body . $fallThrough;
     }

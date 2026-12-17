@@ -210,13 +210,16 @@ function Salaries(bool $isAdmin): mixed
 
 A visitor who isn't an admin gets no `$rows`. The same goes for values assigned in branches
 (`if ($isAdmin) { $label = $secret; }`) and for the part of a condition that reads no state
-(`if ($open && $isAdmin)`). Such a condition can use anything PHP can, as it never runs in the browser.
+(`if ($open && $isAdmin)`), also when a local holds it (`$show = $open && $isAdmin; if ($show)`). A `?:` that a local
+is assigned, or that the component returns, works like the `if` it stands for. Such a condition can use anything PHP
+can, as it never runs in the browser.
 
 Two things it doesn't cover:
 
 - The code of every branch, with the text written in it, is in the page's JavaScript. Data belongs in variables.
-- It is about `if`. In a `?:`, `&&` or `match` inside markup or a handler, the browser decides, so it gets every
-  value they read.
+- Inside markup (`{$open && $isAdmin ? $secret : ''}`), in a `match` and in handlers, the browser decides, so it gets
+  every value they read. It also decides a condition that a function works out (`if (canSee($open, $isAdmin))`), or a
+  local that gets its value in branches: it is one condition that reads state. Put `if ($isAdmin)` around it.
 
 The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even
 when the page doesn't show that branch yet.
