@@ -13,11 +13,13 @@ use Lyn\Runtime\Reads;
  * behind, and which way they have to go. The server decides those when it renders (ComponentContext::decide()), so
  * the browser code of a branch it ruled out never runs on that page, and the values only that branch reads aren't
  * sent. Conditions that read state don't count: the browser can go either way.
+ *
+ * @phpstan-import-type Answer from Decisions
  */
 final class Captures
 {
     /**
-     * @var array<string, array{path: array<int, bool>, reads: array<string, array<string, mixed>|true>, decisions: array<int, true>}>
+     * @var array<string, array{path: Answer, reads: array<string, array<string, mixed>|true>, decisions: array<int, true>}>
      *      by path: what is read of each value there, and the decisions the browser code asks for there
      */
     private array $paths = [];
@@ -30,17 +32,17 @@ final class Captures
     }
 
     /**
-     * @param array<int, bool> $path decision => the way it goes, outermost first
+     * @param Answer $path when the browser can get there (see Decisions)
      * @param list<int|string|null> $steps
      */
-    public function read(array $path, string $name, array $steps, bool $whole): void
+    public function read(bool|array $path, string $name, array $steps, bool $whole): void
     {
         $at = &$this->at($path);
         $at['reads'][$name] = Reads::add($at['reads'][$name] ?? [], $steps, $whole);
     }
 
-    /** @param array<int, bool> $path */
-    public function decision(array $path, int $id): void
+    /** @param Answer $path */
+    public function decision(bool|array $path, int $id): void
     {
         $at = &$this->at($path);
         $at['decisions'][$id] = true;
@@ -63,7 +65,7 @@ final class Captures
         return $this->paths === [];
     }
 
-    /** @return list<array{path: array<int, bool>, names: list<string>, decisions: list<int>}> */
+    /** @return list<array{path: Answer, names: list<string>, decisions: list<int>}> */
     public function paths(): array
     {
         return array_values(array_map(static fn (array $at): array => [
@@ -115,15 +117,11 @@ final class Captures
                 $pairs[] = var_export((string) $name, true) . " => {$code}";
             }
             $group = ['[' . implode(', ', $pairs) . ']', self::phpLiteral($reads)];
-            if ($at['path'] === []) {
+            if ($at['path'] === true) {
                 $base = $group;
                 continue;
             }
-            $open = [];
-            foreach ($at['path'] as $id => $way) {
-                $open[] = ($way ? '' : '!') . $this->decisionCode($id);
-            }
-            $branches[] = implode(' && ', $open) . ' ? ' . self::group($group) . ' : null';
+            $branches[] = Decisions::code($at['path'], $this->decisionCode(...)) . ' ? ' . self::group($group) . ' : null';
         }
         $args = $branches === [] ? $base : [...$base, '[' . implode(', ', $branches) . ']'];
         while ($args !== [] && $args[count($args) - 1] === '[]') {
@@ -160,13 +158,12 @@ final class Captures
     }
 
     /**
-     * @param array<int, bool> $path
-     * @return array{path: array<int, bool>, reads: array<string, array<string, mixed>|true>, decisions: array<int, true>}
+     * @param Answer $path
+     * @return array{path: Answer, reads: array<string, array<string, mixed>|true>, decisions: array<int, true>}
      */
-    private function &at(array $path): array
+    private function &at(bool|array $path): array
     {
-        // The order of the conditions doesn't change which values are open, but it does which is decided first
-        $key = implode(',', array_map(static fn (int $id, bool $way): string => sprintf('%04d%s', $id, $way ? '+' : '-'), array_keys($path), $path));
+        $key = $path === true ? '' : Decisions::code($path, static fn (int $id): string => sprintf('%04d', $id));
         if (!isset($this->paths[$key])) {
             $this->paths[$key] = ['path' => $path, 'reads' => [], 'decisions' => []];
         }
