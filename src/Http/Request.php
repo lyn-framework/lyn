@@ -32,6 +32,9 @@ final class Request
     /** The most fields and files read from a raw multipart body (PHP's own max_input_vars is 1000 too) */
     public const MAX_MULTIPART_PARTS = 1000;
 
+    /** The longest header block of one multipart part; a part with a longer one is ignored */
+    private const MAX_PART_HEADER_BYTES = 16384;
+
     /** @var list<string>|null set by trustProxies(); null: LYN_TRUSTED_PROXIES from the environment */
     private static ?array $trustedProxies = null;
 
@@ -216,7 +219,7 @@ final class Request
         if (count($parts) > self::MAX_MULTIPART_PARTS) {
             // Everything after the last part kept, unsplit: only the closing '--' unless there were more parts
             if (str_contains((string) array_pop($parts), $delimiter)) {
-                error_log('[lyn] multipart body has more than ' . self::MAX_MULTIPART_PARTS . ' parts; the rest were ignored');
+                \Lyn\Runtime\ErrorLog::write('[lyn] multipart body has more than ' . self::MAX_MULTIPART_PARTS . ' parts; the rest were ignored');
             }
         }
 
@@ -233,8 +236,8 @@ final class Request
                 $split = strpos($part, "\n\n");
                 $sepLen = 2;
             }
-            if ($split === false) {
-                continue;
+            if ($split === false || $split > self::MAX_PART_HEADER_BYTES) {
+                continue; // (headers of megabytes of line breaks would each become a string of their own)
             }
             $rawHeaders = substr($part, 0, $split);
             $content = substr($part, $split + $sepLen);

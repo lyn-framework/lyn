@@ -571,7 +571,7 @@ final class Live
                 // fall through to the log: a broken handler mustn't turn into a failed write
             }
         }
-        error_log("[lyn] Live: publishing to '{$channel}' failed; the database write itself went through. "
+        \Lyn\Runtime\ErrorLog::write("[lyn] Live: publishing to '{$channel}' failed; the database write itself went through. "
             . get_class($e) . ': ' . $e->getMessage());
     }
 

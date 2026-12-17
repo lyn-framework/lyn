@@ -70,7 +70,7 @@ final class Session
             self::$tooLate = $file !== '' ? "{$file}:{$line}" : 'unknown location';
             self::$memoryMode = true;
             self::$started = true;
-            error_log('[lyn] Session started after output was sent (at ' . self::$tooLate . '): the session is not loaded or saved');
+            \Lyn\Runtime\ErrorLog::write('[lyn] Session started after output was sent (at ' . self::$tooLate . '): the session is not loaded or saved');
             return;
         }
 

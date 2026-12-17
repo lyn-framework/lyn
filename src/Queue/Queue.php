@@ -840,7 +840,7 @@ final class Queue
 
     private static function reportLostLease(Job $job, string $outcome): void
     {
-        error_log("[lyn] Queue: job #{$job->id} ({$job->name}) {$outcome} after its lease ran out and another worker "
+        \Lyn\Runtime\ErrorLog::write("[lyn] Queue: job #{$job->id} ({$job->name}) {$outcome} after its lease ran out and another worker "
             . 'took it over, so this result was not recorded. Renew the lease with $job->extendLease() (or report '
             . 'progress) during long jobs, or reserve with a longer leaseSeconds.');
     }
@@ -995,7 +995,7 @@ final class Queue
         } catch (Throwable $e) {
             // The progress is already stored, and pages can still poll it: a Redis or Mercure outage
             // mustn't fail (and so retry) the job
-            error_log("[lyn] Queue: publishing progress for job #{$jobId} failed: " . get_class($e) . ': ' . $e->getMessage());
+            \Lyn\Runtime\ErrorLog::write("[lyn] Queue: publishing progress for job #{$jobId} failed: " . get_class($e) . ': ' . $e->getMessage());
         }
     }
 

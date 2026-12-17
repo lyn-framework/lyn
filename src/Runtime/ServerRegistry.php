@@ -225,7 +225,7 @@ final class ServerRegistry
             } catch (RpcError $e) {
                 \Lyn\Service\Mesh::setCurrentHop($prevHop);
                 if ($e->status === 500) {
-                    error_log('[lyn] Service node \'' . \Lyn\Service\Mesh::selfName() . '\' refuses every call: ' . $e->getMessage());
+                    ErrorLog::write('[lyn] Service node \'' . \Lyn\Service\Mesh::selfName() . '\' refuses every call: ' . $e->getMessage());
                 }
                 return $refuse($e->status, $e->getMessage());
             }
@@ -424,7 +424,7 @@ final class ServerRegistry
             (self::$logger)($e, $function);
             return;
         }
-        error_log("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        ErrorLog::write("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
     }
 
     /**
@@ -460,7 +460,7 @@ final class ServerRegistry
             (self::$logger)($e, $name);
             return;
         }
-        error_log("[lyn] Server function {$name}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        ErrorLog::write("[lyn] Server function {$name}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
     }
 
     private static function hostOf(string $origin): ?string
