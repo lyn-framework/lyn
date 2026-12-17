@@ -205,13 +205,22 @@ function installBrowser(pages, startUrl, origin) {
   const doc = new FakeDocument(first.body);
   global.document = doc;
 
+  const uncaught = [];
   const runComponents = (d) => {
-    // One script, or while debugging, one per component, run in order as a browser does
-    for (const s of d.querySelectorAll('script[data-lyn-components]')) (0, eval)(s.textContent);
+    // One script, or while debugging, one per component, run in order as a browser does: each on its own, so
+    // one that throws (an uncaught error, kept in uncaught) doesn't stop the others
+    for (const s of d.querySelectorAll('script[data-lyn-components]')) {
+      try {
+        (0, eval)(s.textContent);
+      } catch (err) {
+        uncaught.push(err);
+      }
+    }
   };
   return {
     document: doc,
     errors,
+    uncaught,
     fullLoads,
     fetches,
     history: global.history,

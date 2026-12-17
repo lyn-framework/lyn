@@ -100,8 +100,16 @@ final class Html
         return '';
     }
 
+    /**
+     * The element $tag (a name as markup writes one: a letter, then letters, digits, _ and -) with $attrs and
+     * $children. Compiled markup calls it with the tag names written in its source; a $tag that isn't such a name
+     * would write markup of its own into the page, so it throws.
+     */
     public static function element(string $tag, array $attrs = [], mixed ...$children): RawHtml
     {
+        if (preg_match('/^[A-Za-z][A-Za-z0-9_-]*$/D', $tag) !== 1) {
+            throw new \InvalidArgumentException('Not a tag name: ' . json_encode($tag, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+        }
         $lowerTag = strtolower($tag);
         unset($attrs['key']); // key={...} identifies list rows in the browser; it is not an attribute
         // html={...}: trusted HTML as the element's content, not escaped. data-pe-html marks it, so that the browser

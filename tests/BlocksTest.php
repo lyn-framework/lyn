@@ -416,6 +416,24 @@ PHP;
                     assert.strictEqual(errors.length, 0);
                     JS,
             ],
+            // Markup whose tag names come from data, as a port's compiled code could pass them: an element that would
+            // run that data as code (<script>, also in SVG) or send the page's URLs elsewhere (<base>) is never made
+            'tag names from data' => [
+                'component' => 'BlocksIfValues',
+                'html' => static fn (string $html): string => $html . '<div data-pe-id="pe-port" data-pe-comp="Port">'
+                    . '<!--pe:b:0--><p>hi</p><!--/pe:b:0--><!--pe:b:1--><b>before</b><p>hi</p><i>after</i><!--/pe:b:1-->'
+                    . '<!--pe:b:2--><!--/pe:b:2--><svg><!--pe:b:3--><circle></circle><!--/pe:b:3--></svg></div>'
+                    . '<script type="application/json" data-pe-state="pe-port">{"state":{"tag":"p","text":"hi","on":false,"svgTag":"circle"},"props":{}}</script>',
+                'before' => <<<'JS'
+                    // Every element the runtime makes, by tag name
+                    const made = [];
+                    const createElement = document.createElement;
+                    const createElementNS = document.createElementNS;
+                    document.createElement = (t) => { made.push(String(t).toLowerCase()); return createElement(t); };
+                    document.createElementNS = (ns, t) => { made.push(String(t).toLowerCase()); return createElementNS(ns, t); };
+                    JS,
+                'js' => self::TAGS_FROM_DATA,
+            ],
             // Mixed text in a block: one server text node, several text vnodes (a server that writes 2.0 for 2, as Rails does)
             'mixed text kept on hydration' => [
                 'component' => 'BlocksMixedText',
@@ -1226,6 +1244,79 @@ PHP;
         await settle();
         assert.strictEqual($('p[class="log"]').textContent, 'b,c', 'the handlers of markup the browser built run');
         assert.strictEqual(errors.length, 0);
+        JS;
+
+    private const TAGS_FROM_DATA = <<<'JS'
+        // A port's island whose blocks take their tag names from state
+        const tpl = JSON.stringify({ tree: ['div', {}, ['SCRIPT', {}, 'window.ran = true'], ['b', {}, 0]], parts: [[[1, 0], 2, null]] });
+        window.__lyn.register('Port', {
+          blocks: {
+            0: (s) => __pe.h(s.tag, null, s.text),
+            1: (s) => __pe.frag(__pe.h('b', null, 'before'), __pe.h(s.tag, null, s.text), __pe.h('i', null, 'after')),
+            2: (s) => (s.on ? __pe.t(tpl, null, [s.text]) : null),
+            3: (s) => __pe.h(s.svgTag, { r: '1' }, s.text),
+          },
+        });
+        const island = $('[data-pe-comp="Port"]');
+        const P = island.__peState;
+        const reports = () => errors.map((e) => e.component + ': ' + e.where);
+        const tags = (node = island) => node.childNodes.filter((n) => n.nodeType === 1)
+          .flatMap((el) => [el.tagName.toLowerCase(), ...tags(el)]);
+        assert.ok(P, 'the island hydrated');
+        assert.deepStrictEqual(tags(), ['p', 'b', 'p', 'i', 'svg', 'circle']);
+
+        P.tag = 'script';
+        P.text = 'window.ran = true';
+        await settle();
+        assert.deepStrictEqual(tags(), ['b', 'i', 'svg', 'circle'], 'a <script> from data renders nothing; what is around it stays');
+        assert.deepStrictEqual(reports(), ['Port: rendering <script>'], 'reported once');
+        for (const tag of ['SCRIPT', 'ScRiPt']) {
+          P.tag = tag;
+          P.text = 'window.ran = "' + tag + '"';
+          await settle();
+          assert.deepStrictEqual(tags(), ['b', 'i', 'svg', 'circle'], 'in any case');
+        }
+        assert.strictEqual(errors.length, 1, 'still reported once');
+
+        P.tag = 'base';
+        P.text = '';
+        await settle();
+        assert.deepStrictEqual(tags(), ['b', 'i', 'svg', 'circle'], 'nor a <base>');
+        P.tag = '#node';
+        await settle();
+        P.tag = 42;
+        await settle();
+        assert.deepStrictEqual(tags(), ['b', 'i', 'svg', 'circle'], 'nor what is not a tag name');
+
+        // In an <svg>, where a script is an SVG element that runs as well
+        P.svgTag = 'script';
+        await settle();
+        P.svgTag = 'svg:script';
+        await settle();
+        assert.deepStrictEqual(tags(), ['b', 'i', 'svg']);
+
+        // A template that holds one: it keeps its shape, with an inert <template> where the script was
+        P.on = true;
+        P.text = 'hole';
+        await settle();
+        const div = island.querySelector('div');
+        assert.deepStrictEqual(div.childNodes.map((n) => n.tagName.toLowerCase()), ['template', 'b']);
+        assert.strictEqual(div.querySelector('b').textContent, 'hole', "the template's values still go where they belong");
+
+        // The island goes on working
+        P.tag = 'p';
+        P.text = 'back';
+        P.svgTag = 'circle';
+        await settle();
+        assert.deepStrictEqual(tags(), ['p', 'b', 'p', 'i', 'div', 'template', 'b', 'svg', 'circle']);
+        assert.strictEqual(island.querySelector('p').textContent, 'back');
+        assert.ok(!made.includes('script') && !made.includes('base') && !made.includes('svg:script'), 'no such element was ever made: ' + made.join(','));
+        assert.strictEqual(window.ran, undefined);
+        assert.deepStrictEqual(reports(), [
+          'Port: rendering <script>', 'Port: rendering <base>', 'Port: rendering <#node>', 'Port: rendering <42>', 'Port: rendering <svg:script>',
+        ], 'each refused name once (any case)');
+        assert.ok(/could run data as code/.test(errors[0].error.message));
+        assert.ok(/not a tag name/.test(errors[2].error.message));
         JS;
 
     // Values and markup assigned in the branches of if/else chains that read state
