@@ -1,5 +1,5 @@
 {
-    "name": "lyn-framework/lyn",
+    "name": "lynjsx/lyn-php",
     "description": "Zero-dependency full-stack PHP 8.2+ framework with JSX-in-PHP components, zero async/await, reactive call() with upload progress, realtime live() (DB/Redis/Mercure/SSE), durable queues, cron scheduler, S3/R2 storage, Mailer, OAuth 2.0 PKCE, ActiveRecord ORM, Application Admin Console (/_lyn/admin) with CSV import & Granular RBAC Permission Objects, LSP server, E2E testing, and Lyn Studio.",
     "type": "library",
     "license": "MIT",
@@ -52,6 +52,9 @@
     "require": {
         "php": ">=8.2",
         "ext-json": "*"
+    },
+    "replace": {
+        "lyn-framework/lyn": "self.version"
     },
     "suggest": {
         "ext-pdo": "Use Lyn\\Db (Query Builder, Schema, Migrator, and Model ORM)",

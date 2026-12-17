@@ -40,7 +40,7 @@ PHP;
                     </p>
                     <div class="install-box">
                         <span class="prompt">$</span>
-                        <span>composer require lyn-framework/lyn</span>
+                        <span>composer require lynjsx/lyn-php</span>
                     </div>
                     <div class="cta-row">
                         <a class="btn" href="/docs/overview">Read the Docs →</a>

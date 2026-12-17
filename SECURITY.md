@@ -23,7 +23,7 @@ Security fixes are made on the latest release line only.
 
 ## Scope
 
-This policy covers the Composer package `lyn-framework/lyn` (`src/`, the `lyn` CLI in `bin/`,
+This policy covers the Composer package `lynjsx/lyn-php` (`src/`, the `lyn` CLI in `bin/`,
 the Laravel integration in `src/Laravel`), the browser runtime in `runtime/`, the `lyn-hmr`
 binary in `hmr/`, and the editor extensions in `editors/`. The apps in `examples/` and
 `bench/` are demos: report problems in them too, but they are not supported releases.
