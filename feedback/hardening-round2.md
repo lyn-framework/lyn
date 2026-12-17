@@ -74,7 +74,7 @@ One commit, 8812fc8 "Browser runtime: swap in only pages, ...". `runtime/dist` w
 - Guards written with a wrong option, a wrong type, an undefined constant, `#[Auth]` twice or a middleware that doesn't
   exist end in an error, not a weaker guard: PHP evaluates the attribute itself.
 - Query builder: `where('token', $input)` counts its arguments, so `"!="` is a value; arrays are refused. `null` means
-  `IS NULL`, as documented: require a token before looking it up.
+  `IS NULL` (now documented): require a token before looking it up.
 - Markup can't be forged with JSON: the server checks for the `RawHtml` class, the browser for its own `VNode` class.
   Lyn has no spread attributes, so a posted `html` key can't become one.
 - Nothing is downloaded from `lyn-framework`. The name remains in the Composer package and the VS Code publisher, which are
