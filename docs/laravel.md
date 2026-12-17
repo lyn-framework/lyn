@@ -7,15 +7,14 @@ validation, Gates and Eloquent available.
 
 ## Install
 
-Lyn isn't on Packagist yet, so tell Composer where it is first:
+Install Lyn from Packagist:
 
 ```bash
-composer config repositories.lyn vcs https://github.com/lynjsx/lyn-php
-composer require lyn/lyn:^0.3
+composer require lynjsx/lyn-php
 ```
 
 To work against a local checkout instead, use a path repository:
-`composer config repositories.lyn path ../lyn` and `composer require lyn/lyn:@dev`.
+`composer config repositories.lyn path ../lyn-php` and `composer require lynjsx/lyn-php:@dev`.
 
 Laravel discovers the service provider. To change the defaults, publish the config:
 

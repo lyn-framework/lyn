@@ -140,8 +140,8 @@ function Product(array $product): mixed
 
 - The page carries the values the first render used, so loading it asks for nothing.
 - When the arguments change, the browser asks the server for the new value, and the markup updates when it
-  arrives. Until then, a call shows its last value (in a list row, nothing). The calls of one update go out in
-  one request.
+  arrives. Until then, a call shows its last value (in a list row, nothing). The calls of one update go out
+  together, in batches of up to 100 calls per request.
 - A value is asked for once per arguments: `stockOf(7)` isn't asked for again while the page is open, even if
   the stock changes. To refresh it, keep it in state and set it from a handler.
 - A call that fails shows nothing and reports the error like a handler's (the `lyn:error` event).
@@ -252,7 +252,8 @@ function Todos(): mixed
 - **A handler given as a prop runs where it was written.** `onRemove` above changes `Todos`' state, and the child
   attaches it to any of its elements.
 - **The server sends plain HTML** for the first render, with each component's state, and the browser takes it
-  over without rendering it again.
+  over without rendering it again. (Rows of a keyed list the browser builds from a row template are made again
+  on load, with the text the server wrote kept, so the page doesn't change.)
 - **Its body has to be computable in the browser.** Each value it assigns at the top is recomputed from its props
   and state, like a [value computed from state](#conditions-if). A function it calls that the browser can't run
   runs on the server, as in [Functions the browser can't run](#functions-the-browser-cant-run). Anything else
@@ -279,10 +280,22 @@ An attribute's value is escaped, and the server and the browser render it the sa
 | an array on `class` or any other attribute | a space-separated list of its values, and of its keys whose value is truthy: `class={['row', 'on' => $selected]}`, `rel={['noopener', 'nofollow' => $ugc]}` |
 
 **URLs.** `href`, `src`, `action`, `formaction`, `xlink:href`, `poster` and `cite` keep a URL only when it is
-relative (`/path`, `?q=1`, `#top`, `//host/path`) or uses `http:`, `https:`, `mailto:`, `tel:`, `sms:`, `blob:` or
-`data:image/`. Anything else, `javascript:alert(1)` first of all, renders as `about:blank`, as React does: a
+relative (`/path`, `?q=1`, `#top`, `//host/path`) or uses `http:`, `https:`, `mailto:`, `tel:`, `sms:` or
+`blob:`. `src`, `poster` and `srcset`, which load an image, also keep `data:image/` URLs; a link (`href`) or a
+form's `action` doesn't. Anything else, `javascript:alert(1)` first of all, renders as `about:blank`, as React does: a
 profile's website field can't run script on the page. That includes a literal `href="javascript:void(0)"`; use a
 `<button>` for an action.
+
+## Text: `{$value}`
+
+`{$value}` writes text, escaped, the same on the server and in the browser:
+
+| Value | Writes |
+| --- | --- |
+| a string, an int | itself: `{'<b>'}` shows `<b>` |
+| a float | as PHP writes it: `{0.1 + 0.2}` is `0.3`, `{-0.0}` is `-0`, `{1.5e25}` is `1.5E+25` |
+| `null`, `true`, `false` | nothing (PHP's `echo true` writes `1`: write `{$on ? 'yes' : 'no'}`) |
+| an array | its items one after another, as a list of children: `{[1, 2]}` is `12`, `{array_map(fn($t) => <li>{$t}</li>, $tags)}` a list |
 
 ## Trusted HTML: `html={...}`
 
@@ -526,7 +539,8 @@ function TaskBoard(): mixed
         e.preventDefault();
         $clean = trim($draft);
         if ($clean === '') return;
-        $tasks = [...$tasks, ['id' => count($tasks) + 1, 'title' => $clean, 'done' => false]];
+        // One more than the highest id: count($tasks) + 1 would repeat an id after a removal
+        $tasks = [...$tasks, ['id' => max([0, ...array_column($tasks, 'id')]) + 1, 'title' => $clean, 'done' => false]];
         $draft = '';
     };
 

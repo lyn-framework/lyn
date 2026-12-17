@@ -152,7 +152,6 @@ function start_export(): int
     return Queue::dispatch('export_csv', ['report' => 'monthly'], owner: \Lyn\Auth::id());
 }
 
-#[Server]
 function get_export_progress(int $jobId): ?array
 {
     return Queue::isOwner($jobId, \Lyn\Auth::id()) ? job_progress($jobId) : null;

@@ -15,6 +15,7 @@ A `Pages` folder inside your first source directory (`ui/Pages`, or `resources/l
 ### Typed Route & Query Parameters
 - **Required parameters** become path segments; **optional parameters** (with defaults) are read from the query string.
 - Values are coerced to their declared PHP type (`int`, `float`, `bool`, `string`, and `array` for query params). `/orders/abc` will not match `Order(int $id)`.
+- A query value that can't be converted gives the parameter its default, and the page still renders: for `Index(int $page = 1)`, `/?page=abc`, `/?page=12abc` and `/?page=99999999999999999999` all show page 1, so a mistyped or old link never ends on an error page. (JSON endpoints answer `400` instead, see [Endpoints](endpoints.md).) Check the range yourself where it matters: `$page = max(1, $page);`.
 - Literal segments always take priority over dynamic `{param}` segments (`/blog/new` beats `/blog/{slug}`).
 - Duplicate routes or mismatched component names are caught immediately by `lyn check`.
 

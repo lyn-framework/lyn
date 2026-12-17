@@ -18,7 +18,7 @@ vendor/bin/lyn serve
 - **Environment Inspector**: displays loaded `.env` variables with sensitive keys (`SECRET`, `KEY`, `PASSWORD`, `TOKEN`, `AUTH`, `DSN`) automatically redacted.
 
 ### 2. Routes, RPC Playground & Microservices
-- Lists every page, JSON endpoint, and `#[Server]` function with its HTTP method, typed parameter signature, and attached `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, and `#[Service]` attributes.
+- Lists every page, JSON endpoint, and server function with its HTTP method, typed parameter signature, and attached `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, and `#[Service]` attributes.
 - **Interactive RPC Playground**: invoke any server function (`POST /_lyn/rpc`) directly from Studio with JSON arguments and inspect the HTTP status, latency, and formatted response body.
 - **Microservices Tab**: shows the current node identity (`Mesh::selfName()`) and every registered remote service, replica count, URL, and signing status.
 
@@ -82,6 +82,13 @@ When an unhandled exception occurs under `$app->hot()`, Lyn renders an interacti
 - Highlights the source code around the crash.
 - Shows the stack trace, executed SQL queries, and request headers (with `Cookie`, `Authorization`, and `X-CSRF-Token` redacted).
 - Automatically returns structured JSON instead of HTML when the client sends `Accept: application/json` or `X-Lyn-Rpc: 1`.
+
+Under `lyn serve`, PHP's notices, warnings and deprecations go to the terminal, with the `.lyn` file and line,
+never into the response, where they would break a server function's JSON or put a page in quirks mode:
+
+```
+[lyn] PHP Deprecated: Implicit conversion from float 7.5 to int loses precision in ui/Lib/cases.lyn:12
+```
 
 ---
 

@@ -27,7 +27,9 @@ vendor/bin/lyn hmr           # shows the binary in use and its version
 `lyn serve` then runs it on the port you browse to, with PHP's server on a private port behind it. The binary
 watches the files and streams each change to open pages over Server-Sent Events, and passes every other
 request through to PHP. Because it's one port and plain HTTP, it works over SSH port forwarding, a remote dev
-box or a container. When it's missing, or with `--poll`, pages poll as before.
+box or a container. When it's missing, or with `--poll`, pages poll as before. A page first tries the stream:
+without the binary, PHP answers that request with a one-event stream (`event: poll`) that tells the page to poll,
+so the browser's console stays free of errors either way.
 
 - **Platforms:** macOS (Apple silicon and Intel), Linux and Windows (x64 and ARM64). It is one self-contained
   Go program with no dependencies, in [`hmr/`](../hmr/).
