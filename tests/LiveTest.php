@@ -213,7 +213,6 @@ namespace LiveApp\Pages;
 
 use Lyn\Db\Db;
 
-#[Server]
 function list_orders(): array
 {
     return Db::table('orders')->orderBy('id', 'asc')->get();
@@ -252,7 +251,6 @@ namespace LiveApp\Pages;
 use Lyn\Db\Db;
 use Lyn\Route;
 
-#[Server]
 function get_order_by_id(int $id): ?array
 {
     return Db::table('orders')->where('id', $id)->first();

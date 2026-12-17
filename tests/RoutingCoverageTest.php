@@ -126,7 +126,7 @@ final class RoutingCoverageTest
     private function testEndpointResultThatIsNotJson(): void
     {
         $app = new App($this->project([
-            'ui/api.lyn' => "<?php\nnamespace Rc\\Api;\nuse Lyn\\Route;\n#[Route('/api/ratio')]\nfunction ratio(): float { return NAN; }\n",
+            'ui/api.lyn' => "<?php\nnamespace Rc\\Api;\nuse Lyn\\Route;\n#[Route('/api/ratio')]\nfunction ratio(): array { return ['r' => NAN, 'h' => fopen('php://memory', 'r')]; }\n#[Route('/api/nan')]\nfunction nan(): array { return ['r' => NAN, 'i' => -INF, 'f' => 0.5]; }\n",
         ]));
         $logged = [];
         ServerRegistry::configure(debug: true, logger: static function (\Throwable $e, string $fn) use (&$logged): void {
@@ -135,7 +135,8 @@ final class RoutingCoverageTest
         try {
             $response = $app->handle('GET', '/api/ratio');
             Assert::same(500, $response->status);
-            Assert::same('{"error":"The return value of Rc\\\\Api\\\\ratio() can\'t be encoded as JSON: Inf and NaN cannot be JSON encoded"}', $response->body);
+            Assert::same('{"error":"The return value of Rc\\\\Api\\\\ratio() can\'t be encoded as JSON: Type is not supported"}', $response->body);
+            Assert::same('{"r":null,"i":null,"f":0.5}', $app->handle('GET', '/api/nan')->body, 'NAN and INF are null, as JSON.stringify writes them');
             Assert::same(['Rc\Api\ratio'], $logged, 'the error goes to the logger');
             ServerRegistry::configure(debug: false);
             Assert::same('{"error":"Internal Server Error"}', $app->handle('GET', '/api/ratio')->body, 'no details without debug');

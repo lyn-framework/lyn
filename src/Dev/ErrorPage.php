@@ -18,6 +18,33 @@ use Throwable;
 final class ErrorPage
 {
     /**
+     * Development (lyn serve): PHP's notices, warnings and deprecations go to the terminal, with the .lyn file and
+     * line they came from, instead of into the response. Printed there (PHP's display_errors), they break a
+     * server function's JSON (its call fails though the function worked) and put a page into quirks mode, in
+     * development only. Errors the code silences (@, error_reporting) stay silent. $project maps compiled files.
+     *
+     * @param ?callable(string): ?string $sourceOf a compiled file's .lyn source, or null
+     */
+    public static function logNotices(?callable $sourceOf = null, ?callable $write = null): void
+    {
+        @ini_set('display_errors', '0');
+        $write ??= static fn (string $line) => file_put_contents('php://stderr', $line);
+        set_error_handler(static function (int $level, string $message, string $file = '', int $line = 0) use ($sourceOf, $write): bool {
+            if ((error_reporting() & $level) === 0) {
+                return true; // silenced
+            }
+            $kind = match ($level) {
+                E_DEPRECATED, E_USER_DEPRECATED => 'Deprecated',
+                E_NOTICE, E_USER_NOTICE => 'Notice',
+                default => 'Warning',
+            };
+            $where = ($sourceOf !== null ? $sourceOf($file) : null) ?? $file;
+            $write("[lyn] PHP {$kind}: {$message} in {$where}:{$line}\n");
+            return true;
+        });
+    }
+
+    /**
      * @param list<array{connection: string, sql: string, bindings: array<int|string, mixed>, durationMs: float, rows: int, time: float}> $queries
      */
     public static function render(Throwable $e, Project $project, Request $request, array $queries = []): Response

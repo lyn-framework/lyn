@@ -53,6 +53,7 @@ final class Application
                 'lsp' => $this->handleLsp($rest),
                 'hmr' => $this->handleHmr($rest),
                 'help', '--help', '-h' => $this->handleHelp(),
+                'version', '--version', '-V' => $this->handleVersion(),
                 default => $this->handleUnknown($command),
             };
         } catch (CompileError $e) {
@@ -495,6 +496,11 @@ if (%s && ($_SERVER['REQUEST_URI'] ?? '/') !== '/') {
 // to the .lyn files. Never enable debug in production.
 \Lyn\Runtime\ServerRegistry::configure(debug: true);
 \Lyn\Runtime\ComponentRegistry::debug();
+// PHP's notices and deprecations go to this terminal, never into a response (a server function's JSON, a page)
+$app = null;
+\Lyn\Dev\ErrorPage::logNotices(static function (string $file) use (&$app): ?string {
+    return $app instanceof \Lyn\Http\App ? $app->project()->sourceOfCompiled($file) : null;
+});
 try {
     $app = new \Lyn\Http\App(%s);
     if (%s) {
@@ -535,6 +541,8 @@ $uri = \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI'] ?? '/');
 // Development: components' code readable, each its own script with a source map to its .lyn file
 \Lyn\Runtime\ComponentRegistry::debug();
 $source = %s;
+// PHP's notices and deprecations go to this terminal, never into a response (a server function's JSON, a page)
+\Lyn\Dev\ErrorPage::logNotices(static fn (string $file): ?string => $source instanceof \Lyn\Project ? $source->sourceOfCompiled($file) : null);
 if ($source instanceof \Lyn\Project) {
     $source->runBootstrap();
 }
@@ -1047,8 +1055,13 @@ Usage:
   lyn clear [target]
       Delete the compiled cache.
 
-  lyn new <directory>
-      Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, and Lyn Studio).
+  lyn new <directory> [--minimal|--api|--saas]
+      Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, and Lyn Studio);
+      --minimal: a static/interactive site without a database, --api: a JSON API (health check,
+      rate limits, auth, CRUD endpoints), --saas: layouts, auth guards, billing and settings pages.
+
+  lyn version (or --version)
+      Show the version of Lyn.
 
   lyn migrate [target] [--dir=database/migrations]
       Run pending database migrations.
@@ -1175,6 +1188,12 @@ TEXT;
             new \Lyn\Lsp\Analyzer(enablePhpLint: !isset($flags['no-lint'])),
         );
         return $server->serve();
+    }
+
+    private function handleVersion(): int
+    {
+        echo 'Lyn PHP ' . \Lyn\Lyn::version() . "\n";
+        return 0;
     }
 
     private function handleUnknown(string $command): int

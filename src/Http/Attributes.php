@@ -226,7 +226,11 @@ final class Attributes
             $bucketKey = self::bucketKey($rl, 'rpc', $ref, $ip, $args, null, count($limits) > 1);
             if (!RateLimiter::attempt($bucketKey, $rl->max, $rl->decaySeconds)) {
                 $retry = RateLimiter::availableIn($bucketKey);
-                throw new RpcError("Too many requests. Try again in {$retry}s.", 429, null, ['retryAfter' => $retry]);
+                throw new RpcError("Too many requests. Try again in {$retry}s.", 429, null, ['retryAfter' => $retry], [
+                    'Retry-After' => (string) $retry,
+                    'X-RateLimit-Limit' => (string) $rl->max,
+                    'X-RateLimit-Remaining' => '0',
+                ]);
             }
         }
 

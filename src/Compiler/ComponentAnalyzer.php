@@ -466,6 +466,10 @@ final class ComponentAnalyzer
                 throw new CompileError("#[{$written}] is not an attribute of Lyn, and PHP ignores attributes it doesn't know" . self::guardHint($short), $offset);
             }
         }
+        // Older docs showed #[Server] on server functions: Lyn has none, and PHP would ignore it without a word
+        if (strtolower($short) === 'server' && !class_exists($class)) {
+            throw new CompileError("#[{$written}] is not an attribute of Lyn (PHP would ignore it): a function is a server function when an event handler calls it, or markup the browser re-renders calls one it can't run. Remove #[{$written}]; `lyn list` shows the server functions", $offset);
+        }
         $hint = self::guardHint($short);
         if ($absolute || $imported || $hint === '' || class_exists($class)) {
             return null; // (another library's, or the app's own)

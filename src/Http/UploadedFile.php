@@ -113,6 +113,37 @@ final readonly class UploadedFile
         return $this->tmpPath !== '' && is_file($this->tmpPath);
     }
 
+    /**
+     * Why an upload PHP refused is missing. Too large for PHP (php.ini's upload_max_filesize, or the form's
+     * MAX_FILE_SIZE) reads as too large, with the limit that applied: PHP drops such a file before Lyn sees it.
+     */
+    private static function errorMessage(int $error, int $maxBytes): string
+    {
+        if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+            $ini = (string) ini_get('upload_max_filesize');
+            $limit = self::iniBytes($ini);
+            $max = $maxBytes > 0 && ($limit === 0 || $maxBytes < $limit) ? round($maxBytes / 1_048_576, 2) . ' MB' : null;
+            return $max !== null
+                ? "File exceeds maximum allowed size of {$max}."
+                : "File exceeds the server's maximum upload size ({$ini}, upload_max_filesize in php.ini).";
+        }
+        return match ($error) {
+            UPLOAD_ERR_PARTIAL => 'The file was only partly uploaded. Please try again.',
+            UPLOAD_ERR_NO_TMP_DIR, UPLOAD_ERR_CANT_WRITE, UPLOAD_ERR_EXTENSION => 'The server could not save the uploaded file.',
+            default => 'The uploaded file is invalid or incomplete.',
+        };
+    }
+
+    /** php.ini's shorthand (2M, 512K, 1G) in bytes; 0 for none. */
+    private static function iniBytes(string $value): int
+    {
+        $value = trim($value);
+        if ($value === '' || !preg_match('/^(\d+)\s*([kmg]?)$/i', $value, $m)) {
+            return 0;
+        }
+        return (int) $m[1] * match (strtolower($m[2])) { 'k' => 1024, 'm' => 1_048_576, 'g' => 1_073_741_824, default => 1 };
+    }
+
     public function extension(): string
     {
         return strtolower(pathinfo($this->name, PATHINFO_EXTENSION));
@@ -152,7 +183,7 @@ final readonly class UploadedFile
         string $field = 'file',
     ): self {
         if (!$this->isValid()) {
-            throw new ValidationError([$field => ['The uploaded file is invalid or incomplete.']]);
+            throw new ValidationError([$field => [self::errorMessage($this->error, $maxBytes)]]);
         }
         if ($maxBytes > 0 && $this->size > $maxBytes) {
             $mb = round($maxBytes / 1_048_576, 2);

@@ -273,7 +273,8 @@ final class Validator
                 ? null
                 : "The {$field} field must be a valid slug.",
             // (strtotime() takes time that grows with the square of some long texts)
-            'date' => (is_string($value) && strlen($value) <= 100 && strtotime($value) !== false)
+            // (a date that doesn't exist, 2026-02-30, is one strtotime() would move on to March: date_parse() warns)
+            'date' => (is_string($value) && strlen($value) <= 100 && strtotime($value) !== false && date_parse($value)['warning_count'] === 0)
                 ? null
                 : "The {$field} field must be a valid date.",
             'min' => self::checkMin($field, self::measure($value, $isNumeric, $isArray), (float) $param),

@@ -31,7 +31,7 @@ final readonly class Response
             'Content-Type' => 'application/json; charset=utf-8',
             'Cache-Control' => 'no-store',
             'X-Content-Type-Options' => 'nosniff',
-        ], json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION));
+        ], \Lyn\Runtime\Json::encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
     /**

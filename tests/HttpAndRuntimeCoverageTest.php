@@ -260,7 +260,7 @@ final class HttpAndRuntimeCoverageTest
             $broken = new UploadedFile('bad.txt', '', 'text/plain', 0, UPLOAD_ERR_PARTIAL);
             Assert::true(!$broken->isValid());
             Assert::throws(static fn () => $broken->contents(), 'Cannot read invalid uploaded file');
-            Assert::throws(static fn () => $broken->validate(), 'invalid or incomplete');
+            Assert::throws(static fn () => $broken->validate(), 'only partly uploaded');
             Assert::throws(static fn () => $broken->moveTo("{$tmp}/nope.txt"), 'Cannot move invalid uploaded file');
 
             // Unreadable tmp file for contents() failure

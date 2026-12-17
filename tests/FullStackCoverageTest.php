@@ -185,7 +185,7 @@ final class FullStackCoverageTest
         // bearerToken null, invalid JSON, non-array JSON, attributes
         $r2 = new Request('GET', '/', [], [], '{bad json');
         Assert::same(null, $r2->bearerToken());
-        Assert::same(null, $r2->json(), 'invalid JSON returns null');
+        Assert::throws(static fn () => $r2->json(), 'Invalid JSON in request body', 'invalid JSON is a 400, not null');
         $r3 = new Request('POST', '/', [], [], '"scalar"');
         Assert::same(null, $r3->json(), 'scalar JSON returns null');
         $r4 = $r2->withAttribute('role', 'admin');

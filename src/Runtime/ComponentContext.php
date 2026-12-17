@@ -130,7 +130,7 @@ final class ComponentContext
     /** What identifies a call in the browser too: the function and its arguments as JSON. */
     public static function callKey(string $fqn, array $args): string
     {
-        return $fqn . ':' . json_encode($args, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        return $fqn . ':' . json_encode(Json::finite($args), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     /**
@@ -333,7 +333,7 @@ final class ComponentContext
         // Bad UTF-8 (a ?q=%FF, or a substr() that cut a character in half) becomes U+FFFD, as Html::escape() does with
         // ENT_SUBSTITUTE, instead of failing the whole page for every visitor
         try {
-            $json = json_encode($payload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+            $json = Json::encode($payload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\JsonException $e) {
             throw new \RuntimeException("<{$this->componentName}>: its state or the values its browser code reads can't be encoded as JSON: {$e->getMessage()}", 0, $e);
         }
@@ -353,7 +353,7 @@ final class ComponentContext
             return $output;
         }
         try {
-            $json = json_encode((object) $this->state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+            $json = Json::encode((object) $this->state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\JsonException $e) {
             throw new \RuntimeException("<{$this->componentName}>: its state can't be encoded as JSON: {$e->getMessage()}", 0, $e);
         }
@@ -385,10 +385,7 @@ final class ComponentContext
             return;
         }
         if (is_float($value)) {
-            if (!is_finite($value)) {
-                throw new \RuntimeException("<{$this->componentName}>: {$label} is INF or NAN, which can't be sent to the browser");
-            }
-            return;
+            return; // (INF and NAN reach the browser as null, as JSON.stringify writes them)
         }
         if ($value instanceof RawHtml) {
             throw new \RuntimeException(

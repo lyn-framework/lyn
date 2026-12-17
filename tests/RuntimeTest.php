@@ -75,7 +75,7 @@ function Bad(): mixed {
     return <p>{$s}</p>;
 }
 PHP);
-        foreach ([fn () => 1, new \ArrayObject(), INF] as $thing) {
+        foreach ([fn () => 1, new \ArrayObject()] as $thing) {
             try {
                 ComponentRegistry::render('Holder', ['thing' => $thing]);
                 Assert::true(false, 'expected an error for ' . get_debug_type($thing));
@@ -84,6 +84,8 @@ PHP);
             }
         }
         Assert::contains('"props":{"thing":{"a":[1,"x"]}}', (string) ComponentRegistry::render('Holder', ['thing' => ['a' => [1, 'x']]]));
+        // NAN and INF are null, as JSON.stringify writes them
+        Assert::contains('"props":{"thing":[null,1.5]}', (string) ComponentRegistry::render('Holder', ['thing' => [INF, 1.5]]));
         try {
             ComponentRegistry::render('Bad');
             Assert::true(false, 'expected an error for object state');

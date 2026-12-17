@@ -82,7 +82,7 @@ final class FileCompiler
             $out .= $this->replaceStaticJsx(substr($template, $cursor), $nodes, $env);
         }
 
-        $out = rtrim($out) . "\n";
+        $out = self::startSessionWhereUsed(rtrim($out) . "\n");
 
         // Functions of other files this file's PHP calls: PHP can't autoload functions, so load their files
         $dependencies = $this->phpDependencies($out, $unit, $session);
@@ -116,6 +116,74 @@ final class FileCompiler
             lookups: $session->log->entries(),
             dependencies: $dependencies,
         );
+    }
+
+    /**
+     * $_SESSION is PHP's session only once the session has started, and nothing else in a request starts it: a
+     * function that reads or writes $_SESSION starts it first (Lyn\Auth\Session::start(), which does nothing when
+     * it already runs), on the line of its opening brace, so line numbers stay as they are.
+     */
+    private static function startSessionWhereUsed(string $php): string
+    {
+        if (!str_contains($php, '$_SESSION')) {
+            return $php;
+        }
+        $tokens = token_get_all($php);
+        $count = count($tokens);
+        $insertAfter = [];
+        for ($i = 0; $i < $count; $i++) {
+            if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) {
+                continue;
+            }
+            // The body: the first { after the parameters (and a closure's use (...)), at the same depth
+            $j = $i + 1;
+            while ($j < $count && $tokens[$j] !== '(' && $tokens[$j] !== '{' && $tokens[$j] !== ';') {
+                $j++;
+            }
+            $depth = 0;
+            for (; $j < $count; $j++) {
+                $t = $tokens[$j];
+                if ($t === '(') {
+                    $depth++;
+                } elseif ($t === ')') {
+                    $depth--;
+                } elseif ($depth === 0 && ($t === '{' || $t === ';')) {
+                    break;
+                }
+            }
+            if ($j >= $count || $tokens[$j] !== '{') {
+                continue; // an abstract method or an interface's: no body
+            }
+            $open = $j;
+            $depth = 0;
+            $uses = false;
+            for (; $j < $count; $j++) {
+                $t = $tokens[$j];
+                if ($t === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) {
+                    $depth++;
+                } elseif ($t === '}') {
+                    if (--$depth === 0) {
+                        break;
+                    }
+                } elseif (is_array($t) && $t[0] === T_VARIABLE && $t[1] === '$_SESSION') {
+                    $uses = true;
+                }
+            }
+            if ($uses) {
+                $insertAfter[$open] = true;
+            }
+        }
+        if ($insertAfter === []) {
+            return $php;
+        }
+        $out = '';
+        foreach ($tokens as $k => $t) {
+            $out .= is_array($t) ? $t[1] : $t;
+            if (isset($insertAfter[$k])) {
+                $out .= ' \\Lyn\\Auth\\Session::start();';
+            }
+        }
+        return $out;
     }
 
     /**
