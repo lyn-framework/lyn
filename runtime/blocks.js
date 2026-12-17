@@ -427,7 +427,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
     v.el = node;
     if (v.tag === null) {
-      if (!sameNumber(node.nodeValue, v.text)) node.nodeValue = v.text;
+      if (!keepsServerText(node.nodeValue, v.text)) node.nodeValue = v.text;
       return;
     }
     const attrs = v.attrs || {};
@@ -1236,10 +1236,19 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return a === b || (NUMBER.test(a) && NUMBER.test(b) && Number(a) === Number(b));
   }
 
+  /**
+   * Whether hydration keeps the server's text a where the browser would write b. With lyn.keepServerText set (a
+   * server whose formatting the browser can't always match sets it before the components' code), always: the
+   * text changes only when its value does. Otherwise only for the same number (see sameNumber()).
+   */
+  function keepsServerText(a, b) {
+    return lyn.keepServerText === true || sameNumber(a, b);
+  }
+
   /** Copies the text of the server's row from into its copy to, where the two have the same shape. */
   function keepText(from, to) {
     if (from.nodeType === 3 && to.nodeType === 3) {
-      if (from.nodeValue !== to.nodeValue && sameNumber(from.nodeValue, to.nodeValue)) to.nodeValue = from.nodeValue;
+      if (from.nodeValue !== to.nodeValue && keepsServerText(from.nodeValue, to.nodeValue)) to.nodeValue = from.nodeValue;
       return;
     }
     if (from.nodeType !== 1 || to.nodeType !== 1 || from.tagName !== to.tagName || from.hasAttribute('data-pe-html')) return;

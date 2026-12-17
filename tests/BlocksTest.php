@@ -288,7 +288,7 @@ PHP;
                 if (isset($s['html'])) {
                     $html = ($s['html'])($html);
                 }
-                $this->runScenario($nodeBin, $dir, $name, $html, $s['before'] ?? '', $s['js']);
+                $this->runScenario($nodeBin, $dir, $name, $html, $s['before'] ?? '', $s['js'], $s['runtime'] ?? '');
             }
         } finally {
             array_map('unlink', glob("{$dir}/*") ?: []);
@@ -336,6 +336,19 @@ PHP;
                 'js' => self::STALE,
             ],
             'server text kept on hydration' => ['component' => 'BlocksNumbers', 'js' => self::NUMBERS],
+            // A server whose formatting the browser can't always match asks to keep all of its text
+            'all server text kept when asked' => [
+                'component' => 'BlocksStale',
+                'html' => static fn (string $html): string => str_replace('"word":"new"', '"word":"newer"', $html),
+                'runtime' => 'window.__lyn.keepServerText = true;',
+                'js' => <<<'JS'
+                    assert.strictEqual($('p[class="word"]').textContent, 'newx', 'the text the server wrote stays');
+                    S.word = 'last';
+                    await settle();
+                    assert.strictEqual($('p[class="word"]').textContent, 'lastx', 'until its value changes');
+                    assert.strictEqual(errors.length, 0);
+                    JS,
+            ],
             'focus kept when a keyed row moves' => ['component' => 'BlocksFocusMove', 'js' => self::FOCUS_MOVE],
             'focus kept' => [
                 'component' => 'BlocksStale',
@@ -1060,7 +1073,7 @@ PHP;
         assert.strictEqual(errors.length, 0);
         JS;
 
-    private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $before, string $scenario): void
+    private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $before, string $scenario, string $afterRuntime = ''): void
     {
         $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
@@ -1073,6 +1086,7 @@ PHP;
             console.error = () => {};
             {$before}
             require({$runtime});
+            {$afterRuntime}
             require({$componentsJs});
             const S = \$('[data-pe-id]').__peState;
             (async () => {

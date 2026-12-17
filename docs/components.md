@@ -637,7 +637,7 @@ Lyn eliminates `async` and `await` from `.lyn` files completely:
 - **External HTTP APIs, browser Promise APIs, or server functions needing automatic loading/error state** use `call()` destructured at the top level of a component:
 
 ```php
-[$data, $status, $error, $loading, $run, $progress] = call($target, initial: null, method: 'GET', headers: [], body: null, credentials: null, lazy: null);
+[$data, $status, $error, $loading, $run, $progress, $errorData] = call($target, initial: null, method: 'GET', headers: [], body: null, credentials: null, lazy: null);
 ```
 
 | Slot | Variable | Initial (SSR) | Runtime values |
@@ -648,6 +648,10 @@ Lyn eliminates `async` and `await` from `.lyn` files completely:
 | `3` | `$loading` | `false` | `true` while request is in flight, `false` otherwise |
 | `4` | `$run` | no-op on SSR | Callable trigger for event handlers (`onClick={$run}` or `onClick={() => $run($payload)}`) |
 | `5` | `$progress` | `0` | Upload progress integer `0`–`100` (populated automatically via `XMLHttpRequest` when uploading a `File`, `Blob`, or `FormData`) |
+| `6` | `$errorData` | `null` | After a failed call, what the error carries beyond its message: a URL's JSON `"data"` (or `{"errors": ...}` when it sent `"errors"`), or a server function's `RpcError` data. A `422` from `validate()` gives `['errors' => ['title' => [...]]]`. `null` again when the next call starts |
+
+Skip slots you don't need with an empty place: `[$saved, $status, $error, , $save, , $errorData] = call('/api/notes', method: 'POST');`
+then `{$errorData['errors']['title'][0] ?? ''}` next to the field.
 
 ### Fetching an External REST API
 

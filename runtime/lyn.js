@@ -1473,7 +1473,10 @@
     evalScript: null,
     // How navigation loads a script file the new page has and this one doesn't (a runtime module), as
     // loadScript(src) returning a promise; replaceable for tests (null: a <script src> element)
-    loadScript: null
+    loadScript: null,
+    // Hydration keeps all the text the server wrote until its value changes (not only numbers written another
+    // way): for a server whose formatting the browser can't always match; set before the components' code runs
+    keepServerText: false
   };
 
   global.__lyn = lyn;

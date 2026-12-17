@@ -208,7 +208,7 @@ final class ComponentContext
      *
      * @param array{data?: string, status?: string, error?: string, loading?: string} $vars
      * @param array<string, mixed> $captures
-     * @return array{0: mixed, 1: string, 2: null, 3: bool, 4: \Closure}
+     * @return array{0: mixed, 1: string, 2: null, 3: bool, 4: \Closure, 5: int, 6: null}
      */
     public function call(array $vars, mixed $initial = null, array $captures = []): array
     {
@@ -219,7 +219,8 @@ final class ComponentContext
         $error = isset($vars['error']) ? $this->state($vars['error'], null) : null;
         $loading = isset($vars['loading']) ? $this->state($vars['loading'], false) : false;
         $progress = isset($vars['progress']) ? $this->state($vars['progress'], 0) : 0;
-        return [$data, $status, $error, $loading, static fn (mixed ...$args): mixed => null, $progress];
+        $errorData = isset($vars['errorData']) ? $this->state($vars['errorData'], null) : null;
+        return [$data, $status, $error, $loading, static fn (mixed ...$args): mixed => null, $progress, $errorData];
     }
 
     /** Marks an element that has event handlers or reactive attributes; returns its data-pe-e value. */

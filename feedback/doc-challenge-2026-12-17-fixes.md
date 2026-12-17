@@ -65,6 +65,7 @@ Most of the server-side checks are in `tests/DocChallengeTest.php`. The browser-
 - **The `date` validation rule refuses dates that don't exist** (`2026-02-30`).
 - **A `.lyn` function that uses `$_SESSION` starts the session.** That can now set a session cookie on requests where none was set before.
 - **Components nest at most 10,000 levels.**
+- **`call()` has a 7th value, `$errorData`**, with a failed call's data (a 422's errors per field). It is optional.
 - **SPA navigation runs the new page's `<script src>` files.** These are body scripts the current page doesn't have, each loaded once. For the islands of the new slot, it also takes state scripts (`data-pe-state`) from outside the slot. Before, these were ignored, so a page whose module or state lived outside the slot hydrated wrongly or not at all.
 - **Compiled component code is wrapped in `window.__lyn.guard(name, ...)`.** Pages must load the runtime of the same version, as they do through `Islands` and `runtime/dist`.
 - **Under `lyn serve`, PHP notices go to the terminal**, not into responses (`display_errors` is off there).
@@ -88,12 +89,18 @@ All changes are backward compatible: new hooks are optional, and old call shapes
   - **New `lyn.loadScript` hook** (null by default). Navigation uses it to load a script file; tests set it.
   - **New `php.mod`, `php.inc`, `php.dec` and `php.post`** (DC-05), used by the PHP compiler's output only.
   - **`toJson`** writes a lone surrogate in a string value as U+FFFD (DC-06, decision 4).
+  - **New `lyn.keepServerText` setting** (false by default; Rails asked for it). A server sets it to `true` before its components' code runs, and hydration then keeps all of the server's text until the value changes, not only numbers written another way.
 - **`runtime/blocks.js`** (rails, python, perl, zig, lua):
   - **Isolation:** each block slot's patch is wrapped and reported as `updating block N`.
   - **`keepingFocus()`:** keyed patches (template rows and element rows) restore focus and caret after moving the focused row (PHP DC-07, Go DC-17).
-  - **`sameNumber()`:** hydration keeps the server's text where it differs only in how a number is written. `adoptList` copies that text into rebuilt template rows (decision 3, DC-03/DC-13).
+  - **`sameNumber()`:** hydration keeps the server's text where it differs only in how a number is written. `adoptList` copies that text into rebuilt template rows (decision 3, DC-03/DC-13). With `lyn.keepServerText`, any text is kept (`keepsServerText()`). Other text still gets corrected by default, because a page cached before a change must be brought up to date (`BlocksTest` "stale server html").
 - **`runtime/components.js`** (java, rails, python, perl, zig, cs, lua):
   - **Isolation:** `Instance.schedule` catches an update error and reports it with the component's name.
+- **`runtime/call.js`** (java, rails, python, perl, zig, cs, lua):
+  - A failed response's error carries `err.status` and `err.data`. `err.data` is the JSON body's `data`, or `{errors: ...}` when the body has `errors`.
+  - `call()` exposes it in a new `errorData` slot. In PHP that is the 7th value, `[$data, $status, $error, $loading, $run, $progress, $errorData]`. A port maps its own slot to `vars.errorData`. It is reset to `null` when a call starts.
+  - Server function errors already had `err.data` (from `server.js`).
+  - Tested in `CallTest`: a 422 with `data.errors`, one with top-level `errors`, and the reset on success.
 - **`runtime/nav.js`** (zig, cs, lua):
   - **`swapPage` is async** and does two new things:
     - **`loadScripts()`** loads the new page's body `<script src>` files that the document doesn't have yet. Each is loaded once (`nav.loaded`), with its nonce, in order, before the new components run. This fixes C# DC-05: a runtime module was missing after SPA navigation.
@@ -108,6 +115,16 @@ All changes are backward compatible: new hooks are optional, and old call shapes
   - `array_keys($a, $search, $strict)`.
   - New `mb_str_split`.
   - Fast `mb_strlen`/`mb_substr`.
+
+**Requests from the ports that finished:**
+
+1. **Lua: isolate each island in `hydrateAll()`.** Already done by the isolation work (`report(err, name, 'hydrating')`). Tested in `NavigationTest` ("other servers": `Worse: hydrating`, with `Good` still working).
+2. **Rails: keep the server's text on the first render.**
+   - Numbers written another way are always kept.
+   - Rails sets `window.__lyn.keepServerText = true` (in the script right after `lyn.js`, before the components) to keep all text.
+   - Keeping all text isn't the default, because `BlocksTest` "stale server html" requires a stale cached page to be corrected.
+   - Tested in `BlocksTest` "all server text kept when asked" and "server text kept on hydration".
+3. **Rails: `err.status`/`err.data` in `call.js` and an error-data slot.** Done as above (`vars.errorData`). It is backward compatible: a call without that slot behaves as before.
 
 **Other ports' issues:**
 
