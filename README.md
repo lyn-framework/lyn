@@ -6,7 +6,7 @@ Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn
 
 - **LynJSX Ecosystem Umbrella**: https://lynjsx.com (Lyn PHP, Lyn Rails, Lyn Go, Lyn Perl, Lyn Python, Lyn Java)
 - **Website & Docs**: https://lynjsx.com/php · https://lynjsx.com/php/docs · https://lynjsx.com/php/docs/snippets · [llms.txt](llms.txt) (https://lynjsx.com/php/llms.txt)
-- **Packagist**: `composer require lyn-framework/lyn`
+- **Packagist**: `composer require lynjsx/lyn-php`
 - **VS Code Extension**: [lyn-framework.lyn-vscode](https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode)
 - **Community Components**: https://github.com/lynjsx/php-components
 
@@ -51,7 +51,7 @@ Requires **PHP 8.2+** (`ext-json`, zero Composer dependencies). Node.js is not n
 
 ```bash
 # Install via Composer
-composer require lyn-framework/lyn
+composer require lynjsx/lyn-php
 
 # Scaffold a new project (presets: default full-stack, --minimal, --api, --saas)
 vendor/bin/lyn new my-app
