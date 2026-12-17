@@ -1199,11 +1199,12 @@ final class AdminPanel
      * the account is gone or (signing in with the users table alone) no administrator's any more.
      *
      * @param array<string, mixed> $user
+     * @param string|null $mark the session's, to compare with; null when signing in
      */
-    private function currentMark(array $user): ?string
+    private function currentMark(array $user, ?string $mark = null): ?string
     {
         if (($user['id'] ?? null) === 'env-admin') {
-            return self::envMark();
+            return self::envMark($mark !== null ? explode(':', $mark)[0] : bin2hex(random_bytes(8)));
         }
         $row = $this->hasDbUsersTable() ? Db::table(Auth::tableName())->find($user['id'] ?? 0, Auth::idColumn()) : null;
         if ($row === null || ($this->needsAdministrator() && !self::isAdministrator($row))) {
@@ -1212,12 +1213,19 @@ final class AdminPanel
         return substr(hash('sha256', 'lyn-admin|' . ($row[Auth::passwordColumn()] ?? '')), 0, 32);
     }
 
-    /** Tells one set of LYN_ADMIN_* credentials from another, without keeping them in the session. */
-    private static function envMark(): string
+    /**
+     * Tells one set of LYN_ADMIN_* credentials from another, without keeping them in the session. Salted and slow
+     * (some milliseconds), because LYN_ADMIN_PASSWORD is the password itself: whoever reads the session files must
+     * not be able to guess it quickly.
+     */
+    private static function envMark(string $salt): string
     {
         $password = self::envStr('LYN_ADMIN_PASSWORD_HASH') ?? self::envStr('LYN_ADMIN_PASSWORD') ?? '';
         $user = self::envStr('LYN_ADMIN_EMAIL') ?? self::envStr('LYN_ADMIN_USER') ?? 'admin';
-        return substr(hash('sha256', 'lyn-admin|' . $user . '|' . $password), 0, 32);
+        static $last = []; // a request asks several times
+        $key = hash('sha256', "{$salt}|{$user}|{$password}");
+        $last = isset($last[$key]) ? $last : [$key => $salt . ':' . hash_pbkdf2('sha256', $user . '|' . $password, $salt, 20_000, 32)];
+        return $last[$key];
     }
 
     /** @return array<string, mixed>|null */
@@ -1228,7 +1236,7 @@ final class AdminPanel
             return null;
         }
         $mark = Session::get(self::MARK_KEY);
-        if (is_string($mark) && !hash_equals($mark, $this->currentMark($val) ?? '')) {
+        if (is_string($mark) && !hash_equals($mark, $this->currentMark($val, $mark) ?? '')) {
             // The password (or the user name in LYN_ADMIN_*, or the account's role) was changed since it signed in
             Session::forget(self::SESSION_KEY);
             Session::forget(self::MARK_KEY);

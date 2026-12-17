@@ -420,6 +420,9 @@ final class HardeningRound2Test
             Assert::same(200, $login->status, $login->body);
             $schema = static fn (): int => $panel->handle(new Request('GET', '/_lyn/admin/api/schema', [], $headers, '', [], '127.0.0.1'), '127.0.0.1')->status;
             Assert::same(200, $schema(), 'signed in');
+            // The session must not hold a quick hash of the password, which could be guessed from a leaked session file
+            $mark = (string) Session::get('_lyn_admin_auth_mark');
+            Assert::same(1, preg_match('/^[0-9a-f]{16}:[0-9a-f]{32}$/', $mark), "a salted mark, not {$mark}");
             $set('second-password');
             Assert::same(401, $schema(), 'signed out by the new password');
         } finally {
