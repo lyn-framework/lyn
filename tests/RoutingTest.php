@@ -225,7 +225,8 @@ final class RoutingTest
         Assert::same(404, $app->handle('GET', '/x/about-us')->status, 'and where it points is not that page');
         Assert::same(200, $app->handle('GET', 'http://localhost/about-us')->status, 'an absolute-form target still routes by its path');
         Assert::same('/a/', \Lyn\Http\Request::pathOf('/a/?x=1'), 'Request::pathOf drops the query');
-        Assert::same('//a//evil.com/', (new \Lyn\Http\Request('GET', '//a//evil.com/?x'))->path, 'and keeps the path as the browser sent it');
+        Assert::same('//a//evil.com/', \Lyn\Http\Request::pathOf('//a//evil.com/?x'), 'and keeps the slashes as the browser sent them');
+        Assert::same('/a/evil.com', (new \Lyn\Http\Request('GET', '//a//evil.com/?x'))->path, "a request's path is the one URL of what it opens");
         Assert::same('/', \Lyn\Http\Request::pathOf(''));
         Assert::contains('<title>Blog, page 2</title>', $app->handle('GET', '/blog?page=2')->body);
 
