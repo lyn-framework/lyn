@@ -31,7 +31,9 @@
   PHP's `PHP_INT_MAX`. In browser code `PHP_INT_MAX` is `9007199254740991`, and one past it is the int
   `9007199254740992`. A larger integer in state or a server function's arguments stays an int but is rounded
   there (`9007199254740993` becomes `9007199254740992`), and goes back to the server rounded. The page keeps
-  the text the server rendered for it until the value changes. Keep 64-bit ids and other large numbers in
+  the text the server rendered for it until the value changes, also inside text that mixes values
+  (`<b>{$id} of {$total}</b>`): each value keeps its own piece. (A server for another language that writes such
+  a number with 15 significant digits, `9.00719925474099e+15`, keeps its text the same way.) Keep 64-bit ids and other large numbers in
   strings (`(string) $id`) when the browser handles them. On the server they're exact, and a JSON integer past
   `PHP_INT_MAX` is refused with a 400 rather than rounded.
 - **Byte counts in the browser**: `strlen` counts UTF-8 bytes on both sides, but in the browser `substr`,
