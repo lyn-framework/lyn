@@ -114,9 +114,9 @@ The compiler change that goes with them: `src/Compiler/Client/Emitter.php` compi
 
 ## Left open
 
-- **govulncheck** wasn't run on `hmr/`: it isn't installed, and fetching it was blocked in this session. The
-  module has no third-party dependencies, so only the Go toolchain used for release builds matters; run
-  `govulncheck ./...` in `hmr/` before the next binary release.
+- **govulncheck on `hmr/`**: run on 2026-12-17. The code has no findings with Go 1.27.5, but 29 in the standard
+  library with Go 1.24, which the release workflow used up to v0.9.0. The workflow now builds with the latest stable
+  Go (from v0.9.1). Run `govulncheck ./...` in `hmr/` again before each binary release.
 - **The lyn-hmr binary's own `/_lyn/hmr` stream** (`hmr/hub.go`) still answers with
   `Access-Control-Allow-Origin: *` and no Host check, and the single-file `lyn serve file.lyn` router serves
   `/_lyn/hmr` without checks. Both send only "something changed" notifications or content hashes, no code or
