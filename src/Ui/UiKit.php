@@ -165,21 +165,52 @@ final class UiKit
         bool $alreadyRewritten = false,
     ): string {
         $safe = self::sanitizeName($name);
-        if (!is_dir($destDir)) {
-            mkdir($destDir, 0775, true);
-        }
         $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $safe . '.lyn';
-        if (is_file($path) && !$overwrite) {
-            throw new RuntimeException("Component already exists: {$path} (pass --force to overwrite)");
-        }
         $final = $alreadyRewritten ? $source : self::rewriteNamespace($source, $namespace);
-        file_put_contents($path, $final);
+        self::writeNew($path, $final, $overwrite, 'pass --force to overwrite');
         return $path;
+    }
+
+    /**
+     * Writes an installed component, never through a symbolic link: that would change a file outside the folder the
+     * component goes to, even a link to a file that doesn't exist yet.
+     *
+     * @internal
+     */
+    public static function writeNew(string $path, string $contents, bool $overwrite, string $hint): void
+    {
+        if (is_link($path)) {
+            throw new RuntimeException("{$path} is a symbolic link; not writing through it");
+        }
+        if (file_exists($path) && !$overwrite) {
+            throw new RuntimeException("Component already exists: {$path} ({$hint})");
+        }
+        $dir = dirname($path);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0775, true);
+        }
+        if (file_put_contents($path, $contents) === false) {
+            throw new RuntimeException("Cannot write {$path}");
+        }
+    }
+
+    /**
+     * The namespace to write into a component's source, without the outer backslashes.
+     *
+     * @internal
+     */
+    public static function checkNamespace(string $namespace): string
+    {
+        $ns = trim($namespace, '\\');
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\\\\[A-Za-z_][A-Za-z0-9_]*)*\z/', $ns) !== 1) {
+            throw new RuntimeException("Invalid namespace: '{$namespace}'");
+        }
+        return $ns;
     }
 
     private static function rewriteNamespace(string $source, string $namespace): string
     {
-        $ns = trim($namespace, '\\');
+        $ns = self::checkNamespace($namespace);
         if (preg_match('/^\s*namespace\s+[^;]+;/m', $source) === 1) {
             return (string) preg_replace('/^\s*namespace\s+[^;]+;/m', "namespace {$ns};", $source, 1);
         }

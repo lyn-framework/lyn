@@ -54,7 +54,8 @@ final class ClientEnv
 
     /**
      * Whether $fn can run in the browser: compiles it to JavaScript if it can. One that can't (it uses PHP the
-     * browser doesn't have, or calls such a function) runs on the server when markup calls it. A mistake in it
+     * browser doesn't have, has a guard such as #[Auth], or calls such a function) runs on the server when
+     * markup calls it. A mistake in it
      * (an undefined variable or function) is reported.
      */
     public function compilesToJs(Symbol $fn, int $callOffset): bool
@@ -91,6 +92,12 @@ final class ClientEnv
         }
 
         [$home, $decl] = $this->declaration($fn, $callOffset);
+        foreach ($home->guardsOf($decl['name']) as $guard) {
+            if ($guard['name'] !== 'Admin') {
+                // In the browser nothing would check the guard, and everyone could read the function
+                throw new CompileError("{$decl['name']}() has #[{$guard['name']}], so it runs on the server only", $callOffset);
+            }
+        }
 
         $session->compiling[$key] = true;
         try {
@@ -151,6 +158,31 @@ final class ClientEnv
         } finally {
             unset($session->compiling[$key]);
         }
+    }
+
+    /**
+     * The permissions (JavaScript expressions) a component the browser renders asks for with #[Permission]. The
+     * browser can't check the other guards a component may have.
+     *
+     * @return list<string>
+     */
+    public function componentPermissions(Symbol $c, int $tagOffset): array
+    {
+        $home = $c->path === $this->unit->path ? $this->unit : $this->session->unit($c->path);
+        $keys = [];
+        foreach ($home->guardsOf($c->shortName()) as $guard) {
+            if ($guard['name'] === 'Auth') {
+                throw new CompileError("<{$c->shortName()}> has #[Auth], which the browser can't check, but it is inside markup that re-renders in the browser. Show it outside that markup, or use #[Permission('...')]", $tagOffset);
+            }
+            if ($guard['name'] !== 'Permission' || preg_match('/\benforce\s*:\s*false\b/i', $guard['args']) === 1) {
+                continue;
+            }
+            if (preg_match('/^(?:key\s*:\s*)?(?:\'([^\'\\\\]+)\'|"([^"\\\\$]+)")\s*(?:,|$)/', $guard['args'], $m) !== 1) {
+                throw new CompileError("<{$c->shortName()}> is inside markup that re-renders in the browser, so write the key of its #[Permission] first, as a plain string: #[Permission('tasks.delete')]", $tagOffset);
+            }
+            $keys[] = (string) json_encode(($m[2] ?? '') !== '' ? $m[2] : $m[1], JSON_HEX_TAG | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        }
+        return $keys;
     }
 
     /**

@@ -473,8 +473,43 @@ final class Project implements SymbolSource
                 $out[] = $source === false ? $error->withPath($this->display($symbol->path)) : $error->withLocation($source, $this->display($symbol->path));
             }
         }
+        foreach ($this->checkUnusedGuards() as $problem) {
+            $out[] = $problem;
+        }
         foreach ($this->checkContextPolicies() as $problem) {
             $out[] = $problem;
+        }
+        return $out;
+    }
+
+    /**
+     * Guards run when something outside the app calls a function: the browser, an HTTP client, the Admin Console or
+     * another service. On a function only the app's own PHP calls, a guard never runs, whatever it looks like. (One
+     * that nothing calls at all is only unused.)
+     *
+     * @return list<CompileError>
+     */
+    private function checkUnusedGuards(): array
+    {
+        $out = [];
+        $called = $this->serverFunctions();
+        $named = array_merge(...array_values(array_map(static fn (array $entry): array => $entry['lookups'], $this->manifestOrRefresh()['files'])));
+        foreach ($this->tableOrRefresh()->all() as $symbol) {
+            if (!isset($named[$symbol->key()]) || $symbol->isComponent() || $symbol->guards === [] || $symbol->route !== null || isset($called[$symbol->fqn]) || ServerRegistry::has($symbol->fqn)) {
+                continue;
+            }
+            $guard = null;
+            foreach ($symbol->guards as $written) {
+                $name = (string) strtok($written, '(');
+                if ($name === 'Admin' || $name === 'Service') {
+                    continue 2;
+                }
+                $guard ??= $name;
+            }
+            $error = new CompileError("{$symbol->fqn}() has #[{$guard}], but nothing outside the app can call it (no event handler, #[Route], #[Admin] or #[Service]), "
+                . 'so the guard never runs: PHP code that calls a function isn\'t checked. Remove it, or check inside the function, e.g. with Auth::authorize()', $symbol->offset);
+            $source = @file_get_contents($symbol->path);
+            $out[] = $source === false ? $error->withPath($this->display($symbol->path)) : $error->withLocation($source, $this->display($symbol->path));
         }
         return $out;
     }

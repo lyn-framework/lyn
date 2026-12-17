@@ -10,7 +10,7 @@
 //
 // With a command after --, lyn-hmr starts it, waits for its port, and stops it on exit. `lyn serve` and
 // `php artisan lyn:serve` run all of this for you. Without -upstream it serves only /_lyn/hmr, with CORS, for
-// a page served elsewhere that points its lyn-hmr meta tag at it.
+// a page served elsewhere that points its lyn-hmr meta tag at it: from a local address, or an -origin.
 package main
 
 import (
@@ -51,6 +51,8 @@ func run(args []string) int {
 	interval := fs.Duration("interval", 100*time.Millisecond, "how often to check the files")
 	quiet := fs.Bool("quiet", false, "don't print the startup line")
 	showVersion := fs.Bool("version", false, "print the version and exit")
+	var origins list
+	fs.Var(&origins, "origin", "an origin (https://app.example) whose pages may read the stream from elsewhere; repeatable")
 	var watch Watch
 	fs.Var((*list)(&watch.Code), "code", "a source directory (its .lyn files) or a file; repeatable")
 	fs.Var((*list)(&watch.Views), "views", "a template directory (.php files); repeatable")
@@ -109,7 +111,7 @@ func run(args []string) int {
 
 	base, _ := os.Getwd()
 	snap := watch.Scan()
-	hub := NewHub(Fingerprint{Code: snap.Code, CSS: snap.CSS}, target == nil)
+	hub := NewHub(Fingerprint{Code: snap.Code, CSS: snap.CSS}, target == nil, NewAccess(*listen, origins))
 
 	mux := http.NewServeMux()
 	mux.Handle(*path, hub)
@@ -198,6 +200,12 @@ func proxy(target *url.URL) http.Handler {
 			// router trusts it (HmrBinary::trustProxiedClient), so Lyn Studio's localhost-only check sees the
 			// real client rather than this proxy's 127.0.0.1. Keep it that way.
 			r.SetXForwarded()
+			// PHP reads X_Forwarded_For as the same header, and the client's would win over the one set here
+			for name := range r.Out.Header {
+				if strings.Contains(name, "_") && strings.HasPrefix(strings.ToLower(strings.ReplaceAll(name, "_", "-")), "x-forwarded-") {
+					delete(r.Out.Header, name)
+				}
+			}
 		},
 		FlushInterval: -1, // streamed responses reach the browser as PHP writes them
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

@@ -22,6 +22,8 @@ final readonly class Symbol
      * @param string|null $method the HTTP method of a function's #[Route] (a JSON endpoint): GET unless it says
      * @param string $jsFingerprint changes whenever the browser code compiled from it changes: a component's body
      *        matters only to files that compile it into their JavaScript (see LookupLog::recordJs())
+     * @param list<string> $guards the guards (#[Auth], #[Middleware], ...) on it, as 'Name(arguments)': other files
+     *        are compiled again when they change, since they decide where it may run
      */
     public function __construct(
         public string $fqn,
@@ -33,16 +35,32 @@ final readonly class Symbol
         public ?string $route = null,
         public ?string $method = null,
         public string $jsFingerprint = '',
+        public array $guards = [],
     ) {
     }
 
-    public static function make(string $fqn, string $kind, string $path, int $offset, array $params, string $body, ?string $route = null, ?string $method = null): self
+    public static function make(string $fqn, string $kind, string $path, int $offset, array $params, string $body, ?string $route = null, ?string $method = null, array $guards = []): self
     {
         // Components are rendered through the registry, so only their props matter to other files;
         // functions may be compiled into other files' JavaScript, so their bodies matter too.
-        $fingerprint = sha1(json_encode([$fqn, $kind, $params, $kind === self::FUNCTION ? $body : ''], JSON_THROW_ON_ERROR));
-        $jsFingerprint = $kind === self::FUNCTION ? $fingerprint : sha1(json_encode([$fqn, $kind, $params, $body], JSON_THROW_ON_ERROR));
-        return new self($fqn, $kind, $path, $offset, $params, $fingerprint, $route, $route !== null && $kind === self::FUNCTION ? ($method ?? 'GET') : null, $jsFingerprint);
+        $fingerprint = sha1(json_encode([$fqn, $kind, $params, $kind === self::FUNCTION ? $body : '', $guards], JSON_THROW_ON_ERROR));
+        $jsFingerprint = $kind === self::FUNCTION ? $fingerprint : sha1(json_encode([$fqn, $kind, $params, $body, $guards], JSON_THROW_ON_ERROR));
+        return new self($fqn, $kind, $path, $offset, $params, $fingerprint, $route, $route !== null && $kind === self::FUNCTION ? ($method ?? 'GET') : null, $jsFingerprint, $guards);
+    }
+
+    /**
+     * The guard on this component that runs only for a whole request (a page or layout), so not where the component
+     * is used as a tag, or null.
+     */
+    public function requestGuard(): ?string
+    {
+        foreach ($this->guards as $guard) {
+            $name = strtok($guard, '(');
+            if (in_array($name, ['RateLimit', 'Middleware', 'Service'], true)) {
+                return $name;
+            }
+        }
+        return null;
     }
 
     public function isComponent(): bool
@@ -74,12 +92,13 @@ final readonly class Symbol
             'route' => $this->route,
             'method' => $this->method,
             'jsFingerprint' => $this->jsFingerprint,
+            'guards' => $this->guards,
         ];
     }
 
     /** @param array<string, mixed> $data */
     public static function fromArray(array $data): self
     {
-        return new self($data['fqn'], $data['kind'], $data['path'], $data['offset'], $data['params'], $data['fingerprint'], $data['route'] ?? null, $data['method'] ?? null, $data['jsFingerprint'] ?? '');
+        return new self($data['fqn'], $data['kind'], $data['path'], $data['offset'], $data['params'], $data['fingerprint'], $data['route'] ?? null, $data['method'] ?? null, $data['jsFingerprint'] ?? '', $data['guards'] ?? []);
     }
 }

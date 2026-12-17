@@ -236,7 +236,8 @@ php artisan lyn:check --format=github
 ## Octane, RoadRunner, Swoole
 
 The per-request state (which components rendered, whether scripts were added) is reset at the start of each
-request by the package's middleware, so long-running workers are fine. Compiled components are plain PHP
+request by the package's middleware, and who `Lyn\Auth` takes the visitor for at the end of each, so long-running
+workers are fine. Compiled components are plain PHP
 functions loaded once per worker; after a deploy, restart the workers (`php artisan octane:reload`) as you
 would for any PHP code change.
 

@@ -460,7 +460,7 @@ final class Mesh
         if (\Lyn\Runtime\ServerRegistry::isDebug()) {
             return new RpcError($detail, $status, $previous);
         }
-        error_log("[lyn] {$detail}");
+        \Lyn\Runtime\ErrorLog::write("[lyn] {$detail}");
         return new RpcError("Microservice '{$service}' is unavailable", $status, $previous);
     }
 

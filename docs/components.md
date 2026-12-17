@@ -118,7 +118,8 @@ is set.
 ## Functions the browser can't run
 
 Markup that updates in the browser can call any function of your `.lyn` files. One whose body only uses the
-[PHP Lyn supports in the browser](php-in-the-browser.md) is compiled to JavaScript and updates at once. Any other
+[PHP Lyn supports in the browser](php-in-the-browser.md), and that has no guard such as `#[Auth]`, is compiled to
+JavaScript (which every visitor can read) and updates at once. Any other
 (it reads the database or files, calls `date()`, uses a class, or calls such a function) runs on the server:
 
 ```php

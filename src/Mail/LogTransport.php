@@ -22,9 +22,10 @@ final class LogTransport implements TransportInterface
     public function send(Message $message): string
     {
         $mime = $message->toMime();
+        // (the first line is one line: the subject may hold what a visitor typed)
         $entry = '[' . gmdate('c') . '] MAIL ' . $mime['messageId']
             . ' TO=' . implode(',', $message->allRecipients())
-            . ' SUBJECT=' . $message->subject . "\n"
+            . ' SUBJECT=' . \Lyn\Runtime\ErrorLog::clean($message->subject) . "\n"
             . ($this->summaryOnly
                 ? "(not sent: no mailer is configured. Body left out of the log; set APP_ENV=local to log whole messages.)\n---\n"
                 : $mime['raw'] . "\n---\n");

@@ -590,7 +590,7 @@ final class Analyzer
         }
         $base = $probe->basePath();
         if (!isset($this->projects[$base])) {
-            $cache = sys_get_temp_dir() . '/lyn-lsp-' . substr(sha1($probe->cacheDir()), 0, 12);
+            $cache = \Lyn\Runtime\PrivateDir::temp('lsp') . '/' . substr(sha1($probe->cacheDir()), 0, 12);
             $this->projects[$base] = Project::locate($probeTarget, true, $cache) ?? $probe;
         }
         return $this->projects[$base];

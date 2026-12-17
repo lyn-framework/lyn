@@ -87,7 +87,8 @@ final class Permissions
 
     /**
      * Grants an explicit list of permission keys in memory (useful for unit tests or static scripts).
-     * Pass null to restore normal DB / resolver evaluation.
+     * Pass null to restore normal DB / resolver evaluation. Called while a request is answered, it lasts until that
+     * request ends.
      *
      * @param list<string>|null $permissions
      */
@@ -97,6 +98,25 @@ final class Permissions
             ? null
             : array_values(array_unique(array_filter(array_map([self::class, 'normalizeKey'], $permissions), static fn (string $k): bool => $k !== '')));
         self::clearCache();
+    }
+
+    /**
+     * Runs $fn (a request), then takes back what it granted with grant(): in a process that answers more requests, the
+     * next visitor would have those permissions too.
+     *
+     * @internal
+     * @template T
+     * @param Closure(): T $fn
+     * @return T
+     */
+    public static function forRequest(Closure $fn): mixed
+    {
+        $before = self::$grantedOverride;
+        try {
+            return $fn();
+        } finally {
+            self::$grantedOverride = $before;
+        }
     }
 
     /** Clears per-request effective permission caches (call after changing roles/groups or switching users). */
@@ -1036,7 +1056,8 @@ final class Permissions
             $uid = $user[$idCol] ?? $user['id'] ?? $user['sub'] ?? null;
             $role = $user['role'] ?? '';
             if ($uid !== null && (is_int($uid) || is_string($uid))) {
-                return 'u:' . $uid . '|r:' . (string) $role;
+                // (and the permissions it carries: a token may have fewer than the user's other one)
+                return 'u:' . $uid . '|r:' . (string) $role . '|p:' . json_encode($user['permissions'] ?? null, JSON_PARTIAL_OUTPUT_ON_ERROR);
             }
         }
         return null;

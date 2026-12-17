@@ -11,6 +11,8 @@ use Lyn\Auth\Session;
 use Lyn\Auth\TokenRevocations;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
+use Lyn\Runtime\ErrorLog;
+use Lyn\Runtime\PrivateDir;
 use Lyn\Runtime\RpcError;
 use RuntimeException;
 
@@ -33,6 +35,8 @@ use RuntimeException;
 final class Auth
 {
     private const SESSION_KEY = '_lyn_auth_id';
+    /** Which password the session was signed in with (see passwordMark()) */
+    private const PASSWORD_KEY = '_lyn_auth_pw';
     private const IMPERSONATOR_KEY = '_lyn_impersonator_id';
     private const IMPERSONATING_KEY = '_lyn_impersonating';
 
@@ -49,6 +53,9 @@ final class Auth
 
     /** @var array<string, Closure> */
     private static array $gates = [];
+
+    /** True while impersonate() signs in the other user, so login() keeps who started it */
+    private static bool $impersonatingNow = false;
 
     private static mixed $cachedUser = null;
     private static bool $userLoaded = false;
@@ -220,7 +227,7 @@ final class Auth
             return false;
         }
         if (self::needsRehash($hash)) {
-            self::rehash($user, $password);
+            $user[self::$passwordColumn] = self::rehash($user, $password) ?? $hash;
         }
 
         self::login($user);
@@ -232,29 +239,53 @@ final class Auth
      * lower cost), the only moment the plain password is known. A failed update must not block the login.
      *
      * @param array<string, mixed> $user
+     * @return string|null the new hash, or null when the old one is still stored
      */
-    private static function rehash(array $user, string $password): void
+    private static function rehash(array $user, string $password): ?string
     {
         if (!isset($user[self::$idColumn])) {
-            return;
+            return null;
         }
         try {
+            $hash = self::hash($password);
             Db::table(self::$table)
                 ->where(self::$idColumn, $user[self::$idColumn])
-                ->update([self::$passwordColumn => self::hash($password)]);
+                ->update([self::$passwordColumn => $hash]);
+            return $hash;
         } catch (\Throwable $e) {
-            error_log('[lyn] Auth: could not upgrade the password hash of user ' . $user[self::$idColumn] . ': ' . $e->getMessage());
+            ErrorLog::write('[lyn] Auth: could not upgrade the password hash of user ' . $user[self::$idColumn] . ': ' . $e->getMessage());
+            return null;
         }
+    }
+
+    /** What a session keeps of the password hash it was signed in with: enough to see that it was changed since. */
+    private static function passwordMark(string $hash): string
+    {
+        return substr(hash('sha256', 'lyn-session|' . $hash), 0, 32);
     }
 
     /**
      * Signs in a user (array with ID column, or scalar ID) and regenerates the session ID.
+     *
+     * With the users table of configure(), the sign-in ends when the user's password changes: every other session of
+     * theirs is signed out. Call login() again after changing it, so the session that did it stays signed in.
      *
      * @param array<string, mixed>|int|string $user
      */
     public static function login(array|int|string $user): void
     {
         Session::regenerate();
+        if (!self::$impersonatingNow) {
+            // A sign-in of its own: stopImpersonating() must not bring back whoever used this session before
+            Session::forget(self::IMPERSONATING_KEY);
+            Session::forget(self::IMPERSONATOR_KEY);
+        }
+        $hash = is_array($user) ? ($user[self::$passwordColumn] ?? null) : null;
+        if (is_string($hash) && $hash !== '') {
+            Session::put(self::PASSWORD_KEY, self::passwordMark($hash));
+        } else {
+            Session::forget(self::PASSWORD_KEY); // user() adds it when it loads the user
+        }
         if (is_array($user)) {
             $id = $user[self::$idColumn] ?? throw new RuntimeException("User array is missing '" . self::$idColumn . "' key");
             Session::put(self::SESSION_KEY, $id);
@@ -293,10 +324,29 @@ final class Auth
         Session::invalidate();
     }
 
+    /** The id of the signed-in user of this session, or null. */
     public static function id(): int|string|null
+    {
+        if (!self::$userLoaded && self::$currentUserResolver === null && self::$userResolver === null && Session::has(self::PASSWORD_KEY)) {
+            self::user(); // signs the session out if the password was changed since
+        }
+        return self::sessionId();
+    }
+
+    private static function sessionId(): int|string|null
     {
         $id = Session::get(self::SESSION_KEY);
         return (is_int($id) || is_string($id)) ? $id : null;
+    }
+
+    /**
+     * Whether this request asked who the visitor is and it is someone: its response is theirs, not for a shared cache.
+     *
+     * @internal
+     */
+    public static function userWasUsed(): bool
+    {
+        return self::$propagatedUser !== null || (self::$userLoaded && self::$cachedUser !== null);
     }
 
     /**
@@ -414,7 +464,7 @@ final class Auth
             self::$userLoaded = true;
             return self::$cachedUser;
         }
-        $id = self::id();
+        $id = self::sessionId();
         if ($id === null) {
             self::$cachedUser = null;
             self::$userLoaded = true;
@@ -425,6 +475,9 @@ final class Auth
             $user = (self::$userResolver)($id);
         } elseif (Db::hasConnection()) {
             $user = Db::table(self::$table)->find($id, self::$idColumn);
+            if ($user !== null && !self::samePassword($user)) {
+                $user = null;
+            }
         } else {
             $user = [self::$idColumn => $id];
         }
@@ -432,6 +485,30 @@ final class Auth
         self::$cachedUser = is_array($user) ? self::stripPassword($user) : $user;
         self::$userLoaded = true;
         return self::$cachedUser;
+    }
+
+    /**
+     * Whether $user's password is still the one this session was signed in with; if not, the session is signed out.
+     * One that doesn't say yet (signed in by id, or before an upgrade) gets the current password's mark.
+     *
+     * @param array<string, mixed> $user
+     */
+    private static function samePassword(array $user): bool
+    {
+        $hash = $user[self::$passwordColumn] ?? null;
+        $mark = Session::get(self::PASSWORD_KEY);
+        if (!is_string($hash) || $hash === '') {
+            return true; // signs in another way (OAuth, a link)
+        }
+        if (!is_string($mark)) {
+            Session::put(self::PASSWORD_KEY, self::passwordMark($hash));
+            return true;
+        }
+        if (hash_equals($mark, self::passwordMark($hash))) {
+            return true;
+        }
+        Session::invalidate();
+        return false;
     }
 
     public static function check(): bool
@@ -452,6 +529,7 @@ final class Auth
     {
         self::$gates[$ability] = Closure::fromCallable($callback);
     }
+
 
     public static function can(string $ability, mixed ...$args): bool
     {
@@ -631,10 +709,15 @@ final class Auth
     private static function revocations(): TokenRevocations
     {
         if (self::$revocations === null) {
+            $name = 'lyn-token-revocations';
             $ns = substr(hash('sha256', 'lyn-revocations|' . (self::$secret ?? (string) Env::get('APP_KEY', ''))), 0, 16);
-            self::$revocations = new FileTokenRevocations(
-                sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lyn-token-revocations' . DIRECTORY_SEPARATOR . $ns,
-            );
+            // Where they were before they had a folder per user: still used there, so that tokens revoked before an
+            // upgrade stay revoked, but only if no other account could have removed any
+            $old = sys_get_temp_dir() . DIRECTORY_SEPARATOR . $name;
+            $dir = PrivateDir::isPrivate($old) && PrivateDir::isPrivate($old . DIRECTORY_SEPARATOR . $ns)
+                ? $old
+                : PrivateDir::temp('token-revocations');
+            self::$revocations = new FileTokenRevocations($dir . DIRECTORY_SEPARATOR . $ns);
         }
         return self::$revocations;
     }
@@ -657,13 +740,17 @@ final class Auth
         }
         Session::put(self::IMPERSONATING_KEY, true);
 
-        if (self::$impersonateHandler !== null) {
-            (self::$impersonateHandler)($user);
-            self::clearCache();
-            return;
+        self::$impersonatingNow = true;
+        try {
+            if (self::$impersonateHandler !== null) {
+                (self::$impersonateHandler)($user);
+                self::clearCache();
+                return;
+            }
+            self::login($user);
+        } finally {
+            self::$impersonatingNow = false;
         }
-
-        self::login($user);
     }
 
     /**
@@ -720,6 +807,19 @@ final class Auth
         }
 
         return [];
+    }
+
+    /**
+     * Asks a currentUserResolver (tokens, another framework) again for each request App handles: in a process that
+     * answers more than one, the visitor before would otherwise stay signed in for the next.
+     *
+     * @internal
+     */
+    public static function startRequest(): void
+    {
+        if (self::$currentUserResolver !== null && self::$propagatedUser === null) {
+            self::clearCache();
+        }
     }
 
     /** Clears cached user (call between requests in long-lived workers or tests). */

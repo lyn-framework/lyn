@@ -51,6 +51,22 @@ final class AdminPanel
     public const HOSTS_ENV = 'LYN_ADMIN_HOSTS';
     private const SESSION_KEY = '_lyn_admin_auth';
 
+    /** Which password the session signed in with (see currentMark()) */
+    private const MARK_KEY = self::SESSION_KEY . '_mark';
+
+    /** Lets someone who isn't an administrator use Access Control, to hand out what they hold themselves */
+    private const RBAC_ABILITY = 'admin.rbac';
+
+    /** Values of the users table's `role` column that make an administrator */
+    private const ADMIN_ROLES = ['admin', 'super', 'superadmin', 'super_admin', 'owner'];
+
+    /** Sign-in attempts at one account from all new addresses together, per window of seconds */
+    private const ACCOUNT_ATTEMPTS = 20;
+    private const ACCOUNT_WINDOW = 300;
+
+    /** How long an address that signed in to an account is exempt from that account's limit */
+    private const KNOWN_ADDRESS_SECONDS = 30 * 86400;
+
     private static ?string $dummyHash = null;
 
     private readonly string $prefix;
@@ -630,6 +646,10 @@ final class AdminPanel
 
     private function handleApi(string $action, Request $request): Response
     {
+        if (($action === 'rbac' || str_starts_with($action, 'rbac/')) && !$this->mayUseRbac()) {
+            return Response::json(['ok' => false, 'error' => "Access Control is for administrators and accounts with the '"
+                . self::RBAC_ABILITY . "' permission."], 403);
+        }
         try {
             return match ($action) {
                 'schema' => $this->apiSchema($request),
@@ -643,6 +663,8 @@ final class AdminPanel
             };
         } catch (InvalidArgumentException $e) {
             return Response::json(['ok' => false, 'error' => $e->getMessage()], 422);
+        } catch (\Lyn\Runtime\RpcError $e) {
+            return Response::json(['ok' => false, 'error' => $e->getMessage()], $e->status);
         } catch (Throwable $e) {
             $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug()) ? $e->getMessage() : 'Internal Server Error';
             return Response::json(['ok' => false, 'error' => $msg], 500);
@@ -679,6 +701,72 @@ final class AdminPanel
         ]);
     }
 
+    /**
+     * Whether the Access Control pages are open to this user: administrators, and whoever holds `admin.rbac`. Being let
+     * into the console isn't enough: a role with only the console's ability could otherwise give itself `*`.
+     */
+    private function mayUseRbac(): bool
+    {
+        return $this->isUnlimited() || Auth::can(self::RBAC_ABILITY);
+    }
+
+    /** Whether this user may change every role and group, rather than only hand out what they hold. */
+    private function isUnlimited(): bool
+    {
+        if ($this->ability === null && $this->guard === null) {
+            return true; // LYN_ADMIN_PASSWORD, an authenticator, an administrator of the users table, or localhost
+        }
+        $user = Auth::user();
+        return $user === null ? $this->guard !== null : self::isAdministrator($user);
+    }
+
+    /** The current user, if their role is one for administrators, or they hold `*` or pass the `admin` ability. */
+    private static function isAdministrator(mixed $user): bool
+    {
+        $role = is_array($user) ? ($user['role'] ?? null) : ($user->role ?? null);
+        return (is_string($role) && in_array(strtolower(trim($role)), self::ADMIN_ROLES, true))
+            || Permissions::allowed('*', $user) || Auth::can('admin');
+    }
+
+    /**
+     * Someone who isn't an administrator may hand out only the permissions they hold, and may not change roles and
+     * groups that hold others.
+     *
+     * @param list<string> $permissions what the change gives, changes or takes away
+     * @throws \Lyn\Runtime\RpcError 403
+     */
+    private function requireGrantable(array $permissions): void
+    {
+        if ($this->isUnlimited()) {
+            return;
+        }
+        $held = Permissions::effectivePermissions();
+        foreach ($permissions as $permission) {
+            $covered = false;
+            foreach ($held as $grant) {
+                $covered = $covered || Permissions::matches($grant, $permission);
+            }
+            if (!$covered) {
+                throw new \Lyn\Runtime\RpcError("This needs the '{$permission}' permission, which your account doesn't have.", 403);
+            }
+        }
+    }
+
+    /**
+     * @param list<int> $roleIds
+     * @return list<string>
+     */
+    private static function rolePermissions(array $roleIds): array
+    {
+        $permissions = [];
+        foreach (Permissions::listRoles() as $role) {
+            if (in_array($role['id'], $roleIds, true)) {
+                array_push($permissions, ...$role['permissions']);
+            }
+        }
+        return $permissions;
+    }
+
     private function apiRbacPermissions(Request $request): Response
     {
         $this->project->boot();
@@ -687,6 +775,7 @@ final class AdminPanel
             if (!is_array($body)) {
                 return Response::json(['ok' => false, 'error' => 'JSON payload required'], 400);
             }
+            $this->requireGrantable([(string) ($body['key'] ?? '')]);
             $saved = Permissions::saveCustomPermission(
                 key: (string) ($body['key'] ?? ''),
                 label: (string) ($body['label'] ?? ''),
@@ -698,6 +787,7 @@ final class AdminPanel
         if ($request->method === 'DELETE') {
             $body = $request->json();
             $key = is_array($body) ? (string) ($body['key'] ?? '') : (string) ($request->query['key'] ?? '');
+            $this->requireGrantable([$key]); // (it is taken away from every role that has it)
             $deleted = Permissions::deleteCustomPermission($key);
             return Response::json(['ok' => true, 'deleted' => $deleted]);
         }
@@ -718,6 +808,7 @@ final class AdminPanel
             $description = (string) ($body['description'] ?? '');
             $perms = is_array($body['permissions'] ?? null) ? array_values(array_map('strval', $body['permissions'])) : [];
 
+            $this->requireGrantable([...$perms, ...($id !== null ? Permissions::getRole($id)['permissions'] ?? [] : [])]);
             $role = $id !== null
                 ? Permissions::updateRole($id, $name, $description, $perms, $slug)
                 : Permissions::createRole($name, $slug, $description, $perms);
@@ -729,6 +820,7 @@ final class AdminPanel
             if ($id <= 0) {
                 return Response::json(['ok' => false, 'error' => 'Role id is required'], 400);
             }
+            $this->requireGrantable(Permissions::getRole($id)['permissions'] ?? []);
             return Response::json(['ok' => true, 'deleted' => Permissions::deleteRole($id)]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
@@ -749,6 +841,10 @@ final class AdminPanel
             $roleIds = is_array($body['roleIds'] ?? null) ? array_values(array_map('intval', $body['roleIds'])) : [];
             $memberIds = is_array($body['memberIds'] ?? null) ? array_values(array_map('strval', $body['memberIds'])) : [];
 
+            $this->requireGrantable([
+                ...self::rolePermissions($roleIds),
+                ...($id !== null ? Permissions::getUserGroup($id)['effectivePermissions'] ?? [] : []),
+            ]);
             $group = $id !== null
                 ? Permissions::updateUserGroup($id, $name, $description, $roleIds, $memberIds, $slug)
                 : Permissions::createUserGroup($name, $slug, $description, $roleIds, $memberIds);
@@ -760,6 +856,7 @@ final class AdminPanel
             if ($id <= 0) {
                 return Response::json(['ok' => false, 'error' => 'User group id is required'], 400);
             }
+            $this->requireGrantable(Permissions::getUserGroup($id)['effectivePermissions'] ?? []);
             return Response::json(['ok' => true, 'deleted' => Permissions::deleteUserGroup($id)]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
@@ -784,6 +881,9 @@ final class AdminPanel
                 'allowed' => Permissions::allowed($checkKey, $info['user']),
             ];
         }
+        // Only what the users list shows: the row may hold more than its password that is nobody's business here
+        // (two-factor secrets, reset tokens)
+        $info['user'] = array_intersect_key($info['user'], [Auth::idColumn() => 1, 'name' => 1, 'email' => 1, 'role' => 1]);
         return Response::json(['ok' => true] + $info);
     }
 
@@ -910,6 +1010,9 @@ final class AdminPanel
 
         $t0 = hrtime(true);
         try {
+            if ($meta['kind'] !== 'endpoint') {
+                ServerRegistry::checkGuard($meta['fn'], is_array($payload['args'] ?? null) ? $payload['args'] : []);
+            }
             $result = Attributes::withRequest($request, static function () use ($ref, $callable, $label, $args, $request): mixed {
                 return Attributes::callForRpc(
                     $ref,
@@ -1070,6 +1173,13 @@ final class AdminPanel
         return $this->hasDbUsersTable();
     }
 
+    /** Signing in with the users table alone, without an ability: any of the app's users would do, so ask for a role. */
+    private function needsAdministrator(): bool
+    {
+        return $this->guard === null && $this->ability === null && $this->authenticate === null
+            && !self::hasEnvCredentials() && $this->hasDbUsersTable();
+    }
+
     private function hasAuthBackend(): bool
     {
         return $this->authenticate !== null || self::hasEnvCredentials() || $this->hasDbUsersTable();
@@ -1084,11 +1194,55 @@ final class AdminPanel
         }
     }
 
+    /**
+     * What a session that signed in with $user's password holds to tell that it still is their password, or null when
+     * the account is gone or (signing in with the users table alone) no administrator's any more.
+     *
+     * @param array<string, mixed> $user
+     * @param string|null $mark the session's, to compare with; null when signing in
+     */
+    private function currentMark(array $user, ?string $mark = null): ?string
+    {
+        if (($user['id'] ?? null) === 'env-admin') {
+            return self::envMark($mark !== null ? explode(':', $mark)[0] : bin2hex(random_bytes(8)));
+        }
+        $row = $this->hasDbUsersTable() ? Db::table(Auth::tableName())->find($user['id'] ?? 0, Auth::idColumn()) : null;
+        if ($row === null || ($this->needsAdministrator() && !self::isAdministrator($row))) {
+            return null;
+        }
+        return substr(hash('sha256', 'lyn-admin|' . ($row[Auth::passwordColumn()] ?? '')), 0, 32);
+    }
+
+    /**
+     * Tells one set of LYN_ADMIN_* credentials from another, without keeping them in the session. Salted and slow
+     * (some milliseconds), because LYN_ADMIN_PASSWORD is the password itself: whoever reads the session files must
+     * not be able to guess it quickly.
+     */
+    private static function envMark(string $salt): string
+    {
+        $password = self::envStr('LYN_ADMIN_PASSWORD_HASH') ?? self::envStr('LYN_ADMIN_PASSWORD') ?? '';
+        $user = self::envStr('LYN_ADMIN_EMAIL') ?? self::envStr('LYN_ADMIN_USER') ?? 'admin';
+        static $last = []; // a request asks several times
+        $key = hash('sha256', "{$salt}|{$user}|{$password}");
+        $last = isset($last[$key]) ? $last : [$key => $salt . ':' . hash_pbkdf2('sha256', $user . '|' . $password, $salt, 20_000, 32)];
+        return $last[$key];
+    }
+
     /** @return array<string, mixed>|null */
     private function adminSessionUser(): ?array
     {
         $val = Session::get(self::SESSION_KEY);
-        return is_array($val) ? $val : null;
+        if (!is_array($val)) {
+            return null;
+        }
+        $mark = Session::get(self::MARK_KEY);
+        if (is_string($mark) && !hash_equals($mark, $this->currentMark($val, $mark) ?? '')) {
+            // The password (or the user name in LYN_ADMIN_*, or the account's role) was changed since it signed in
+            Session::forget(self::SESSION_KEY);
+            Session::forget(self::MARK_KEY);
+            return null;
+        }
+        return $val;
     }
 
     /** @return array<string, mixed>|null */
@@ -1130,7 +1284,8 @@ final class AdminPanel
             return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST']);
         }
 
-        $bucket = 'lyn_admin_login:' . $request->ip;
+        $address = RateLimiter::addressKey($request->ip);
+        $bucket = 'lyn_admin_login:' . $address;
         if (!RateLimiter::attempt($bucket, 10, 60)) {
             $retry = RateLimiter::availableIn($bucket);
             return Response::json(
@@ -1141,10 +1296,24 @@ final class AdminPanel
         }
 
         $payload = $request->json();
-        $identity = is_array($payload) ? trim((string) ($payload['email'] ?? $payload['username'] ?? '')) : '';
+        $identity = $payload['email'] ?? $payload['username'] ?? '';
+        $identity = is_scalar($identity) ? trim((string) $identity) : '';
         $password = is_array($payload) ? (string) ($payload['password'] ?? '') : '';
         if ($identity === '' || $password === '') {
             return Response::json(['ok' => false, 'error' => 'Email/username and password are required.'], 422);
+        }
+        // Per account too: the address limit alone lets many addresses guess one password between them. An address
+        // that has signed in to the account isn't held up by the others, so they can't lock its owner out
+        $account = hash('sha256', strtolower($identity));
+        $accountBucket = 'lyn_admin_login_account:' . $account;
+        $knownBucket = 'lyn_admin_login_known:' . $account . ':' . $address;
+        if (!RateLimiter::tooManyAttempts($knownBucket, 1) && !RateLimiter::attempt($accountBucket, self::ACCOUNT_ATTEMPTS, self::ACCOUNT_WINDOW)) {
+            $retry = RateLimiter::availableIn($accountBucket);
+            return Response::json(
+                ['ok' => false, 'error' => "Too many login attempts. Try again in {$retry}s."],
+                429,
+                ['Retry-After' => (string) $retry],
+            );
         }
 
         $this->project->boot();
@@ -1210,6 +1379,12 @@ final class AdminPanel
         }
 
         Auth::clearCache();
+        if ($this->needsAdministrator() && !self::isAdministrator($row ?? null)) {
+            Auth::logout();
+            Session::forget(self::SESSION_KEY);
+            return Response::json(['ok' => false, 'error' => "This account isn't an administrator's (a `role` of "
+                . implode(', ', self::ADMIN_ROLES) . "). To let others in, pass ability: to \$app->admin()."], 403);
+        }
         if ($this->ability !== null && !Auth::can($this->ability)) {
             Auth::logout();
             Session::forget(self::SESSION_KEY);
@@ -1218,7 +1393,15 @@ final class AdminPanel
 
         Session::regenerate();
         Session::put(self::SESSION_KEY, $user);
-        RateLimiter::clear($bucket);
+        $mark = $this->authenticate === null ? $this->currentMark($user) : null;
+        if ($mark !== null) {
+            Session::put(self::MARK_KEY, $mark);
+        } else {
+            Session::forget(self::MARK_KEY);
+        }
+        // (the address's count stays: signing in to an account of your own must not buy more guesses at another)
+        RateLimiter::clear($accountBucket);
+        RateLimiter::hit($knownBucket, self::KNOWN_ADDRESS_SECONDS);
 
         return Response::json(['ok' => true, 'user' => $user]);
     }
@@ -1269,6 +1452,7 @@ final class AdminPanel
         Auth::clearCache();
         Session::regenerate();
         Session::put(self::SESSION_KEY, $user);
+        Session::forget(self::MARK_KEY);
 
         return Response::json(['ok' => true, 'user' => $user]);
     }
@@ -1306,7 +1490,7 @@ final class AdminPanel
                 continue;
             }
             $role = strtolower(trim((string) ($acc['role'] ?? '')));
-            if (!in_array($role, ['admin', 'super', 'superadmin', 'super_admin', 'owner'], true)) {
+            if (!in_array($role, self::ADMIN_ROLES, true)) {
                 continue;
             }
             unset($acc['password'], $acc['password_hash']);
@@ -4565,7 +4749,10 @@ function exportCsv(id) {
   const rows = extractRows(stOf(id).result);
   if (!rows || !rows.length || typeof rows[0] !== 'object') return;
   const cols = Object.keys(rows[0]);
-  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  // Excel and Sheets run a cell that starts with = + - or @ as a formula, and what visitors typed ends up in cells:
+  // those get a ' in front, which shows the text as it is. Plain numbers (-12.5) stay numbers
+  const csvText = s => /^[\s]*[=+@-]|^[\t\r\n]/.test(s) && !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(s) ? "'" + s : s;
+  const escCsv = v => '"' + csvText(String(v ?? '')).replace(/"/g, '""') + '"';
   const lines = [cols.map(escCsv).join(','), ...rows.map(r => cols.map(c => escCsv(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

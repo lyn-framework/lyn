@@ -413,8 +413,8 @@ final class CliTest
         chdir($outside);
         Assert::same(self::lyn('list', $site), self::lyn('list', "{$site}/lyn.json"), 'a lyn.json');
 
-        // A directory without lyn.json is a project of its own, cached in the temp directory
-        $cache = sys_get_temp_dir() . '/lyn-cache-' . substr(sha1($outside), 0, 12);
+        // A directory without lyn.json is a project of its own, cached in this user's own folder in the temp directory
+        $cache = \Lyn\Runtime\PrivateDir::temp('cache') . '/' . substr(sha1($outside), 0, 12);
         $this->dirs[] = $cache;
         [$code, $out] = self::lyn('list', $outside);
         Assert::same(0, $code);

@@ -74,7 +74,7 @@ function register(string $email, string $password, string $password_confirmation
 }
 ```
 
-Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date`, `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
+Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `float`/`numeric`, `bool`/`boolean`, `array`, `email`, `url` (http/https only), `uuid`, `ip`, `alpha`, `alpha_num`, `slug`, `date` (up to 100 characters), `min:N`, `max:N`, `between:A,B` (UTF-8 `mb_strlen` aware), `in:a,b`, `not_in:a,b`, `regex:/.../`, `confirmed`, `same:field`, `different:field`, `unique:table,col,exceptId`, `exists:table,col`, dot-notation (`user.email`), wildcards (`items.*.qty`), and custom closures.
 
 How the size and list rules read their input:
 - `min`, `max` and `between` compare the **number** when the field also has `int`, `integer`, `float` or `numeric`, even though form and query values arrive as strings: `required|integer|min:1|max:10` rejects `"999"`. Otherwise they compare a string's length in characters.
@@ -142,6 +142,21 @@ Auth::revokeToken($payload['jti'], $payload['exp']);          // single use: ref
 which accounts exist. After a successful login it re-hashes the password when the stored hash was made with
 older settings (bcrypt, or a lower cost), so hashes move to Argon2id as users sign in.
 
+**A changed password signs the user out everywhere.** With the users table of `Auth::configure()`, a session remembers
+which password it was signed in with and ends when the stored hash changes. Sign in again where it was changed, so
+that session continues (with a new id), and revoke tokens if you issue them:
+
+```php
+Db::table('users')->where('id', $id)->update(['password' => Auth::hash($new)]);
+Auth::login($id);
+Auth::revokeUserTokens($id);
+```
+
+With a `userResolver` or `currentUserResolver` of your own, ending sessions is up to your code.
+
+**Responses for signed-in visitors aren't for shared caches.** When a request asked `Auth` who the visitor is and it
+was someone, `App` adds `Cache-Control: private, no-cache` unless the response (or PHP's session) already set one.
+
 ### Signed tokens: type, audience and clock leeway
 
 Every token carries a type (`typ`), and `verifyToken()` only accepts the type it is asked for, so a token made
@@ -183,8 +198,8 @@ the browser to delete its cookie (path `/`; clear it yourself if you set it with
 `useStatelessToken()` always checks revocations. `verifyToken()` checks them when asked:
 `Auth::verifyToken($token, type: 'password-reset', checkRevoked: true)`.
 
-**Where revocations are kept.** By default, as small files in the system temp directory, which every PHP worker
-of one host shares; entries are dated with when they can be forgotten (when the token would have expired
+**Where revocations are kept.** By default, as small files in this user's own folder in the system temp directory
+(`/tmp/lyn-<uid>`), which every PHP worker of one host that runs as the same user shares; entries are dated with when they can be forgotten (when the token would have expired
 anyway) and cleaned up now and then. Apps whose tokens are checked on several hosts need a store those hosts
 share: implement `Lyn\Auth\TokenRevocations` (two methods, `put(key, value, until)` and `get(key)`) over Redis or
 your database, and pass it to `Auth::useRevocationStore()`:
@@ -219,7 +234,7 @@ Protect any page, JSON endpoint, or server function with `#[RateLimit]`:
 ```php
 use Lyn\RateLimit;
 
-#[RateLimit(max: 5, decaySeconds: 60)]                  // 5 a minute from each address
+#[RateLimit(max: 5, decaySeconds: 60)]                  // 5 a minute from each address (an IPv6 /64 network is one)
 #[RateLimit(max: 10, decaySeconds: 3600, by: 'email')]  // and 10 an hour for each email, from any address
 function sign_in(string $email, string $password): string { ... }
 ```
@@ -232,7 +247,7 @@ server function call throws in the browser with status 429).
   up. The attribute is repeatable: put one per address and one per account on a login function.
 - **Where counts are kept.** In files, so they outlive the request: PHP-FPM, mod_php and `php -S` start every
   request with nothing in memory. With `App`, the files are under the project's cache folder
-  (`.lyn-cache/ratelimit`); otherwise in the system's temp folder. Only the command line (tests, scripts)
+  (`.lyn-cache/ratelimit`); otherwise in this user's own folder in the system's temp folder. Only the command line (tests, scripts)
   counts in memory. Choose the folder with `RateLimiter::useDirectory('/path/to/ratelimit')` in your
   bootstrap file; several servers behind a load balancer need a folder they share.
 - **Behind a reverse proxy** (nginx, a load balancer, a CDN), every request comes from the proxy's address,
@@ -307,6 +322,27 @@ then throws in the browser with that status and the response's `{"error": "..."}
 
 Attributes on a page or a layout don't cover the server functions its event handlers call: each server
 function is a URL of its own, so give it its own `#[Auth]`.
+
+`$request->path` is the one URL of what the router opens: `/admin/`, `//admin` and `/%61dmin` are all `/admin`, so a
+middleware can compare it. `$request->uri` is what the browser sent.
+
+#### What guards cover
+
+`#[Auth]`, `#[Permission]`, `#[RateLimit]` and `#[Middleware]` check calls from **outside**: a browser, an HTTP client,
+the Admin Console, another service. When your own PHP calls a guarded function, for example a page that calls it while
+it renders, it simply runs. Guard the page as well, or call `Auth::authorize('ability')` inside the function.
+
+- A guarded function that markup uses is never compiled to JavaScript: the browser asks the server for its value, and
+  the guard runs.
+- A component inside a page can have `#[Auth]` and `#[Permission]`: others see nothing of it (`#[Permission]` can show a
+  `fallback`). In markup that re-renders in the browser, `#[Permission]` hides it, but its markup is in the page's
+  JavaScript: keep secrets in server functions. `#[Auth]` is a compile error there.
+- `#[RateLimit]`, `#[Middleware]` and `#[Service]` on a component inside a page are compile errors: they need a whole
+  request.
+- A guard PHP would ignore is a compile error: `#[Auth]` without `use Lyn\Auth;`, a misspelled name, a guard on a
+  parameter or on a closure, `#[Middleware]` without a class.
+- `lyn check` reports a guard on a function that only your own PHP calls, since it would never run.
+- `ServerRegistry::configure(guard: ...)` covers every server function call, those from the Admin Console included.
 
 ### Writing a Custom Middleware Class
 

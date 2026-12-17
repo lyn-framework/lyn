@@ -99,9 +99,25 @@ final class SourceUnit
                 $decl['body'],
                 $decl['route']['path'] ?? null,
                 $decl['route']['method'] ?? null,
+                array_map(static fn (array $g): string => "{$g['name']}({$g['args']})", $decl['guards']),
             );
         }
         return $out;
+    }
+
+    /**
+     * The guards (#[Auth], #[Permission], ...) on a function or component declared in this file.
+     *
+     * @return list<array{name: string, args: string, offset: int}>
+     */
+    public function guardsOf(string $shortName): array
+    {
+        foreach ($this->declarations as $decl) {
+            if (strcasecmp($decl['name'], $shortName) === 0) {
+                return $decl['guards'];
+            }
+        }
+        return [];
     }
 
     /**
