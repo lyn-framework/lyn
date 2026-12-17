@@ -22,6 +22,9 @@ final class Middleware
 
     public function __construct(string ...$handlers)
     {
+        if ($handlers === []) {
+            throw new \InvalidArgumentException('#[Middleware] names no middleware, so it guards nothing');
+        }
         $this->handlers = array_values($handlers);
     }
 }

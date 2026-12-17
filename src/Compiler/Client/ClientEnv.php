@@ -92,10 +92,11 @@ final class ClientEnv
         }
 
         [$home, $decl] = $this->declaration($fn, $callOffset);
-        $guard = $home->guardsOf($decl['name'])[0] ?? null;
-        if ($guard !== null) {
-            // In the browser nothing would check the guard, and everyone could read the function
-            throw new CompileError("{$decl['name']}() has #[{$guard['name']}], so it runs on the server only", $callOffset);
+        foreach ($home->guardsOf($decl['name']) as $guard) {
+            if ($guard['name'] !== 'Admin') {
+                // In the browser nothing would check the guard, and everyone could read the function
+                throw new CompileError("{$decl['name']}() has #[{$guard['name']}], so it runs on the server only", $callOffset);
+            }
         }
 
         $session->compiling[$key] = true;

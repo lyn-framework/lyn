@@ -392,7 +392,7 @@ final class ComponentAnalyzer
 
     /**
      * The guards (#[Auth], #[Permission], #[RateLimit], #[Middleware], #[Service]) in the attribute group at
-     * tokens $start to $end. PHP ignores an attribute whose class doesn't exist, so a guard that is misspelled or
+     * tokens $start to $end, and #[Admin], which lets the Admin Console call a function. PHP ignores an attribute whose class doesn't exist, so a guard that is misspelled or
      * not imported would leave its function open to everyone: that is an error here.
      *
      * @param array<string, string> $imports lowercase alias => fully qualified class or namespace
@@ -421,6 +421,9 @@ final class ComponentAnalyzer
                     $args = '';
                     for ($k = $open + 1; $close !== null && $k < $close; $k++) {
                         $args .= is_array($tokens[$k]) ? $tokens[$k][1] : $tokens[$k];
+                    }
+                    if ($name === 'Middleware' && trim($args) === '') {
+                        throw new CompileError('#[Middleware] names no middleware, so it guards nothing. Write the class: #[Middleware(AuditLog::class)]', $where);
                     }
                     $guards[] = ['name' => $name, 'args' => trim($args), 'offset' => $where];
                 }
@@ -451,6 +454,9 @@ final class ComponentAnalyzer
         }
         $lower = strtolower($class);
         $short = (string) end($parts);
+        if ($lower === 'lyn\\admin') {
+            return 'Admin';
+        }
         if (str_starts_with($lower, 'lyn\\')) {
             $guard = self::GUARDS[substr($lower, 4)] ?? null;
             if ($guard !== null || class_exists($class)) {
@@ -497,7 +503,7 @@ final class ComponentAnalyzer
             || ($tokens[$next][0] === T_FUNCTION && !is_array($tokens[$this->nextSignificantIndex($tokens, $next + 1) ?? $next])));
         if ($inParams || $closure) {
             $guard = $this->guardsIn($tokens, $offsets, $start, $end, $namespace, $imports)[0] ?? null;
-            if ($guard !== null) {
+            if ($guard !== null && $guard['name'] !== 'Admin') {
                 $on = $inParams ? 'a parameter' : 'a closure';
                 throw new CompileError("#[{$guard['name']}] on {$on} guards nothing. Put it on the function the browser calls, declared at the top level of a .lyn file", $guard['offset']);
             }
