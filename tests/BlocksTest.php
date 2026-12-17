@@ -158,9 +158,36 @@ function BlocksNumbers(): mixed
 {
     $big = state(9007199254740993);
     $rows = state([['id' => 1, 'v' => 9007199254740993], ['id' => 2, 'v' => 5]]);
+    $c = state(0);
     return <div>
         <p class="big">{$big}</p>
+        <p class="other">{$c}</p>
         <ul class="nums">{array_map(fn($r) => <li key={$r['id']}><b>{$r['v']}</b></li>, $rows)}</ul>
+    </div>;
+}
+
+// Text that mixes several values with text, in a block: the server writes it as one text node, the browser has a
+// text node per value and per piece of text between them. ul.map has rows of a compiled template (rebuilt on
+// hydration), div.vn rows the browser matches as elements, div.tplc a template in a condition.
+function BlocksMixedText(): mixed
+{
+    $whole = state(2.0);
+    $big = state(9007199254740993);
+    $n = state(0);
+    $empty = state('');
+    $on = state(true);
+    $rows = state([['id' => 1, 'a' => 9007199254740993, 'b' => 'x'], ['id' => 2, 'a' => 5, 'b' => 'y'], ['id' => 3, 'a' => 2.0, 'b' => 'z']]);
+    return <div>
+        <p class="cond">{$on ? <b>{$whole} {$big}</b> : null}</p>
+        <p class="pair">{$on ? <b>{$n}{$n}</b> : null}</p>
+        <p class="slash">{$on ? <b>{$whole}/{$big}</b> : null}</p>
+        <p class="lone">{$on ? <b>{$n}</b> : null}</p>
+        <p class="lonebig">{$on ? <b>{$big}</b> : null}</p>
+        <p class="gap">{$on ? <b>{$empty}[{$empty}]{$big}</b> : null}</p>
+        <p class="none">{$on ? <>{$empty}{$empty}<i>i</i></> : null}</p>
+        <div class="tplc">{$on ? <section><b>{$whole} {$big}</b><i>{$n}</i></section> : null}</div>
+        <ul class="map">{array_map(fn($r) => <li key={$r['id']}><b>{$r['a']} {$r['b']}</b><button>x</button></li>, $rows)}</ul>
+        <div class="vn">{$on ? <ol><input class="head" />{array_map(fn($r) => <li key={$r['id']}><b>{$r['a']} {$r['b']}</b><input value={$r['b']} /></li>, $rows)}</ol> : null}</div>
     </div>;
 }
 
@@ -349,6 +376,60 @@ PHP;
                     assert.strictEqual(errors.length, 0);
                     JS,
             ],
+            // A text binding outside blocks: the server's text it kept on load stays through updates that don't change it
+            'stale text binding brought up to date' => [
+                'component' => 'BlocksNumbers',
+                'html' => static fn (string $html): string => preg_replace('~(<p class="big"><!--pe:t:\d+-->)9007199254740993~', '$1old', $html),
+                'js' => <<<'JS'
+                    assert.strictEqual($('p[class="big"]').textContent, 'old', 'hydration leaves a text binding alone');
+                    S.c = 1;
+                    await settle();
+                    assert.strictEqual($('p[class="big"]').textContent, '9007199254740992', 'text that is not the same number is brought up to date');
+                    assert.strictEqual(errors.length, 0);
+                    JS,
+            ],
+            'text binding keeps a number written with 15 digits' => [
+                'component' => 'BlocksNumbers',
+                'html' => static fn (string $html): string => preg_replace('~(<p class="big"><!--pe:t:\d+-->)9007199254740993~', '${1}9.00719925474099e+15', $html),
+                'js' => <<<'JS'
+                    S.c = 1;
+                    await settle();
+                    assert.strictEqual($('p[class="big"]').textContent, '9.00719925474099e+15', 'the same number past 2^53, as a server that writes 15 digits wrote it');
+                    S.big = 7;
+                    await settle();
+                    assert.strictEqual($('p[class="big"]').textContent, '7');
+                    assert.strictEqual(errors.length, 0);
+                    JS,
+            ],
+            'text binding kept when asked' => [
+                'component' => 'BlocksNumbers',
+                'html' => static fn (string $html): string => preg_replace('~(<p class="big"><!--pe:t:\d+-->)9007199254740993~', '$1old', $html),
+                'runtime' => 'window.__lyn.keepServerText = true;',
+                'js' => <<<'JS'
+                    S.c = 1;
+                    await settle();
+                    assert.strictEqual($('p[class="other"]').textContent, '1');
+                    assert.strictEqual($('p[class="big"]').textContent, 'old', 'the server text stays while its value is the same');
+                    S.big = 7;
+                    await settle();
+                    assert.strictEqual($('p[class="big"]').textContent, '7');
+                    assert.strictEqual(errors.length, 0);
+                    JS,
+            ],
+            // Mixed text in a block: one server text node, several text vnodes (a server that writes 2.0 for 2, as Rails does)
+            'mixed text kept on hydration' => [
+                'component' => 'BlocksMixedText',
+                'html' => [self::class, 'mixedHtml'],
+                'before' => self::MIXED_BEFORE,
+                'js' => self::MIXED,
+            ],
+            'mixed text kept when asked' => [
+                'component' => 'BlocksMixedText',
+                'html' => [self::class, 'mixedHtml'],
+                'before' => self::MIXED_BEFORE,
+                'runtime' => 'window.__lyn.keepServerText = true;',
+                'js' => self::MIXED,
+            ],
             'focus kept when a keyed row moves' => ['component' => 'BlocksFocusMove', 'js' => self::FOCUS_MOVE],
             'focus kept' => [
                 'component' => 'BlocksStale',
@@ -465,12 +546,110 @@ PHP;
         const text = (sel) => $(sel).textContent;
         assert.strictEqual(text('p[class="big"]'), '9007199254740993', 'a block keeps the text the server wrote');
         assert.deepStrictEqual($('ul[class="nums"]').querySelectorAll('b').map((b) => b.textContent), ['9007199254740993', '5'], 'so do keyed rows');
+        S.c = 1;
+        await settle();
+        assert.strictEqual(text('p[class="other"]'), '1');
+        assert.strictEqual(text('p[class="big"]'), '9007199254740993', 'a text binding keeps it through an update that leaves its value alone');
         S.big = 7;
         S.rows = [{ id: 1, v: 8 }, { id: 2, v: 5 }];
         await settle();
         assert.strictEqual(text('p[class="big"]'), '7');
         assert.deepStrictEqual($('ul[class="nums"]').querySelectorAll('b').map((b) => b.textContent), ['8', '5']);
         assert.strictEqual(errors.length, 0);
+        JS;
+
+    /**
+     * BlocksMixedText's page as servers that write 2.0, 0.0 and 2^53 + 1 with 15 digits (Perl's
+     * 9.00719925474099e+15) would write it, with one row's text out of date and a big number with too few digits.
+     */
+    public static function mixedHtml(string $html): string
+    {
+        $html = str_replace(['<b>2 9007199254740993</b>', '<b>2/9007199254740993</b>', '<b>[]9007199254740993</b>', '<b>2 z</b>', '<b>5 y</b>'],
+            ['<b>2.0 9007199254740993</b>', '<b>2.0/9.00719925474099e+15</b>', '<b>[]9.00719925474099e+15</b>', '<b>2.0 z</b>', '<b>5 Y</b>'], $html);
+        $html = preg_replace('~(<p class="lonebig"><!--pe:b:\d+--><b>)9007199254740993(</b>)~', '${1}9.00719925474099e+15$2', $html);
+        $html = preg_replace('~(<div class="vn">.*?)<b>9007199254740993 x</b>~s', '$1<b>9.0071992547e+15 x</b>', $html);
+        return preg_replace('~(<p class="lone"><!--pe:b:\d+--><b>)0(</b>)~', '${1}0.0$2', $html);
+    }
+
+    private const MIXED_BEFORE = <<<'JS'
+        window.__serverI = $('p[class="none"]').querySelector('i');
+        JS;
+
+    private const MIXED = <<<'JS'
+        const b = (cls) => $('p[class="' + cls + '"]').querySelector('b');
+        const pieces = (el) => el.childNodes.filter((n) => n.nodeType === 3).map((n) => n.nodeValue);
+        const rows = (sel) => (sel === 'map' ? $('ul[class="map"]').children : $('div[class="vn"]').querySelector('ol').children.slice(1));
+        const rowTexts = (sel) => rows(sel).map((li) => li.querySelector('b').textContent);
+        // The first row's number: div.vn's server wrote it with too few digits to be the same number (kept only when asked)
+        const keepAll = window.__lyn.keepServerText === true;
+        const first = { map: '9007199254740993', vn: keepAll ? '9.0071992547e+15' : '9007199254740992' };
+        assert.deepStrictEqual(errors, []);
+        assert.deepStrictEqual(pieces(b('cond')), ['2.0', ' ', '9007199254740993'], 'one text node per value, each keeping the number the server wrote');
+        assert.deepStrictEqual(pieces(b('pair')), ['0', '0'], 'two values with nothing between them are not written twice');
+        assert.deepStrictEqual(pieces(b('slash')), ['2.0', '/', '9.00719925474099e+15'], 'a number past 2^53 the server wrote with 15 digits');
+        assert.deepStrictEqual(pieces(b('lone')), ['0.0'], 'a lone value keeps the number the server wrote');
+        assert.deepStrictEqual(pieces(b('lonebig')), ['9.00719925474099e+15']);
+        assert.deepStrictEqual(pieces(b('gap')), ['', '[', '', ']', '9.00719925474099e+15'], 'an empty value gets a node of its own');
+        const none = () => $('p[class="none"]');
+        assert.deepStrictEqual(pieces(none()), ['', ''], 'empty values the server wrote nothing for');
+        assert.strictEqual(none().querySelector('i'), window.__serverI, 'and the element after them is the server one');
+        const tplc = () => $('div[class="tplc"]').querySelector('b');
+        assert.deepStrictEqual(pieces(tplc()), ['2.0', ' ', '9007199254740993'], 'a template in a block keeps the numbers the server wrote');
+        for (const sel of ['map', 'vn']) {
+          assert.deepStrictEqual(rowTexts(sel), [first[sel] + ' x', '5 y', '2.0 z'], sel + ': rows keep the numbers the server wrote, text out of date is brought up to date');
+          assert.deepStrictEqual(pieces(rows(sel)[0].querySelector('b')), [first[sel], ' ', 'x'], sel);
+        }
+
+        // Later changes write the piece of their value, and only it
+        S.n = 1;
+        S.empty = 'e';
+        await settle();
+        assert.deepStrictEqual(pieces(b('pair')), ['1', '1']);
+        assert.deepStrictEqual(pieces(b('lone')), ['1']);
+        assert.deepStrictEqual(pieces(b('gap')), ['e', '[', 'e', ']', '9.00719925474099e+15']);
+        assert.deepStrictEqual(pieces(none()), ['e', 'e']);
+        assert.strictEqual(none().querySelector('i'), window.__serverI);
+        assert.strictEqual($('div[class="tplc"]').querySelector('i').textContent, '1');
+        S.whole = 3;
+        await settle();
+        assert.deepStrictEqual(pieces(b('cond')), ['3', ' ', '9007199254740993']);
+        assert.deepStrictEqual(pieces(b('slash')), ['3', '/', '9.00719925474099e+15']);
+        assert.deepStrictEqual(pieces(tplc()), ['3', ' ', '9007199254740993']);
+        S.big = 7;
+        await settle();
+        assert.strictEqual(b('cond').textContent, '3 7');
+        assert.strictEqual(b('slash').textContent, '3/7');
+        assert.strictEqual(b('gap').textContent, 'e[e]7');
+        assert.strictEqual(b('lonebig').textContent, '7');
+        assert.strictEqual(tplc().textContent, '3 7');
+        S.rows[0].b = 'w';
+        await settle();
+        for (const sel of ['map', 'vn']) assert.deepStrictEqual(rowTexts(sel), [first[sel] + ' w', '5 y', '2.0 z'], sel + ': a row patches the piece that changed');
+
+        // Keyed rows that move keep their nodes, their text and the focus
+        for (const sel of ['map', 'vn']) {
+          const input = rows(sel)[1].querySelector(sel === 'map' ? 'button' : 'input');
+          input.focus();
+          S.rows.reverse();
+          await settle();
+          assert.deepStrictEqual(rowTexts(sel), ['2.0 z', '5 y', first[sel] + ' w'], sel + ': reversed');
+          assert.strictEqual(document.activeElement, input, sel + ': the focused row keeps the focus');
+          S.rows.reverse();
+          await settle();
+        }
+        S.rows[2].a = 4;
+        await settle();
+        for (const sel of ['map', 'vn']) assert.deepStrictEqual(rowTexts(sel), [first[sel] + ' w', '5 y', '4 z'], sel);
+
+        // Rendered again: the browser's text
+        S.on = false;
+        await settle();
+        S.on = true;
+        await settle();
+        assert.deepStrictEqual(pieces(b('cond')), ['3', ' ', '7']);
+        assert.strictEqual(b('pair').textContent, '11');
+        assert.strictEqual(rowTexts('vn')[0], '9007199254740992 w');
+        assert.deepStrictEqual(errors, []);
         JS;
 
     private const FOCUS_MOVE = <<<'JS'
