@@ -93,6 +93,7 @@ All changes are backward compatible: new hooks are optional, and old call shapes
 - **`runtime/blocks.js`** (rails, python, perl, zig, lua):
   - **Isolation:** each block slot's patch is wrapped and reported as `updating block N`.
   - **`keepingFocus()`:** keyed patches (template rows and element rows) restore focus and caret after moving the focused row (PHP DC-07, Go DC-17).
+  - **Tag names:** `__pe.h` never makes a `<script>` (any case, in SVG too, `svg:script` included) or a `<base>`, and nothing for a tag that isn't a name (not a string, empty, `#...`). Such a vnode renders nothing, and the first time per component and name it is reported as `<Name> rendering <tag>`. A template (`__pe.t`) that holds one gets an inert `<template>` in its place, which keeps the paths of its parts. Compiled PHP markup always names its tags in its source; this guards ports that might pass one from data. Other tags stay: `applyAttr()` already drops what could run in an `<iframe>`, `<object>` or `<embed>` (`srcdoc`, `on*`, unsafe URLs), and `<style>` text is CSS, which the server renders too. Tested in `BlocksTest` "tag names from data".
   - **`sameNumber()`:** hydration keeps the server's text where it differs only in how a number is written. `adoptList` copies that text into rebuilt template rows (decision 3, DC-03/DC-13). With `lyn.keepServerText`, any text is kept (`keepsServerText()`). Other text still gets corrected by default, because a page cached before a change must be brought up to date (`BlocksTest` "stale server html").
 - **`runtime/components.js`** (java, rails, python, perl, zig, cs, lua):
   - **Isolation:** `Instance.schedule` catches an update error and reports it with the component's name.
@@ -106,8 +107,11 @@ All changes are backward compatible: new hooks are optional, and old call shapes
     - **`loadScripts()`** loads the new page's body `<script src>` files that the document doesn't have yet. Each is loaded once (`nav.loaded`), with its nonce, in order, before the new components run. This fixes C# DC-05: a runtime module was missing after SPA navigation.
     - **`swapState()`** handles the state scripts of the islands that arrive in the new slot (their `data-pe-id`) when those scripts sit outside the slot, at the end of `<body>`: it drops this page's script with the same id and adds the new page's. This fixes Perl DC-05: an island picked up the previous page's state because ids `i1...` repeat. Islands outside the slot, and pages that keep state inside the slot (PHP's), are untouched.
   - **`navigate()`** awaits the swap and drops a stale one.
+  - **Each component script runs on its own** (decision 2), as on a first load. `runScript(code, where)` catches a throw from `lyn.evalScript`, and the window's `error` event while an added `<script>` runs (and calls `preventDefault()`, so the error is reported once, not also as uncaught). It reports with `lyn.report` as `<Name> navigating` (`hot reload` from hmr.js); the name is read from the script's one `lyn.guard("Name", ...)`, and left out when there are none or several. The scripts after it still run. Tested in `NavigationTest` ("broken scripts").
+  - `swapPage` passes `'navigating'` to it.
 - **`runtime/hmr.js`** (rails, python, perl, zig, cs):
   - **Handles a `poll` event on the stream** (close, then poll), sent by PHP's `/_lyn/hmr` when no `lyn-hmr` binary is in front (DC-24). Servers that answer with JSON still take the old `onerror` path.
+  - **A hot reload runs each component script on its own** (`runScript(code, 'hot reload')`; needs the `nav.js` above). One that throws is reported and the islands after it still get their code.
 - **`runtime/php.js`** is the PHP port's own (no other port copies it). Changes:
   - `str_pad` in bytes.
   - `trim` ranges.

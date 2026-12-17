@@ -87,6 +87,7 @@ final class NavigationTest
         }
         try {
             $this->otherServers($node);
+            $this->brokenScripts($node);
             $this->navigation($node);
             $dir = $this->hotReload($node);
             $this->hotReloadWithoutSpa($node, $dir);
@@ -640,6 +641,140 @@ final class NavigationTest
             assert.strictEqual(good.__peState.n, 1, 'the island after them works');
             JS, $pages);
         self::runNode($node, $script, 'other servers');
+    }
+
+    /**
+     * A page whose components' code is three scripts (as while debugging), the middle one broken: after a navigation
+     * and after a hot reload, the scripts after it still run, so the islands after it work (decision 2). The broken
+     * one is reported once, with its component when its script names one. Navigation runs the scripts through
+     * lyn.evalScript, then as a browser runs an added <script> (its error goes to the window's "error" event).
+     */
+    private function brokenScripts(string $node): void
+    {
+        $html = ['status' => 200, 'headers' => ['Content-Type' => 'text/html; charset=utf-8']];
+        $page = static function (string $head, string $runtime, string $islands, string $scripts, string $state): string {
+            return '<!DOCTYPE html><html><head><meta name="lyn-navigation" content="spa"><meta name="lyn-layouts" content="">'
+                . '<meta name="lyn-version" content="1">' . $head . '<title>T</title></head>'
+                . '<body><a href="/">Home</a> <a href="/eval">Eval</a> <a href="/browser">Browser</a>'
+                . '<lyn-slot data-pe-slot="">' . $islands . '</lyn-slot>' . $runtime . $scripts . $state . '</body></html>';
+        };
+        // Islands First, Broken and Third (their names ending in $suffix); Broken's script throws ($broken)
+        $three = static function (string $suffix, string $broken): array {
+            $islands = '';
+            $scripts = '';
+            $state = '';
+            foreach (['First', 'Broken', 'Third'] as $i => $name) {
+                $id = 'i' . ($i + 1);
+                $islands .= '<div data-pe-id="' . $id . '" data-pe-comp="' . $name . $suffix . '"><button data-pe-e="0">0</button></div>';
+                $scripts .= '<script data-lyn-components>' . ($name === 'Broken' ? $broken
+                    : '__lyn.guard("' . $name . $suffix . '", () => { __lyn.register("' . $name . $suffix
+                        . '", { events: [{ el: 0, event: "click", fn: (s) => { s.n++; } }], texts: {} }); });') . '</script>';
+                $state .= '<script type="application/json" data-pe-state="' . $id . '">{"state":{"n":0},"props":{}}</script>';
+            }
+            return [$islands, $scripts, $state];
+        };
+        $nav = '<script data-lyn-runtime src="/lyn.js"></script><script data-lyn-runtime src="/lyn.js?part=nav"></script>';
+        // A component's code that doesn't parse (it never gets to lyn.guard(), which would catch a throw inside it)
+        $syntaxError = static fn (string $suffix): string => '__lyn.guard("Broken' . $suffix . '", () => { __lyn.register("Broken' . $suffix . '", { ) });';
+        $pages = [
+            '/' => $html + ['body' => $page('', $nav, '<p>home</p>', '', '')],
+            '/eval' => $html + ['body' => $page('', $nav, ...$three('E', $syntaxError('E')))],
+            '/browser' => $html + ['body' => $page('', $nav, ...$three('B', $syntaxError('B')))],
+        ];
+        $script = $this->scenario(<<<'JS'
+            const island = (comp) => b.$('[data-pe-comp="' + comp + '"]');
+            const works = (comp) => {
+              const el = island(comp);
+              el.querySelector('button').dispatchEvent({ type: 'click' });
+              return !!el.__peState && el.__peState.n === 1;
+            };
+            const failures = () => b.errors.map((e) => e.component + ': ' + e.where + ': ' + e.error.name);
+
+            // Through lyn.evalScript (the fake browser's eval)
+            link('Eval').dispatchEvent({ type: 'click' });
+            await settle(30);
+            assert.deepStrictEqual(b.fullLoads, [], 'swapped in place');
+            assert.strictEqual(location.pathname, '/eval');
+            assert.deepStrictEqual(failures(), ['BrokenE: navigating: SyntaxError'], 'the broken script is reported once, with its component');
+            assert.ok(works('FirstE'), 'the island before it works');
+            assert.ok(works('ThirdE'), 'the island after it works');
+            assert.strictEqual(island('BrokenE').__peState, undefined, 'the broken one stays static');
+
+            // As a browser runs an added <script>: its error isn't thrown to the code that added it, but fired on the window
+            window.__lyn.evalScript = null;
+            const windowListeners = new Map();
+            const addEventListener = global.addEventListener;
+            global.addEventListener = (type, fn) => {
+              if (type === 'error') windowListeners.set(fn, true);
+              else addEventListener(type, fn);
+            };
+            global.removeEventListener = (type, fn) => { if (type === 'error') windowListeners.delete(fn); };
+            const appendChild = document.body.appendChild;
+            const prevented = [];
+            document.body.appendChild = function (node) {
+              const out = appendChild.call(this, node);
+              if (node.tagName === 'SCRIPT' && !node.hasAttribute('type')) { // (not the islands' state)
+                try {
+                  (0, eval)(node.textContent);
+                } catch (error) {
+                  const event = { type: 'error', error, message: String(error), defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+                  for (const fn of [...windowListeners.keys()]) fn(event);
+                  prevented.push(event.defaultPrevented);
+                }
+              }
+              return out;
+            };
+            b.errors.length = 0;
+            link('Browser').dispatchEvent({ type: 'click' });
+            await settle(30);
+            assert.strictEqual(location.pathname, '/browser');
+            assert.deepStrictEqual(failures(), ['BrokenB: navigating: SyntaxError'], 'reported once, from the error event');
+            assert.deepStrictEqual(prevented, [true], 'and not also left to the browser as uncaught');
+            assert.strictEqual(windowListeners.size, 0, 'the listener is gone once the script ran');
+            assert.ok(works('FirstB'), 'the island before it works');
+            assert.ok(works('ThirdB'), 'the island after it works');
+            // An error event without an error (a script from elsewhere, its details hidden) is reported too
+            document.body.appendChild = function (node) {
+              const out = appendChild.call(this, node);
+              if (node.tagName === 'SCRIPT' && !node.hasAttribute('type')) {
+                for (const fn of [...windowListeners.keys()]) fn({ type: 'error', message: 'Script error.' });
+              }
+              return out;
+            };
+            b.errors.length = 0;
+            link('Eval').dispatchEvent({ type: 'click' });
+            await settle(30);
+            assert.deepStrictEqual(b.errors.map((e) => e.component + ': ' + e.error.message), ['FirstE: Script error.', 'BrokenE: Script error.', 'ThirdE: Script error.']);
+            JS, $pages);
+        self::runNode($node, $script, 'broken scripts');
+
+        // Hot reloading: the edited page's code has a script that throws, ahead of a new island's
+        $hmr = '<meta name="lyn-hmr" content="/_lyn/hmr">';
+        $runtime = $nav . '<script data-lyn-runtime src="/lyn.js?part=hmr"></script>';
+        $throws = 'window.__brokenRuns = (window.__brokenRuns || 0) + 1; throw new Error("broken");';
+        $pages = [
+            '/' => $html + ['body' => $page($hmr, $runtime, ...$three('H', '/* fine for now */'))],
+            'edited' => $html + ['body' => $page($hmr, $runtime, ...$three('Hot', $throws))],
+            '/_lyn/hmr' => ['status' => 200, 'headers' => ['Content-Type' => 'application/json'], 'body' => '{"code":"a","css":"a"}'],
+        ];
+        $script = $this->scenario(<<<'JS'
+            assert.strictEqual(window.__lyn.hmrMode(), 'poll');
+            await settle(10);
+            window.__lyn.hmrInterval = 1e9;
+            assert.deepStrictEqual(b.errors, []);
+            pages['/'] = pages['edited'];
+            pages['/_lyn/hmr'].body = '{"code":"b","css":"a"}';
+            assert.strictEqual(await window.__lyn.hmrCheck(), 'code');
+            assert.strictEqual(window.__brokenRuns, 1);
+            assert.deepStrictEqual(b.errors.map((e) => e.component + ': ' + e.where + ': ' + e.error.message), ['null: hot reload: broken'], 'reported once');
+            for (const comp of ['FirstHot', 'ThirdHot']) {
+              const el = b.$('[data-pe-comp="' + comp + '"]');
+              el.querySelector('button').dispatchEvent({ type: 'click' });
+              assert.strictEqual(el.__peState && el.__peState.n, 1, comp + ' works');
+            }
+            assert.strictEqual(b.$('[data-pe-comp="BrokenHot"]').__peState, undefined);
+            JS, $pages);
+        self::runNode($node, $script, 'broken scripts, hot reload');
     }
 
     /** A Node script showing $pages['/'] in the fake browser, then running $body (with await) on it. */

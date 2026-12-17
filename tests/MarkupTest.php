@@ -36,6 +36,11 @@ final class MarkupTest
         // What code compiled by earlier versions calls
         Assert::same('<br class="x">', (string) Html::element('br', ['key' => 1, 'className' => 'x'], 'ignored'));
         Assert::same('a&amp;<i>b</i>', (string) Html::fragment('a&', new RawHtml('<i>b</i>'), null));
+        // Compiled markup passes the tag names written in its source; anything else as a tag name would be markup
+        Assert::same('<my-el_2 a="1"></my-el_2>', (string) Html::element('my-el_2', ['a' => 1]));
+        foreach (['img src=x onerror=alert(1)', 'p><script>alert(1)</script', '', '1p', "p\n", '#node', 'svg:script'] as $tag) {
+            Assert::throws(static fn () => Html::element($tag, [], 'x'), 'Not a tag name', 'tag ' . json_encode($tag));
+        }
 
         $stringable = new class () {
             public function __toString(): string
