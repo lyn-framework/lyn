@@ -59,7 +59,7 @@ final class Hmr
     public function fingerprint(): array
     {
         $cacheFile = $this->hashCacheFile();
-        $cached = is_file($cacheFile) ? json_decode((string) @file_get_contents($cacheFile), true) : null;
+        $cached = $cacheFile !== null && is_file($cacheFile) ? json_decode((string) @file_get_contents($cacheFile), true) : null;
         $this->hashes = is_array($cached) ? $cached : [];
         $this->hashesChanged = false;
         $code = [];
@@ -84,7 +84,7 @@ final class Hmr
             $this->scan($this->publicDir, ['css'], $css);
         }
 
-        if ($this->hashesChanged) {
+        if ($this->hashesChanged && $cacheFile !== null) {
             $this->saveHashes($cacheFile);
         }
 
@@ -165,11 +165,15 @@ final class Hmr
         return "{$path}:{$mtime}:{$size}:{$hash}";
     }
 
-    private function hashCacheFile(): string
+    private function hashCacheFile(): ?string
     {
         $roots = $this->source instanceof Project ? array_keys($this->source->sources()) : [$this->source];
         $key = hash('xxh3', implode("\n", [...$roots, ...$this->templateDirs, (string) $this->publicDir]));
-        return sys_get_temp_dir() . DIRECTORY_SEPARATOR . "lyn-hmr-{$key}.json";
+        try {
+            return \Lyn\Runtime\PrivateDir::temp('hmr') . DIRECTORY_SEPARATOR . "{$key}.json";
+        } catch (\RuntimeException) {
+            return null; // without the cache every file is hashed again, which is only slower
+        }
     }
 
     private function saveHashes(string $file): void

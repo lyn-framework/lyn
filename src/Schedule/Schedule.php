@@ -68,7 +68,7 @@ final class Schedule
     /**
      * Executes every task due at `$at`, honoring `withoutOverlapping()` locks.
      *
-     * The locks are `flock()` locks on files in `$lockDir` (default: the system temp dir), held while the task
+     * The locks are `flock()` locks on files in `$lockDir` (default: a folder of this user's in the system temp dir), held while the task
      * runs and released by the OS if the process dies, so a crash never leaves a stale lock behind. They only
      * stop overlaps between schedulers on the same host sharing that directory: with several hosts, run the
      * scheduler on one of them, or point `$lockDir` at a shared filesystem whose `flock()` works across hosts.
@@ -78,12 +78,13 @@ final class Schedule
     public static function runDue(?DateTimeInterface $at = null, ?string $lockDir = null): array
     {
         $results = [];
-        $dir = $lockDir ?? self::$lockDir ?? (sys_get_temp_dir() . '/lyn-schedule-locks');
+        $dir = $lockDir ?? self::$lockDir;
 
         foreach (self::due($at) as $task) {
             $lock = null;
             if ($task->preventOverlap) {
                 try {
+                    $dir ??= \Lyn\Runtime\PrivateDir::temp('schedule-locks');
                     $lock = self::acquireLock($dir, $task->name);
                 } catch (RuntimeException $e) {
                     $results[] = [

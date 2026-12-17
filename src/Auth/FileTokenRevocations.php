@@ -14,10 +14,10 @@ final class FileTokenRevocations implements TokenRevocations
 {
     private readonly string $dir;
 
-    /** @param string|null $dir default: a folder in the system temp directory */
+    /** @param string|null $dir default: a folder of this user's in the system temp directory */
     public function __construct(?string $dir = null)
     {
-        $this->dir = rtrim($dir ?? sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lyn-token-revocations', '/\\');
+        $this->dir = rtrim($dir ?? \Lyn\Runtime\PrivateDir::temp('token-revocations'), '/\\');
     }
 
     public function put(string $key, int $value, int $until): void

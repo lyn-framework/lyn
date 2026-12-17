@@ -57,7 +57,7 @@ final class RateLimiter
         if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
             return null;
         }
-        $dir = self::$defaultDir ?? sys_get_temp_dir() . '/lyn-ratelimit-'
+        $dir = self::$defaultDir ?? \Lyn\Runtime\PrivateDir::temp('ratelimit') . '/'
             . substr(hash('sha256', (string) ($_SERVER['DOCUMENT_ROOT'] ?? getcwd())), 0, 16);
         if (!is_dir($dir)) {
             // Only this user: in a shared temp folder, another account could otherwise reset or fill the counts
@@ -210,17 +210,19 @@ final class RateLimiter
             if (!is_file($file)) {
                 return null;
             }
-            $raw = @file_get_contents($file);
-            if ($raw === false) {
+            // Under a shared lock: a hit being recorded empties the file first, and an empty one reads as no hits at all
+            $fp = @fopen($file, 'rb');
+            if ($fp === false) {
                 return null;
             }
-            $data = json_decode($raw, true);
+            flock($fp, LOCK_SH);
+            $data = json_decode((string) stream_get_contents($fp), true);
+            fclose($fp);
             if (!is_array($data) || !isset($data['hits'], $data['resetAt'])) {
                 return null;
             }
             if ((int) $data['resetAt'] <= $now) {
-                @unlink($file);
-                return null;
+                return null; // (removeExpired() deletes it: by now the file may hold a new window's count)
             }
             return ['hits' => (int) $data['hits'], 'resetAt' => (int) $data['resetAt']];
         }
@@ -256,12 +258,8 @@ final class RateLimiter
             self::removeExpired($now);
         }
         $file = self::bucketFile($key);
-        $fp = fopen($file, 'c+b');
-        if ($fp === false) {
-            throw new \RuntimeException("Could not open rate-limit bucket: {$file}");
-        }
+        $fp = self::openLocked($file);
         try {
-            flock($fp, LOCK_EX);
             $raw = stream_get_contents($fp);
             $bucket = null;
             if (is_string($raw) && $raw !== '') {
@@ -282,14 +280,49 @@ final class RateLimiter
         }
     }
 
+    /**
+     * Opens a bucket and locks it. While this waited for the lock the file may have been deleted (clear(), an ended
+     * window): a hit written to the old one would be lost, so then it starts over with the file that has the name now.
+     *
+     * @return resource
+     */
+    private static function openLocked(string $file)
+    {
+        for ($try = 0; $try < 100; $try++) {
+            $fp = fopen($file, 'c+b');
+            if ($fp === false || !flock($fp, LOCK_EX)) {
+                break;
+            }
+            if (DIRECTORY_SEPARATOR === '\\') {
+                return $fp; // Windows doesn't delete a file that is open
+            }
+            clearstatcache(true, $file);
+            $named = @stat($file);
+            $open = fstat($fp);
+            if ($named !== false && $open !== false && $named['ino'] === $open['ino'] && $named['dev'] === $open['dev']) {
+                return $fp;
+            }
+            fclose($fp);
+        }
+        throw new \RuntimeException("Could not open rate-limit bucket: {$file}");
+    }
+
     /** Deletes buckets whose window has ended, now and then: one file per visitor would otherwise pile up. */
     private static function removeExpired(int $now): void
     {
         foreach (glob(rtrim((string) self::directory(), '/\\') . DIRECTORY_SEPARATOR . 'rl_*.json') ?: [] as $file) {
-            $data = json_decode((string) @file_get_contents($file), true);
-            if (!is_array($data) || (int) ($data['resetAt'] ?? 0) <= $now) {
-                @unlink($file);
+            // Read and deleted under its lock: one that is locked now is in use, and may be empty for a moment
+            $fp = @fopen($file, 'rb');
+            if ($fp === false) {
+                continue;
             }
+            if (flock($fp, LOCK_EX | LOCK_NB)) {
+                $data = json_decode((string) stream_get_contents($fp), true);
+                if (!is_array($data) || (int) ($data['resetAt'] ?? 0) <= $now) {
+                    @unlink($file);
+                }
+            }
+            fclose($fp);
         }
     }
 

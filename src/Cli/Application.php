@@ -250,7 +250,7 @@ final class Application
         }
 
         $frameworkRoot = dirname(__DIR__, 2);
-        $routerPath = sys_get_temp_dir() . '/lyn_dev_router_' . getmypid() . '.php';
+        $routerPath = \Lyn\Runtime\PrivateDir::temp('dev') . '/router_' . getmypid() . '.php';
         $docRoot = null;
 
         if ($project !== null && ($project->routes()->all() !== [] || $project->routes()->endpoints() !== [])) {
@@ -621,7 +621,7 @@ PHP,
             if (is_file($dir . '/lyn.json')) {
                 return $this->openConfig($dir . '/lyn.json');
             }
-            $cache = sys_get_temp_dir() . '/lyn-cache-' . substr(sha1($dir), 0, 12);
+            $cache = \Lyn\Runtime\PrivateDir::temp('cache') . '/' . substr(sha1($dir), 0, 12);
             $project = new Project([$dir], $cache, (string) getcwd());
             $code = 'new \Lyn\Project([' . var_export($dir, true) . '], ' . var_export($cache, true) . ', ' . var_export((string) getcwd(), true) . ')';
             return [$project, null, $code];
