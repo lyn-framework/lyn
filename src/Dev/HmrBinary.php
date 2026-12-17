@@ -158,6 +158,10 @@ final class HmrBinary
      */
     public static function run(array $command): int
     {
+        $hosts = \Lyn\Config\Env::get('LYN_STUDIO_HOSTS');
+        if (is_string($hosts) && $hosts !== '' && getenv('LYN_STUDIO_HOSTS') === false) {
+            putenv('LYN_STUDIO_HOSTS=' . $hosts); // from .env: the binary refuses other Host names, and can't read it
+        }
         $process = null;
         if (function_exists('pcntl_signal') && function_exists('pcntl_async_signals')) {
             // Ctrl+C (SIGINT) already reaches the whole terminal group; a SIGTERM to this process alone (a

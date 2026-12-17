@@ -116,7 +116,7 @@ func TestStreamAndProxy(t *testing.T) {
 	defer php.Close()
 	target, _ := url.Parse(php.URL)
 
-	hub := NewHub(Fingerprint{Code: "c1", CSS: "s1"}, false)
+	hub := NewHub(Fingerprint{Code: "c1", CSS: "s1"}, false, NewAccess("127.0.0.1:0", nil))
 	mux := http.NewServeMux()
 	mux.Handle("/_lyn/hmr", hub)
 	mux.Handle("/", proxy(target))
@@ -222,18 +222,66 @@ func hubClients(h *Hub) int {
 	return len(h.clients)
 }
 
-func TestSidecarAllowsOtherOrigins(t *testing.T) {
-	hub := NewHub(Fingerprint{Code: "c", CSS: "s"}, true)
-	rec := httptest.NewRecorder()
-	hub.ServeHTTP(rec, httptest.NewRequest("GET", "/_lyn/hmr", nil))
-	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatal("CORS header missing")
+func ask(hub *Hub, host string, headers ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", "/_lyn/hmr", nil)
+	r.Host = host
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
 	}
-	rec = httptest.NewRecorder()
-	hub.ServeHTTP(rec, httptest.NewRequest("POST", "/_lyn/hmr", nil))
+	rec := httptest.NewRecorder()
+	hub.ServeHTTP(rec, r)
+	return rec
+}
+
+func TestSidecarAllowsLocalOrigins(t *testing.T) {
+	hub := NewHub(Fingerprint{Code: "c", CSS: "s"}, true, NewAccess("127.0.0.1:8080", []string{"https://dev.example.com/"}))
+	for _, origin := range []string{"http://localhost:8000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://shop.test", "https://dev.example.com"} {
+		rec := ask(hub, "127.0.0.1:8080", "Origin", origin)
+		if rec.Code != 200 || rec.Header().Get("Access-Control-Allow-Origin") != origin || rec.Header().Get("Vary") != "Origin" {
+			t.Fatalf("%s: %d %v", origin, rec.Code, rec.Header())
+		}
+	}
+	for _, origin := range []string{"https://evil.example", "null", "http://localhost.evil.example", "http://192.168.1.5"} {
+		rec := ask(hub, "127.0.0.1:8080", "Origin", origin)
+		if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("%s may read the stream: %d %v", origin, rec.Code, rec.Header())
+		}
+	}
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/_lyn/hmr", nil)
+	r.Host = "localhost"
+	hub.ServeHTTP(rec, r)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST answered %d", rec.Code)
 	}
+}
+
+func TestStreamRefusesOtherSites(t *testing.T) {
+	t.Setenv("LYN_STUDIO_HOSTS", "dev.example.com, other.example")
+	hub := NewHub(Fingerprint{Code: "c", CSS: "s"}, false, NewAccess("my-mac.local:8080", nil))
+	for _, host := range []string{"localhost:8080", "127.0.0.1:8080", "[::1]:8080", "192.168.1.5:8080", "app.localhost", "my-mac.local:8080", "dev.example.com"} {
+		if rec := ask(hub, host, "Origin", "http://"+host, "Sec-Fetch-Site", "same-origin"); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", host, rec.Code, rec.Body)
+		}
+	}
+	if rec := ask(hub, "rebind.evil.example:8080"); rec.Code != http.StatusForbidden {
+		t.Fatalf("a rebinding host got %d", rec.Code)
+	}
+	if rec := ask(hub, "localhost:8080", "Sec-Fetch-Site", "cross-site"); rec.Code != http.StatusForbidden {
+		t.Fatalf("another site got %d", rec.Code)
+	}
+}
+
+func TestStreamsAreLimited(t *testing.T) {
+	old := MaxClients
+	MaxClients = 1
+	defer func() { MaxClients = old }()
+	hub := NewHub(Fingerprint{Code: "c", CSS: "s"}, false, NewAccess("127.0.0.1:8080", nil))
+	ch, _ := hub.subscribe()
+	if rec := ask(hub, "localhost:8080", "Accept", "text/event-stream"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("one stream too many got %d", rec.Code)
+	}
+	hub.unsubscribe(ch)
 }
 
 func TestWatchLoopPublishesOnce(t *testing.T) {
