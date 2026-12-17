@@ -133,6 +133,7 @@ final class ComponentAnalyzer
      *         params: list<array{name: string, type: string, optional: bool, nullable: bool, variadic: bool, byRef: bool}>,
      *         paramNames: list<string>, body: string, startOffset: int, endOffset: int, nameOffset: int,
      *         bodyStartOffset: int, bodyEndOffset: int, paramsOffset: int,
+     *         guards: list<array{name: string, args: string, offset: int}>,
      *     }>,
      * }
      */
@@ -157,6 +158,7 @@ final class ComponentAnalyzer
         $braceDepth = 0;
         $inClassScopeDepth = null;
         $pendingRoute = null;
+        $pendingGuards = [];
 
         for ($i = 0; $i < $count; $i++) {
             $tok = $tokens[$i];
@@ -184,6 +186,7 @@ final class ComponentAnalyzer
                 if ($prev !== T_DOUBLE_COLON && $prev !== T_NEW) {
                     $inClassScopeDepth = $braceDepth + 1;
                     $pendingRoute = null;
+                    $pendingGuards = [];
                 }
                 continue;
             }
@@ -200,6 +203,7 @@ final class ComponentAnalyzer
                 if ($route !== null) {
                     $pendingRoute = $route;
                 }
+                array_push($pendingGuards, ...$this->guardsIn($tokens, $offsets, $i, $end ?? $count - 1, $namespace, $namespaceImports));
                 $i = $end ?? $count;
                 continue;
             }
@@ -269,8 +273,11 @@ final class ComponentAnalyzer
                 throw new CompileError("'{$word}' is a reserved word in PHP, so it can't name a function{$hint}", ($this->toSource)($offsets[$nameIdx]));
             }
             if ($nameIdx === null || !is_array($tokens[$nameIdx]) || $tokens[$nameIdx][0] !== T_STRING) {
+                $pendingGuards = [];
                 continue; // closure
             }
+            $guards = $pendingGuards;
+            $pendingGuards = [];
             $fnName = $tokens[$nameIdx][1];
             $imported = $functionImports[strtolower($fnName)] ?? null;
             if ($imported !== null) {
@@ -340,7 +347,13 @@ final class ComponentAnalyzer
                 'bodyEndOffset' => $bodyEndOffset,
                 'paramsOffset' => $paramsStartOffset,
                 'route' => $route,
+                'guards' => $guards,
             ];
+            for ($k = $parenStartIdx + 1; $k < $bodyCloseIdx; $k++) {
+                if (is_array($tokens[$k]) && $tokens[$k][0] === T_ATTRIBUTE) {
+                    $k = $this->checkInnerAttribute($tokens, $offsets, $k, $k < $parenEndIdx, $namespace, $namespaceImports);
+                }
+            }
             if ($route !== null) {
                 $this->checkRouteParams($route, $fnName, $params);
             }
@@ -372,6 +385,124 @@ final class ComponentAnalyzer
             }
         }
         return null;
+    }
+
+    /** Attributes Lyn acts on when a function is called or rendered: leaving one out must never go unnoticed. */
+    private const GUARDS = ['auth' => 'Auth', 'permission' => 'Permission', 'ratelimit' => 'RateLimit', 'middleware' => 'Middleware', 'service' => 'Service'];
+
+    /**
+     * The guards (#[Auth], #[Permission], #[RateLimit], #[Middleware], #[Service]) in the attribute group at
+     * tokens $start to $end. PHP ignores an attribute whose class doesn't exist, so a guard that is misspelled or
+     * not imported would leave its function open to everyone: that is an error here.
+     *
+     * @param array<string, string> $imports lowercase alias => fully qualified class or namespace
+     * @return list<array{name: string, args: string, offset: int}>
+     */
+    private function guardsIn(array $tokens, array $offsets, int $start, int $end, string $namespace, array $imports): array
+    {
+        $guards = [];
+        $depth = 0;
+        $expectName = true;
+        for ($i = $start + 1; $i < $end; $i++) {
+            $tok = $tokens[$i];
+            if (in_array($tok, ['(', '[', '{'], true) || (is_array($tok) && in_array($tok[0], [T_ATTRIBUTE, T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], true))) {
+                $depth++;
+            } elseif (in_array($tok, [')', ']', '}'], true)) {
+                $depth--;
+            } elseif ($tok === ',' && $depth === 0) {
+                $expectName = true;
+            } elseif ($expectName && is_array($tok) && in_array($tok[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE], true)) {
+                $expectName = false;
+                $where = ($this->toSource)($offsets[$i]);
+                $name = $this->guardName($tok[1], $namespace, $imports, $where);
+                if ($name !== null) {
+                    $open = $this->nextSignificantIndex($tokens, $i + 1);
+                    $close = $open !== null && $tokens[$open] === '(' ? $this->findMatching($tokens, $open, '(', ')') : null;
+                    $args = '';
+                    for ($k = $open + 1; $close !== null && $k < $close; $k++) {
+                        $args .= is_array($tokens[$k]) ? $tokens[$k][1] : $tokens[$k];
+                    }
+                    $guards[] = ['name' => $name, 'args' => trim($args), 'offset' => $where];
+                }
+            }
+        }
+        return $guards;
+    }
+
+    /**
+     * The guard an attribute name as written in this file stands for, or null when it is another attribute.
+     *
+     * @param array<string, string> $imports
+     */
+    private function guardName(string $written, string $namespace, array $imports, int $offset): ?string
+    {
+        $parts = explode('\\', ltrim($written, '\\'));
+        $absolute = $written[0] === '\\';
+        $imported = false;
+        if ($absolute) {
+            $class = implode('\\', $parts);
+        } elseif (strtolower($parts[0]) === 'namespace') {
+            $class = ltrim($namespace . '\\' . implode('\\', array_slice($parts, 1)), '\\');
+        } elseif (isset($imports[strtolower($parts[0])])) {
+            $imported = true;
+            $class = implode('\\', [$imports[strtolower($parts[0])], ...array_slice($parts, 1)]);
+        } else {
+            $class = ltrim($namespace . '\\' . $written, '\\');
+        }
+        $lower = strtolower($class);
+        $short = (string) end($parts);
+        if (str_starts_with($lower, 'lyn\\')) {
+            $guard = self::GUARDS[substr($lower, 4)] ?? null;
+            if ($guard !== null || class_exists($class)) {
+                return $guard;
+            }
+            if ($absolute || $imported) {
+                throw new CompileError("#[{$written}] is not an attribute of Lyn, and PHP ignores attributes it doesn't know" . self::guardHint($short), $offset);
+            }
+        }
+        $hint = self::guardHint($short);
+        if ($absolute || $imported || $hint === '' || class_exists($class)) {
+            return null; // (another library's, or the app's own)
+        }
+        throw new CompileError("#[{$written}] means \\{$class} here, which doesn't exist, so PHP would ignore it and leave the function unguarded{$hint}", $offset);
+    }
+
+    /** What to write instead of an attribute named $short, when it looks like one of Lyn's guards. */
+    private static function guardHint(string $short): string
+    {
+        $short = strtolower($short);
+        foreach (self::GUARDS as $lower => $name) {
+            $swapped = strlen($short) === strlen($lower) && count_chars($short, 3) === count_chars($lower, 3) && levenshtein($short, $lower) <= 2;
+            if ($short === $lower || levenshtein($short, $lower) === 1 || $swapped) {
+                return ". Add `use Lyn\\{$name};` at the top of the file and write #[{$name}]";
+            }
+        }
+        return '';
+    }
+
+    /**
+     * A guard on a parameter or on a closure inside a component does nothing: what the closure calls on the
+     * server is what needs it. Returns the index of the last token of the attribute group.
+     *
+     * @param array<string, string> $imports
+     */
+    private function checkInnerAttribute(array $tokens, array $offsets, int $start, bool $inParams, string $namespace, array $imports): int
+    {
+        $end = $this->findAttributeEnd($tokens, $start) ?? count($tokens) - 1;
+        $next = $this->nextSignificantIndex($tokens, $end + 1);
+        if ($next !== null && is_array($tokens[$next]) && $tokens[$next][0] === T_STATIC) {
+            $next = $this->nextSignificantIndex($tokens, $next + 1);
+        }
+        $closure = $next !== null && is_array($tokens[$next]) && ($tokens[$next][0] === T_FN
+            || ($tokens[$next][0] === T_FUNCTION && !is_array($tokens[$this->nextSignificantIndex($tokens, $next + 1) ?? $next])));
+        if ($inParams || $closure) {
+            $guard = $this->guardsIn($tokens, $offsets, $start, $end, $namespace, $imports)[0] ?? null;
+            if ($guard !== null) {
+                $on = $inParams ? 'a parameter' : 'a closure';
+                throw new CompileError("#[{$guard['name']}] on {$on} guards nothing. Put it on the function the browser calls, declared at the top level of a .lyn file", $guard['offset']);
+            }
+        }
+        return $end;
     }
 
     /**

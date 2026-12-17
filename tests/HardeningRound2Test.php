@@ -14,6 +14,7 @@ use Lyn\Http\App;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Live\Live;
+use Lyn\Lyn;
 use Lyn\Permissions;
 use Lyn\Runtime\ServerRegistry;
 use Lyn\Ui\RemoteRegistry;
@@ -493,6 +494,62 @@ final class HardeningRound2Test
         Assert::true($used < 5 * strlen($body), round($used / 1_048_576) . ' MB for a body of ' . round(strlen($body) / 1_048_576) . ' MB');
         [$fields] = Request::parseMultipart('multipart/form-data; boundary=b', "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--b--");
         Assert::same(['a' => 'v'], $fields);
+    }
+
+    /** Compiles a one-file app: $functions, then an App whose markup is $markup (state $s). */
+    private static function page(string $functions, string $markup): \Lyn\Compiler\CompiledFile
+    {
+        return Lyn::compileSource("<?php\nnamespace Hr2\\Guard;\nuse Lyn\\{Auth, Permission, RateLimit, Middleware, Service};\n{$functions}\n"
+            . "function App(): mixed { \$s = state('a'); return <div><button onClick={() => \$s = 'b'}>x</button>{$markup}</div>; }", 'App.lyn');
+    }
+
+    private function guardedFunctionsStayOnTheServer(): void
+    {
+        foreach (["Auth('admin')", "Permission('p.x')", 'RateLimit(max: 1)', "Middleware('M')", "Service('billing')", "Auth, RateLimit(max: 2)"] as $guard) {
+            $file = self::page("#[{$guard}]\nfunction price(string \$x): string { return 'TOPSECRET' . \$x; }", '<p>{price($s)}</p>');
+            Assert::notContains('TOPSECRET', $file->jsCode, "#[{$guard}]: the browser must not get the function");
+            Assert::contains('serverValue("Hr2\\\\Guard\\\\price"', $file->jsCode);
+        }
+        // Through a helper, the helper runs on the server as well
+        $file = self::page("#[Auth]\nfunction price(string \$x): string { return 'TOPSECRET' . \$x; }\nfunction label(string \$x): string { return 'L' . price(\$x); }", '<p>{label($s)}</p>');
+        Assert::notContains('TOPSECRET', $file->jsCode, 'nor through a helper');
+        Assert::throws(static fn () => self::page("#[Auth]\nfunction price(string \$x): string { return 'TOPSECRET' . \$x; }",
+            "<p>{implode(',', array_map('Hr2\\Guard\\price', [\$s]))}</p>"), 'runs on the server only');
+        // Without a guard it still runs in the browser
+        Assert::contains('OPEN', self::page("function price(string \$x): string { return 'OPEN' . \$x; }", '<p>{price($s)}</p>')->jsCode);
+    }
+
+    private function guardsThatPhpWouldIgnoreAreErrors(): void
+    {
+        $compile = static fn (string $head, string $params = 'string $x', string $body = 'return $x;') => Lyn::compileSource("<?php\nnamespace Hr2\\Typo;\n{$head}\nfunction save({$params}): mixed { {$body} }\n"
+            . "function App(): mixed { \$s = state('a'); return <button onClick={() => \$s = save(\$s)}>x</button>; }", 'App.lyn');
+        foreach (["#[Auth('admin')]", '#[Lyn\\Auht]', '#[\\Lyn\\Auht]', "#[Lyn\\Auth('admin')]", "use Lyn\\Auht;\n#[Auht]", '#[Permision("x")]', '#[rateLimit(max: 1)]', '#[\\Override, Middleware("M")]'] as $head) {
+            Assert::throws(static fn () => $compile($head), 'PHP');
+        }
+        Assert::throws(static fn () => $compile('use Lyn\\Auth;', '#[Auth] string $x'), 'on a parameter guards nothing');
+        Assert::throws(static fn () => $compile('use Lyn\\Auth;', 'string $x', '$f = #[Auth] static fn () => 1; return $f();'), 'on a closure guards nothing');
+        foreach (['#[\\Lyn\\Auth]', '#[\\Lyn\\auth]', "use Lyn;\n#[Lyn\\Auth]", "use Lyn\\Auth as Guard;\n#[Guard]", "use Acme\\Auth;\n#[Auth]", '#[\\Acme\\Service]', '#[Pure]', '#[\\Deprecated]'] as $head) {
+            Assert::contains('callServer', $compile($head)->jsCode);
+        }
+    }
+
+    private function guardedComponentsAreGuardedWhereverTheyShow(): void
+    {
+        $box = "function Box(): mixed { return <b>inside</b>; }";
+        $file = self::page("#[Permission('tasks.delete')]\n{$box}", "{\$s === 'b' ? <Box /> : null}");
+        Assert::contains('__pe.php.is_allowed("tasks.delete") ? __pe.c(', $file->jsCode);
+        Assert::notContains('is_allowed', self::page("#[Permission('tasks.delete', enforce: false)]\n{$box}", "{\$s === 'b' ? <Box /> : null}")->jsCode);
+        Assert::throws(static fn () => self::page("#[Auth]\n{$box}", "{\$s === 'b' ? <Box /> : null}"), "the browser can't check");
+
+        Auth::defineGate('admin', static fn (array $user): bool => $user['role'] === 'admin');
+        $show = static fn (): string => (string) \Lyn\Runtime\ComponentRegistry::render('Hr2\\GuardedBox');
+        \Lyn\Runtime\ComponentRegistry::register('Hr2\\GuardedBox', #[\Lyn\Auth('admin')] static fn (): string => 'inside');
+        Auth::logout();
+        Assert::notContains('inside', $show(), 'a guest sees nothing of it');
+        Auth::login(['id' => 1, 'role' => 'member']);
+        Assert::notContains('inside', $show(), 'nor does a user without the ability');
+        Auth::login(['id' => 2, 'role' => 'admin']);
+        Assert::contains('inside', $show());
     }
 
     /** H-52: a moved tag of an action can't run other code in the workflows, and none leaves its token behind */
