@@ -214,6 +214,11 @@ final class PhpEmitter
             throw new CompileError("<{$tag}> refers to the function {$symbol->fqn}(), which is not a component: component names start with a capital letter", $node->offset);
         }
 
+        $guard = $symbol->requestGuard();
+        if ($guard !== null) {
+            throw new CompileError("<{$tag}> has #[{$guard}], which runs for a page, a layout, an endpoint or a server function, not for a component inside a page. Put it on the page, or on the functions the component calls", $node->offset);
+        }
+
         $params = $symbol->params;
         if (count($params) === 1 && $params[0]['name'] === 'props') {
             return $symbol; // receives every prop as one array

@@ -87,6 +87,20 @@ final class ServerRegistry
         }
     }
 
+    /**
+     * Asks the guard of configure() whether $function may be called with $args.
+     *
+     * @internal
+     * @param array<int|string, mixed> $args
+     * @throws RpcError 403 when it may not
+     */
+    public static function checkGuard(string $function, array $args): void
+    {
+        if (self::$guard !== null && (self::$guard)($function, $args) === false) {
+            throw new RpcError('Forbidden', 403);
+        }
+    }
+
     public static function maxBodyBytes(): int
     {
         return self::$maxBodyBytes;
@@ -322,9 +336,7 @@ final class ServerRegistry
             // any case, so a guard checking for Admin\ must not be passed admin\...)
             $declared = self::$names[strtolower($name)] ?? \Lyn\Service\Mesh::canonicalName($name);
             try {
-                if (self::$guard !== null && (self::$guard)($declared, $args) === false) {
-                    return self::error(403, 'Forbidden');
-                }
+                self::checkGuard($declared, $args);
                 $result = \Lyn\Service\Mesh::call($remoteService, $declared, $args);
                 return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
             } catch (RpcError $e) {
@@ -345,9 +357,7 @@ final class ServerRegistry
         }
 
         try {
-            if (self::$guard !== null && (self::$guard)(self::$names[strtolower($name)], $args) === false) {
-                return self::error(403, 'Forbidden');
-            }
+            self::checkGuard(self::$names[strtolower($name)], $args);
             $result = self::invoke($name, $args);
         } catch (RpcError $e) {
             return self::rpcErrorResponse($e);

@@ -384,7 +384,10 @@ final class LaravelInProcessTest
         });
         $middleware->handle(new LaravelRequest('GET'), $who);
         \Lyn\Auth::reset();
-        Assert::same([1, null, 2, null], $seen, 'who each request was signed in as');
+        \Lyn\Auth::login(['id' => 3]); // while the worker starts, not by a visitor
+        $middleware->handle(new LaravelRequest('GET'), $who);
+        \Lyn\Auth::reset();
+        Assert::same([1, null, 2, null, null], $seen, 'who each request was signed in as');
 
         $res = $middleware->handle(new LaravelRequest('GET'), static fn () => new LaravelResponse($plain, 200, ['Content-Type' => 'text/html']));
         Assert::same($plain, $res->content);

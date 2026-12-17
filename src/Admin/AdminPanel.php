@@ -1010,6 +1010,9 @@ final class AdminPanel
 
         $t0 = hrtime(true);
         try {
+            if ($meta['kind'] !== 'endpoint') {
+                ServerRegistry::checkGuard($meta['fn'], is_array($payload['args'] ?? null) ? $payload['args'] : []);
+            }
             $result = Attributes::withRequest($request, static function () use ($ref, $callable, $label, $args, $request): mixed {
                 return Attributes::callForRpc(
                     $ref,

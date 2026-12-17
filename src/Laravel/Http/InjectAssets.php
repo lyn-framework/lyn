@@ -27,6 +27,7 @@ final class InjectAssets
     {
         $this->islands->reset();
         Auth::clearCache();
+        Session::endRequest(); // (nor for someone signed in while the worker started)
         try {
             $response = $next($request);
         } finally {

@@ -96,23 +96,13 @@ final class SourceUnit
                 $this->path,
                 $this->toSource($decl['nameOffset']),
                 $decl['params'],
-                $decl['body'] . self::guardMark($decl['guards']),
+                $decl['body'],
                 $decl['route']['path'] ?? null,
                 $decl['route']['method'] ?? null,
+                array_map(static fn (array $g): string => "{$g['name']}({$g['args']})", $decl['guards']),
             );
         }
         return $out;
-    }
-
-    /**
-     * What a declaration's guards add to its fingerprint: they decide whether its code may go to the browser,
-     * so files that use it are compiled again when they change.
-     *
-     * @param list<array{name: string, args: string, offset: int}> $guards
-     */
-    private static function guardMark(array $guards): string
-    {
-        return implode('', array_map(static fn (array $g): string => "\n#[{$g['name']}({$g['args']})]", $guards));
     }
 
     /**

@@ -496,6 +496,30 @@ final class HardeningRound2Test
         Assert::same(['a' => 'v'], $fields);
     }
 
+    /** A guard set for every server function covers calls from the Admin Console, also without a login of its own */
+    private function theGlobalGuardCoversTheConsole(): void
+    {
+        $panel = $this->admin();
+        $ran = 0;
+        \Lyn\Admin::register('wipe', static function (string $what = '') use (&$ran): string {
+            $ran++;
+            return 'done';
+        });
+        $asked = [];
+        ServerRegistry::configure(guard: static function (string $function, array $args) use (&$asked): bool {
+            $asked[] = [$function, $args];
+            return $args === ['what' => 'little'];
+        });
+        $call = static fn (string $what): Response => $panel->handle(new Request('POST', '/_lyn/admin/api/invoke', [],
+            ['X-Lyn-Admin' => '1', 'Host' => 'localhost', 'Content-Type' => 'application/json'],
+            (string) json_encode(['id' => 'registered:wipe', 'args' => ['what' => $what]]), [], '127.0.0.1'));
+        Assert::same(403, $call('everything')->status);
+        Assert::same([0, [['wipe', ['what' => 'everything']]]], [$ran, $asked]);
+        Assert::same(200, $call('little')->status);
+        Assert::same(1, $ran);
+        \Lyn\Admin::reset();
+    }
+
     /** Compiles a one-file app: $functions, then an App whose markup is $markup (state $s). */
     private static function page(string $functions, string $markup): \Lyn\Compiler\CompiledFile
     {
@@ -539,6 +563,11 @@ final class HardeningRound2Test
         $file = self::page("#[Permission('tasks.delete')]\n{$box}", "{\$s === 'b' ? <Box /> : null}");
         Assert::contains('__pe.php.is_allowed("tasks.delete") ? __pe.c(', $file->jsCode);
         Assert::notContains('is_allowed', self::page("#[Permission('tasks.delete', enforce: false)]\n{$box}", "{\$s === 'b' ? <Box /> : null}")->jsCode);
+        foreach (['RateLimit(max: 1)', "Middleware('M')", "Service('billing')"] as $guard) {
+            // These never ran for a component inside a page
+            Assert::throws(static fn () => self::page("#[{$guard}]\n{$box}", '<Box />'), 'not for a component inside a page');
+            Assert::throws(static fn () => self::page("#[{$guard}]\n{$box}", "{\$s === 'b' ? <Box /> : null}"), 'not for a component inside a page');
+        }
         Assert::throws(static fn () => self::page("#[Auth]\n{$box}", "{\$s === 'b' ? <Box /> : null}"), "the browser can't check");
 
         Auth::defineGate('admin', static fn (array $user): bool => $user['role'] === 'admin');
