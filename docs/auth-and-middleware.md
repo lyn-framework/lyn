@@ -142,6 +142,21 @@ Auth::revokeToken($payload['jti'], $payload['exp']);          // single use: ref
 which accounts exist. After a successful login it re-hashes the password when the stored hash was made with
 older settings (bcrypt, or a lower cost), so hashes move to Argon2id as users sign in.
 
+**A changed password signs the user out everywhere.** With the users table of `Auth::configure()`, a session remembers
+which password it was signed in with and ends when the stored hash changes. Sign in again where it was changed, so
+that session continues (with a new id), and revoke tokens if you issue them:
+
+```php
+Db::table('users')->where('id', $id)->update(['password' => Auth::hash($new)]);
+Auth::login($id);
+Auth::revokeUserTokens($id);
+```
+
+With a `userResolver` or `currentUserResolver` of your own, ending sessions is up to your code.
+
+**Responses for signed-in visitors aren't for shared caches.** When a request asked `Auth` who the visitor is and it
+was someone, `App` adds `Cache-Control: private, no-cache` unless the response (or PHP's session) already set one.
+
 ### Signed tokens: type, audience and clock leeway
 
 Every token carries a type (`typ`), and `verifyToken()` only accepts the type it is asked for, so a token made
@@ -183,8 +198,8 @@ the browser to delete its cookie (path `/`; clear it yourself if you set it with
 `useStatelessToken()` always checks revocations. `verifyToken()` checks them when asked:
 `Auth::verifyToken($token, type: 'password-reset', checkRevoked: true)`.
 
-**Where revocations are kept.** By default, as small files in the system temp directory, which every PHP worker
-of one host shares; entries are dated with when they can be forgotten (when the token would have expired
+**Where revocations are kept.** By default, as small files in this user's own folder in the system temp directory
+(`/tmp/lyn-<uid>`), which every PHP worker of one host that runs as the same user shares; entries are dated with when they can be forgotten (when the token would have expired
 anyway) and cleaned up now and then. Apps whose tokens are checked on several hosts need a store those hosts
 share: implement `Lyn\Auth\TokenRevocations` (two methods, `put(key, value, until)` and `get(key)`) over Redis or
 your database, and pass it to `Auth::useRevocationStore()`:
@@ -232,7 +247,7 @@ server function call throws in the browser with status 429).
   up. The attribute is repeatable: put one per address and one per account on a login function.
 - **Where counts are kept.** In files, so they outlive the request: PHP-FPM, mod_php and `php -S` start every
   request with nothing in memory. With `App`, the files are under the project's cache folder
-  (`.lyn-cache/ratelimit`); otherwise in the system's temp folder. Only the command line (tests, scripts)
+  (`.lyn-cache/ratelimit`); otherwise in this user's own folder in the system's temp folder. Only the command line (tests, scripts)
   counts in memory. Choose the folder with `RateLimiter::useDirectory('/path/to/ratelimit')` in your
   bootstrap file; several servers behind a load balancer need a folder they share.
 - **Behind a reverse proxy** (nginx, a load balancer, a CDN), every request comes from the proxy's address,
