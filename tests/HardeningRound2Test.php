@@ -407,6 +407,20 @@ final class HardeningRound2Test
         Assert::same(['a' => 'v'], $fields);
     }
 
+    /** H-52: a moved tag of an action can't run other code in the workflows, and none leaves its token behind */
+    private function workflowsArePinned(): void
+    {
+        foreach (glob(dirname(__DIR__) . '/.github/workflows/*.yml') ?: [] as $file) {
+            $yaml = (string) file_get_contents($file);
+            preg_match_all('/uses:\s*(\S+)(.*)/', $yaml, $uses, PREG_SET_ORDER);
+            foreach ($uses as [, $action, $comment]) {
+                Assert::true(preg_match('/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/', $action) === 1, basename($file) . ": {$action}");
+                Assert::true(preg_match('/^ # v\d/', $comment) === 1, basename($file) . ": {$action} names its version");
+            }
+            Assert::same(substr_count($yaml, 'actions/checkout@'), substr_count($yaml, 'persist-credentials: false'), basename($file));
+        }
+    }
+
     private function admin(mixed ...$options): AdminPanel
     {
         $this->dir = self::tempDir();
