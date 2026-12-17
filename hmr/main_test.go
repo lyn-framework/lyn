@@ -188,6 +188,33 @@ func TestStreamAndProxy(t *testing.T) {
 
 // PHP trusts X-Forwarded-For from the binary as the client's address (Lyn Studio is localhost-only), so a
 // client must not be able to set it: what PHP gets is only the address the connection came from.
+func TestProxyDropsUnderscoreForwardingHeaders(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen <- r.Header }))
+	defer php.Close()
+	target, _ := url.Parse(php.URL)
+	front := httptest.NewServer(proxy(target))
+	defer front.Close()
+	req, _ := http.NewRequest("GET", front.URL, nil)
+	req.Header["X_Forwarded_For"] = []string{"10.9.9.9"}
+	req.Header["X-Forwarded_Proto"] = []string{"https"}
+	req.Header["Api_key"] = []string{"k"}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	got := <-seen
+	for name := range got {
+		if strings.Contains(name, "_") && name != "Api_key" {
+			t.Fatalf("%s reached PHP, which reads it as the proxy's own header", name)
+		}
+	}
+	if got["Api_key"] == nil || got.Get("X-Forwarded-For") != "127.0.0.1" {
+		t.Fatalf("headers: %v", got)
+	}
+}
+
 func TestProxyForwardsOnlyTheClientAddress(t *testing.T) {
 	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, strings.Join(r.Header.Values("X-Forwarded-For"), "|"))

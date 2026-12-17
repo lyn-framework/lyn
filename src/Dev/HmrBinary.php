@@ -55,6 +55,13 @@ final class HmrBinary
             return;
         }
         $client = trim($forwarded);
+        // X_Forwarded_For has the same name in $_SERVER and replaces the binary's own header, so a client could
+        // choose its address (127.0.0.1, which opens Studio). Newer binaries drop it
+        foreach (function_exists('getallheaders') ? array_keys(getallheaders()) : [] as $name) {
+            if (str_contains((string) $name, '_') && strtolower(strtr((string) $name, '_', '-')) === 'x-forwarded-for') {
+                $client = '';
+            }
+        }
         $_SERVER['REMOTE_ADDR'] = filter_var($client, FILTER_VALIDATE_IP) !== false ? $client : '';
     }
 

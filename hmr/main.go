@@ -200,6 +200,12 @@ func proxy(target *url.URL) http.Handler {
 			// router trusts it (HmrBinary::trustProxiedClient), so Lyn Studio's localhost-only check sees the
 			// real client rather than this proxy's 127.0.0.1. Keep it that way.
 			r.SetXForwarded()
+			// PHP reads X_Forwarded_For as the same header, and the client's would win over the one set here
+			for name := range r.Out.Header {
+				if strings.Contains(name, "_") && strings.HasPrefix(strings.ToLower(strings.ReplaceAll(name, "_", "-")), "x-forwarded-") {
+					delete(r.Out.Header, name)
+				}
+			}
 		},
 		FlushInterval: -1, // streamed responses reach the browser as PHP writes them
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
