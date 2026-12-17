@@ -1,0 +1,5 @@
+.lyn-cache/
+database/*.sqlite
+database/*.sqlite-*
+.env
+vendor/

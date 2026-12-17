@@ -1,0 +1,270 @@
+<?php
+
+namespace App\Ui\Lib;
+
+function cases_str(array $in): array
+{
+    $u = $in['uni'];
+    return [
+        'tick' => $in['tick'],
+        'strlen' => strlen($u),
+        'mb_strlen' => mb_strlen($u),
+        'mb_strlen_zwj' => mb_strlen('👨‍👩‍👧'),
+        'mb_strlen_comb' => mb_strlen("e\u{0301}"),
+        'mb_substr' => mb_substr($u, 12, 4),
+        'mb_substr_neg' => mb_substr($u, -6),
+        'substr_ascii' => substr('hello world', -5, 3),
+        'strtoupper' => strtoupper('straße àbc'),
+        'mb_strtoupper' => mb_strtoupper('straße àbc'),
+        'strtolower' => strtolower('ÀBC Ünïcode'),
+        'mb_strtolower' => mb_strtolower('ÀBC Ünïcode'),
+        'strrev' => strrev('abc✓'),
+        'ucwords' => ucwords('hello wörld-foo bar_baz'),
+        'ucwords_delims' => ucwords("o'neil mc-donald", " -'"),
+        'ucfirst' => ucfirst('élan vital'),
+        'lcfirst' => lcfirst('ABC'),
+        'str_pad_both' => str_pad('ab', 7, '-=', STR_PAD_BOTH),
+        'str_pad_left' => str_pad('42', 5, '0', STR_PAD_LEFT),
+        'str_pad_uni' => str_pad('日本', 8, '*'),
+        'trim_chars' => trim('  xyxhixy ', ' xy'),
+        'trim_range' => trim('abcHELLOcba', 'a..c'),
+        'ltrim0' => ltrim('0012', '0'),
+        'rtrim0' => rtrim('1.500', '0'),
+        'nl2br' => nl2br("a\r\nb\nc"),
+        'hsc' => htmlspecialchars("<a href='x'>&amp;\"</a>"),
+        'urlencode' => urlencode('a b+c/é~*.-_'),
+        'rawurlencode' => rawurlencode('a b+c/é~*.-_'),
+        'hbq' => http_build_query(['a' => [1, 2], 'b' => 'x y', 'c' => null, 'd' => true, 'e' => false, 'f' => 1.5, 'g' => ['k' => 'v']]),
+        'strcmp_ab' => strcmp('a', 'b'),
+        'strcmp_long' => strcmp('abc', 'a'),
+        'strcasecmp' => strcasecmp('HELLO', 'hello'),
+        'str_repeat' => str_repeat('ab', 3),
+        'strpos_neg' => strpos('abcabc', 'c', -2),
+        'strpos_uni' => strpos('日本語テキスト', 'テ'),
+        'mb_strpos_uni' => mb_strpos('日本語テキスト', 'テ'),
+        'stripos' => stripos('xxABC', 'b'),
+        'substr_uni' => substr('日本語', 3),
+        'str_split' => str_split('abcde', 2),
+        'substr_count' => substr_count('aaaa', 'aa'),
+        'explode_neg' => explode(',', 'a,,b,c', -1),
+        'explode_lim' => explode(',', 'a,b,c,d', 2),
+        'explode_empty' => explode(',', ''),
+        'implode_mixed' => implode(',', [true, false, null, 1.0, 2.5, 'x', -0.0]),
+        'str_replace_arr' => str_replace(['a', 'b'], ['b', 'c'], 'ab'),
+        'str_contains_empty' => str_contains('', ''),
+        'interp' => "{$in['tick']}x{$u}",
+        'concat_float' => 'v=' . (0.1 + 0.2),
+        'concat_big' => 'v=' . 1e20,
+        'concat_small' => 'v=' . 0.00001,
+        'concat_negzero' => 'v=' . -0.0,
+        'concat_third' => 'v=' . (1 / 3),
+        'concat_1e15' => 'v=' . 1e15,
+        'sprintf1' => sprintf('%05.1f|%x|%X|%b|%o|%e|%\'*10s|%-5d|%c|%%|%+d', 3.14159, 255, 255, 5, 8, 12345.678, 'hi', 42, 65, 7),
+        'sprintf_round' => sprintf('%.2f|%.1f|%.0f', 1.005, 0.05, 2.5),
+        'sprintf_s_float' => sprintf('%s', 0.1 + 0.2),
+        'sprintf_d_str' => sprintf('%d', '12abc'),
+        'sprintf_prec_s' => sprintf('%5.2s|', 'abcdef'),
+        'sprintf_pos' => sprintf('%2$s %1$s', 'a', 'b'),
+        'sprintf_u' => sprintf('%u', -1),
+    ];
+}
+
+function cases_num(array $in): array
+{
+    $n = $in['num'];
+    return [
+        'tick' => $in['tick'],
+        'nf2' => number_format($n, 2),
+        'nf0' => number_format($n),
+        'nf_eu' => number_format($n, 2, ',', '.'),
+        'nf_negsmall' => number_format(-0.4),
+        'nf_half' => number_format(0.5),
+        'nf_1005' => number_format(1.005, 2),
+        'nf_big' => number_format(1e20, 0),
+        'round_half' => round($in['half']),
+        'round_neghalf' => round($in['neg']),
+        'round_1955' => round(1.955, 2),
+        'round_neg_prec' => round(1234.5678, -2),
+        'round_neg04' => round(-0.4),
+        'floor_neg' => floor(-0.5),
+        'ceil_neg' => ceil(-0.5),
+        'intdiv' => intdiv(-7, 2),
+        'mod_neg' => -7 % 3,
+        'fmod' => fmod(-7.5, 2),
+        'add_float' => 0.1 + 0.2,
+        'div_int' => 10 / 5,
+        'div_float' => 10 / 4,
+        'pow_int' => 2 ** 10,
+        'pow_63' => 2 ** 63,
+        'pow_fn' => pow(2, 0.5),
+        'pow_neg' => pow(2, -1),
+        'int_max_plus' => PHP_INT_MAX + 1,
+        'big' => $in['big'],
+        'big_plus' => $in['big'] + 0,
+        'big_str' => (string) $in['big'],
+        'int_cast_str' => (int) '12abc',
+        'intval_spaces' => intval(' 42 '),
+        'intval_exp' => intval('1e3'),
+        'intval_hex' => intval('0x1A'),
+        'intval_base' => intval('ff', 16),
+        'intval_float' => intval(-3.99),
+        'floatval_trail' => floatval('1.5e3abc'),
+        'float_to_int' => (int) ((0.1 + 0.7) * 10),
+        'is_num_trail' => is_numeric('1 '),
+        'is_num_lead' => is_numeric(' 1'),
+        'is_num_e' => is_numeric('1e'),
+        'is_num_dot' => is_numeric('.5'),
+        'is_num_hex' => is_numeric('0x1A'),
+        'eq_1e1' => '10' == '1e1',
+        'eq_0a' => 0 == 'a',
+        'eq_01' => '1' == '01',
+        'eq_1e2' => 100 == '1e2',
+        'eq_null_false' => null == false,
+        'eq_arr_false' => [] == false,
+        'eq_abc_0' => 'abc' == 0,
+        'eq_null_0' => null == 0,
+        'spaceship_str' => 'abc' <=> 'abd',
+        'spaceship_arr' => [1, 2] <=> [1, 3],
+        'spaceship_num_str' => '10' <=> '9',
+        'spaceship_mixed' => 'a' <=> 1,
+        'max_str' => max('apple', 'banana'),
+        'max_arr' => max([1, 2], [1, 3]),
+        'max_mixed' => max(1, '2', 3.5),
+        'max_numstr' => max('10', '9'),
+        'min_zero' => min([0, -0.0, false]),
+        'abs_neg0' => abs(-0.0),
+        'sqrt2' => sqrt(2),
+        'pi' => pi(),
+        'neg_zero' => -0.0,
+        'float_whole' => 5.0 + 3,
+        'is_float_whole' => is_float(5.0 + 3),
+        'array_sum' => array_sum([1, '2.5', true]),
+        'array_product_empty' => array_product([]),
+        'bool_str0' => (bool) '0',
+        'bool_str00' => (bool) '00',
+        'bool_float0' => (bool) 0.0,
+        'bool_arr' => (bool) [0],
+        'strval_float' => strval(1.0),
+        'boolval' => boolval('false'),
+    ];
+}
+
+function cases_json(array $in): array
+{
+    return [
+        'tick' => $in['tick'],
+        'je_uni' => json_encode($in['uni']),
+        'je_slash' => json_encode('a/b'),
+        'je_assoc_int' => json_encode([1 => 'a', 2 => 'b']),
+        'je_filter' => json_encode(array_filter([1, 0, 2])),
+        'je_list' => json_encode(array_values(array_filter([1, 0, 2]))),
+        'je_float1' => json_encode(1.0),
+        'je_float' => json_encode(0.1 + 0.2),
+        'je_nested' => json_encode(['k' => null, 'e' => [], 'o' => ['x' => 1], 'b' => false]),
+        'je_big' => json_encode($in['big']),
+        'je_pretty' => json_encode(['a' => [1, 2]], JSON_PRETTY_PRINT),
+        'je_unescaped' => json_encode('é/😀', JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        'jd_deep' => json_decode('{"a":{"b":[1,2,{"c":null}]},"f":1.0,"u":"é😀"}', true),
+        'jd_big' => json_decode('12345678901234567890'),
+        'jd_bigint' => json_decode('9007199254740993'),
+        'jd_bad' => json_decode('[1,2', true),
+        'jd_str' => json_decode('"x"'),
+        'jd_numkeys' => json_decode('{"0":"a","1":"b","x":"c"}', true),
+        'jd_dupkeys' => json_decode('{"a":1,"a":2}', true),
+        'jd_float_exp' => json_decode('1e2'),
+        'jd_negzero' => json_decode('-0'),
+        'jd_negzero_f' => json_decode('-0.0'),
+    ];
+}
+
+function cases_arr(array $in): array
+{
+    $mixed = ['10', 9, '9a', 1.5, 'b', 'a', 'C', true];
+    sort($mixed);
+    $strs = ['banana', 'apple', 'Cherry', '10', '9', 'apple10', 'apple9'];
+    sort($strs);
+    $r = [3, 1, 2];
+    rsort($r);
+    $byLen = ['ccc', 'a', 'bb', 'b', 'aa', 'c'];
+    usort($byLen, fn($x, $y) => strlen($x) <=> strlen($y));
+    $k = ['b' => 1, 10 => 2, 2 => 3];
+    $order = [];
+    foreach ($k as $key => $val) {
+        $order[] = $key;
+    }
+    $a = [3 => 'x'];
+    $a[] = 'y';
+    unset($a[4]);
+    $a[] = 'z';
+    $a['1'] = 'one';
+    $a['01'] = 'zero-one';
+    $a[true] = 'bool';
+    $pushed = [1, 2];
+    $cnt = array_push($pushed, 3, 4);
+    $popped = array_pop($pushed);
+    $shifted = [5 => 'a', 9 => 'b', 'k' => 'c'];
+    $first = array_shift($shifted);
+    $uns = ['x' => 1, 5 => 2];
+    array_unshift($uns, 'new');
+    return [
+        'tick' => $in['tick'],
+        'sort_mixed' => $mixed,
+        'sort_strs' => $strs,
+        'rsort' => $r,
+        'usort_stable' => $byLen,
+        'key_order' => $order,
+        'append_after_unset' => $a,
+        'array_push' => [$cnt, $popped, $pushed],
+        'array_shift' => [$first, $shifted],
+        'array_unshift' => $uns,
+        'unique' => array_unique([1, '1', 2, 2.0, 'a', 'A']),
+        'merge' => array_merge([5 => 'a', 'x' => 'b'], [5 => 'c', 'x' => 'd']),
+        'union' => [5 => 'a'] + [5 => 'b', 6 => 'c'],
+        'slice' => array_slice([5 => 'a', 6 => 'b', 'k' => 'c', 7 => 'd'], 1),
+        'slice_keep' => array_slice([5 => 'a', 6 => 'b', 7 => 'c'], 1, null, true),
+        'reverse' => array_reverse(['x' => 1, 2, 3]),
+        'reverse_keep' => array_reverse(['x' => 1, 2, 3], true),
+        'range_chars' => range('a', 'e'),
+        'range_float' => range(0, 1, 0.25),
+        'range_desc' => range(5, 1, 2),
+        'fill' => array_fill(5, 3, 'x'),
+        'flip' => array_flip(['a', 'b', 'a']),
+        'search_loose' => array_search('1', [0, 1, '1']),
+        'search_strict' => array_search('1', [0, 1, '1'], true),
+        'in_array_abc0' => in_array('abc', [0]),
+        'in_array_null0' => in_array(null, [0]),
+        'count_values' => array_count_values(['a', 'b', 'a', 1, '1']),
+        'combine' => array_combine(['a', 'b'], [1, 2]),
+        'chunk_keep' => array_chunk([1, 2, 3, 4, 5], 2, true),
+        'column' => array_column([['id' => 3, 'n' => 'a'], ['id' => 5, 'n' => 'b']], 'n', 'id'),
+        'diff' => array_diff([1, 2, 3, '4'], [2, 4]),
+        'intersect' => array_intersect(['a' => 1, 'b' => 2, 'c' => 3], [3, 1]),
+        'filter_keys' => array_filter(['a' => 1, 'b' => null, 'c' => 0, 'd' => 'x']),
+        'map_keys' => array_map(fn($v) => $v * 2, ['a' => 1, 'b' => 2]),
+        'map_two' => array_map(fn($x, $y) => $x . $y, [1, 2], ['a', 'b']),
+        'reduce' => array_reduce([1, 2, 3], fn($c, $x) => $c + $x, 10),
+        'key_first_last' => [array_key_first(['x' => 1, 'y' => 2]), array_key_last([])],
+        'is_list' => [array_is_list([1, 2]), array_is_list([1 => 1])],
+        'count_rec' => count([1, [2, 3]]),
+        'nullsafe' => $in['missing']['deep'] ?? 'dflt',
+        'isset_null' => isset($in['nullv']),
+        'array_key_exists_null' => array_key_exists('nullv', $in),
+        'empty_0str' => empty('0'),
+        'match' => match (true) { $in['tick'] > 5 => 'big', $in['tick'] >= 0 => 'small', default => 'neg' },
+        'switch_loose' => (function ($v) { switch ($v) { case 'a': return 'A'; case 0: return 'zero'; default: return 'def'; } })('0'),
+    ];
+}
+
+function cases_depr(array $in): array
+{
+    $a = [];
+    $a[null] = 'null-key';
+    return [
+        'tick' => $in['tick'],
+        'mod_float' => 7.5 % 2,
+        'inc_str' => (function () { $s = 'a9'; $s++; return $s; })(),
+        'inc_z' => (function () { $s = 'Zz'; $s++; return $s; })(),
+        'null_key' => $a,
+        'float_key' => [1.7 => 'x'],
+    ];
+}

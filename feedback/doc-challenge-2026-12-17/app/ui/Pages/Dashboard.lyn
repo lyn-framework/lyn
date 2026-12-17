@@ -1,0 +1,28 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Auth;
+use Lyn\Page;
+
+#[Auth]
+function sign_out(): string
+{
+    Auth::logout();
+    return '/';
+}
+
+#[Auth]
+function Dashboard(): mixed
+{
+    Page::title('Dashboard');
+    $user = Auth::user();
+
+    return (
+        <main style="max-width:640px;margin:48px auto;font-family:system-ui,sans-serif;padding:0 16px">
+            <h1>Dashboard</h1>
+            <p>Hello, {$user['name'] ?? 'User'} ({$user['email'] ?? ''})!</p>
+            <button onClick={() => navigate(sign_out(), reload: true)}>Sign out</button>
+        </main>
+    );
+}

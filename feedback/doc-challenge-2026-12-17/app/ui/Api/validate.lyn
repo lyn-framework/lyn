@@ -1,0 +1,19 @@
+<?php
+
+namespace App\Ui\Api;
+
+use Lyn\RateLimit;
+use Lyn\Route;
+
+#[Route('/api/validate', method: 'POST')]
+function api_validate(array $data, array $rules): array
+{
+    return ['clean' => validate($data, $rules)];
+}
+
+#[RateLimit(max: 3, decaySeconds: 60)]
+#[Route('/api/limited')]
+function api_limited(): array
+{
+    return ['ok' => true];
+}

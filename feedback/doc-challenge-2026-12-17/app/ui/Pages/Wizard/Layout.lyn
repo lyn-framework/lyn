@@ -1,0 +1,19 @@
+<?php
+
+namespace App\Ui\Pages\Wizard;
+
+use Lyn\Auth\Session;
+use Lyn\Page;
+
+function Layout(mixed $children = null): mixed
+{
+    Page::title('Wizard');
+    $w = Session::get('wizard') ?? [];
+    $done = count(array_filter([isset($w['contact']), isset($w['items']), isset($w['confirmed'])]));
+    return (
+        <div class="wizard">
+            <nav id="wiz-progress">Completed {$done} of 3</nav>
+            {$children}
+        </div>
+    );
+}

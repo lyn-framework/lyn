@@ -1,0 +1,41 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+use function App\Ui\Lib\{make_rows, filter_sort_page};
+
+function Table(int $page = 1, int $per = 50, string $sort = 'id', string $dir = 'asc', string $q = ''): mixed
+{
+    $t0 = hrtime(true);
+    $all = make_rows(10000);
+    $res = filter_sort_page($all, $q, $sort, $dir, $page, $per);
+    $ms = round((hrtime(true) - $t0) / 1e6, 1);
+    Page::title("Table p{$res['page']}");
+    $qs = fn(array $over) => '/table?' . http_build_query(array_merge(['page' => $res['page'], 'per' => $per, 'sort' => $sort, 'dir' => $dir, 'q' => $q], $over));
+
+    return (
+        <main>
+            <h1>{$res['total']} rows, page {$res['page']} of {$res['pages']} ({$ms} ms)</h1>
+            <form method="get" action="/table"><input name="q" value={$q} /><button>Filter</button></form>
+            <nav>
+                {$res['page'] > 1 ? <a id="prev" href={$qs(['page' => $res['page'] - 1])}>Prev</a> : <span>Prev</span>}
+                {$res['page'] < $res['pages'] ? <a id="next" href={$qs(['page' => $res['page'] + 1])}>Next</a> : <span>Next</span>}
+            </nav>
+            <table id="t">
+                <thead><tr>
+                    {array_map(fn($c) => <th key={$c}><a href={$qs(['sort' => $c, 'dir' => $sort === $c && $dir === 'asc' ? 'desc' : 'asc', 'page' => 1])}>{$c}{$sort === $c ? ($dir === 'asc' ? ' ▲' : ' ▼') : ''}</a></th>, ['id', 'name', 'city', 'score', 'debt'])}
+                </tr></thead>
+                <tbody>
+                    {array_map(fn($r) => (
+                        <tr key={$r['id']} class={['row', 'inactive' => !$r['active'], 'neg' => $r['debt'] < 0]}>
+                            <td>{$r['id']}</td><td>{$r['name']}</td><td>{$r['city']}</td>
+                            <td>{number_format($r['score'], 2)}</td>
+                            <td>{$r['debt'] < 0 ? '(' . number_format(abs($r['debt'])) . ')' : number_format($r['debt'])}</td>
+                        </tr>
+                    ), $res['rows'])}
+                </tbody>
+            </table>
+        </main>
+    );
+}

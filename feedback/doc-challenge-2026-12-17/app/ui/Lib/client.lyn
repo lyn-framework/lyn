@@ -1,0 +1,97 @@
+<?php
+
+namespace App\Ui\Lib;
+
+function parse_quick(string $s): array
+{
+    // "Project / task title #tag1 #tag2 !3 @2026-12-31"
+    $s = trim($s);
+    if ($s === '') {
+        return ['ok' => false, 'error' => 'empty'];
+    }
+    $project = '';
+    $slash = strpos($s, '/');
+    if ($slash !== false) {
+        $project = trim(substr($s, 0, $slash));
+        $s = trim(substr($s, $slash + 1));
+    }
+    $tags = [];
+    $prio = 0;
+    $due = null;
+    $words = [];
+    foreach (explode(' ', $s) as $w) {
+        if ($w === '') {
+            continue;
+        }
+        if (str_starts_with($w, '#') && strlen($w) > 1) {
+            $tags[] = mb_strtolower(substr($w, 1));
+            continue;
+        }
+        if (str_starts_with($w, '!') && is_numeric(substr($w, 1))) {
+            $prio = max(0, min(5, intval(substr($w, 1))));
+            continue;
+        }
+        if (str_starts_with($w, '@')) {
+            $due = substr($w, 1);
+            continue;
+        }
+        $words[] = $w;
+    }
+    $title = implode(' ', $words);
+    if ($title === '') {
+        return ['ok' => false, 'error' => 'title missing'];
+    }
+    if (mb_strlen($title) > 60) {
+        return ['ok' => false, 'error' => 'title longer than 60 characters (' . mb_strlen($title) . ')'];
+    }
+    return ['ok' => true, 'project' => $project, 'title' => $title, 'tags' => array_values(array_unique($tags)), 'prio' => $prio, 'due' => $due];
+}
+
+function validate_project_name(string $name, array $projects, int $selfId): string
+{
+    $t = trim($name);
+    if ($t === '') {
+        return 'Name is required';
+    }
+    if (mb_strlen($t) > 30) {
+        return 'Name is too long (' . mb_strlen($t) . '/30)';
+    }
+    foreach ($projects as $p) {
+        if ($p['id'] !== $selfId && mb_strtolower(trim($p['name'])) === mb_strtolower($t)) {
+            return 'Name already used';
+        }
+    }
+    return '';
+}
+
+function move_item(array $list, int $index, int $delta): array
+{
+    $to = $index + $delta;
+    if ($to < 0 || $to >= count($list)) {
+        return $list;
+    }
+    $tmp = $list[$index];
+    $list[$index] = $list[$to];
+    $list[$to] = $tmp;
+    return $list;
+}
+
+function stats(array $projects): array
+{
+    $tasks = 0;
+    $done = 0;
+    $byTag = [];
+    foreach ($projects as $p) {
+        foreach ($p['tasks'] as $t) {
+            $tasks++;
+            if ($t['done']) {
+                $done++;
+            }
+            foreach ($t['tags'] as $tag) {
+                $byTag[$tag] = ($byTag[$tag] ?? 0) + 1;
+            }
+        }
+    }
+    return ['tasks' => $tasks, 'done' => $done, 'pct' => $tasks === 0 ? '—' : number_format($done / $tasks * 100, 1) . '%', 'tags' => $byTag];
+}
+

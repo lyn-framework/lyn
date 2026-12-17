@@ -1,0 +1,31 @@
+<?php
+
+namespace App\Ui\Pages;
+
+function add_to_cart(string $sku, int $qty): int
+{
+    $_SESSION['cart'][$sku] = ($_SESSION['cart'][$sku] ?? 0) + $qty;
+    return array_sum($_SESSION['cart']);
+}
+
+function ProductCard(string $sku, string $name, float $price): mixed
+{
+    $qty = state(1);
+    $inCart = state(0);
+
+    return (
+        <article>
+            <h2>{$name}</h2>
+            <p>{$qty} × {number_format($price, 2)} = <b>{number_format($qty * $price, 2)}</b></p>
+            <button onClick={() => $qty = max(1, $qty - 1)}>−</button>
+            <button onClick={() => $qty++}>+</button>
+            <button onClick={() => $inCart = add_to_cart($sku, $qty)}>Add to cart</button>
+            {$inCart > 0 ? <p>{$inCart} in your cart</p> : null}
+        </article>
+    );
+}
+
+function Readme(): mixed
+{
+    return <main><ProductCard sku="HAT" name="Hat" price={19.99} /></main>;
+}

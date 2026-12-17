@@ -1,0 +1,18 @@
+<?php
+
+namespace App\Ui\Pages;
+
+function Upload(): mixed
+{
+    [$uploaded, $status, $error, $loading, $upload, $progress] = call('/api/upload', method: 'POST', lazy: true);
+    $seen = state([]);
+    return (
+        <main>
+            <input id="file" type="file" onChange={(e) => { if (e.target.files[0]) { $upload(e.target.files[0]); } }} />
+            <progress id="prog" max="100" value={$progress}></progress>
+            <p id="status">{$status} {$loading ? 'loading' : ''} {$progress}</p>
+            <p id="err">{$error ?? ''}</p>
+            <pre id="res">{$uploaded === null ? 'none' : json_encode($uploaded)}</pre>
+        </main>
+    );
+}

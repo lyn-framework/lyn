@@ -1,0 +1,18 @@
+<?php
+namespace App\Ui\Pages;
+use function App\Ui\Lib\dump;
+function d1(int $t): array { $x = [5 => 'a']; return [...$x, 'b' => $t]; }
+function d2(int $t): array { $x = [5 => 'a', 'x' => 'b']; return [...$x, 'b' => $t]; }
+function d3(int $t): array { $x = [1 => 'a']; return [...$x]; }
+function d4(int $t): array { $x = array_filter([1, 0, 2]); return [...$x, $t]; }
+function d5(int $t): array { $x = [0 => 'a', 'k' => 'b']; return [...$x, $t]; }
+function Bisect(): mixed
+{
+    $t = state(0);
+    $sparse = state([3 => 'three', 'k' => 'v']);
+    return <div>
+        <button id="b" onClick={() => { $t++; $sparse = [...$sparse, 'n' => $t]; }}>t={$t}</button>
+        <p id="d1">{dump(d1($t))}</p><p id="d2">{dump(d2($t))}</p><p id="d3">{dump(d3($t))}</p><p id="d4">{dump(d4($t))}</p><p id="d5">{dump(d5($t))}</p>
+        <p id="dsp">{dump($sparse)}</p>
+    </div>;
+}

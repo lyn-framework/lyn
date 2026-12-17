@@ -1,0 +1,124 @@
+<?php
+
+namespace App\Ui\Api;
+
+use Lyn\Http\Request;
+use Lyn\Http\Response;
+use Lyn\Http\UploadedFile;
+use Lyn\Route;
+use Lyn\Runtime\RpcError;
+use function App\Ui\Lib\{csv_parse, ex_eval, md_render};
+
+function json_depth(mixed $v): int
+{
+    if (!is_array($v) || $v === []) {
+        return is_array($v) ? 1 : 0;
+    }
+    $max = 0;
+    foreach ($v as $x) {
+        $max = max($max, json_depth($x));
+    }
+    return $max + 1;
+}
+
+#[Route('/api/csv', method: 'POST')]
+function api_csv(string $text, bool $header = false): array
+{
+    $r = csv_parse($text);
+    if (!$r['ok']) {
+        throw new RpcError('CSV: ' . $r['error'], 422);
+    }
+    $rows = $r['rows'];
+    if ($header && $rows !== []) {
+        $head = array_shift($rows);
+        $rows = array_map(fn($row) => array_combine($head, array_pad($row, count($head), null)), $rows);
+    }
+    return ['count' => count($rows), 'rows' => $rows];
+}
+
+#[Route('/api/expr')]
+function api_expr(string $e): array
+{
+    $r = ex_eval($e);
+    if (!$r['ok']) {
+        throw new RpcError('Expression: ' . $r['error'], 422);
+    }
+    return ['value' => $r['value'], 'type' => get_debug_type($r['value'])];
+}
+
+#[Route('/api/md', method: 'POST')]
+function api_md(string $src): Response
+{
+    return Response::make(md_render($src), 'text/html; charset=utf-8');
+}
+
+#[Route('/api/json', method: 'POST')]
+function api_json(array $data): array
+{
+    return ['depth' => json_depth($data), 'keys' => array_keys($data), 'echo' => $data];
+}
+
+#[Route('/api/rawjson', method: 'POST')]
+function api_rawjson(Request $req): array
+{
+    $body = $req->body ?? null;
+    $decoded = json_decode((string) $body, true, 4096, JSON_BIGINT_AS_STRING);
+    return [
+        'error' => json_last_error_msg(),
+        'depth' => json_depth($decoded),
+        'body_bytes' => strlen((string) $body),
+        'sample' => is_array($decoded) ? array_slice($decoded, 0, 5) : $decoded,
+    ];
+}
+
+#[Route('/api/qs')]
+function api_qs(Request $req, array $tag = [], string $single = ''): array
+{
+    $raw = parse_url($req->uri, PHP_URL_QUERY) ?? '';
+    $pairs = [];
+    foreach (explode('&', $raw) as $kv) {
+        if ($kv === '') {
+            continue;
+        }
+        $parts = explode('=', $kv, 2);
+        $pairs[] = [urldecode($parts[0]), urldecode($parts[1] ?? '')];
+    }
+    return ['tag' => $tag, 'single' => $single, 'pairs' => $pairs, 'path' => $req->path, 'method' => $req->method];
+}
+
+#[Route('/api/types')]
+function api_types(int $i, float $f = 0.0, bool $b = false, ?int $n = null, array $arr = []): array
+{
+    return ['i' => $i, 'f' => $f, 'b' => $b, 'n' => $n, 'arr' => $arr, 'types' => array_map('get_debug_type', [$i, $f, $b, $n])];
+}
+
+#[Route('/api/types', method: 'POST')]
+function api_types_post(int $i, float $f = 0.0, bool $b = false, ?int $n = null, string|int $u = 0, mixed $m = null): array
+{
+    return ['i' => $i, 'f' => $f, 'b' => $b, 'n' => $n, 'u' => $u, 'm' => $m, 'types' => array_map('get_debug_type', [$i, $f, $b, $n, $u, $m])];
+}
+
+#[Route('/api/upload', method: 'POST')]
+function api_upload(UploadedFile $file, string $caption = ''): array
+{
+    $file->validate(maxBytes: 2_000_000, allowedMimes: ['image/*', 'text/plain'], allowedExtensions: ['png', 'jpg', 'txt']);
+    $path = $file->store('uploads');
+    return ['path' => $path, 'mime' => $file->mimeType, 'safeExt' => $file->safeExtension(), 'name' => $file->name, 'caption' => $caption];
+}
+
+#[Route('/api/boom')]
+function api_boom(): array
+{
+    throw new \LogicException('secret internal detail: db password=hunter2');
+}
+
+#[Route('/api/rpcerr')]
+function api_rpcerr(): array
+{
+    throw new RpcError('Nope <b>bold</b>', 409, data: ['field' => 'x']);
+}
+
+#[Route('/api/nothing')]
+function api_nothing(): void
+{
+}

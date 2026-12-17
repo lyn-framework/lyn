@@ -1,0 +1,10 @@
+<?php
+namespace App\Ui\Pages\Shop;
+use Lyn\Page;
+function B(): mixed
+{
+    Page::title('Shop B');
+    $cart = context('cart', []);
+    $sku = state('B-1');
+    return <section id="pageB"><input id="sku" value={$sku} onInput={(e) => $sku = e.target.value} /><button id="add" onClick={() => $cart[$sku] = ($cart[$sku] ?? 0) + 1}>Add</button><p id="mine">{json_encode($cart)}</p></section>;
+}

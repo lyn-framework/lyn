@@ -1,0 +1,99 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Auth\Session;
+use Lyn\Runtime\RpcError;
+
+function step_a(int $n): array
+{
+    $count = (Session::get('chain') ?? 0) + 1;
+    Session::put('chain', $count);
+    return ['token' => hash_hmac('sha256', (string) $n, 'k'), 'n' => $n * 2, 'count' => $count];
+}
+
+function step_b(string $token, int $n): array
+{
+    if (!hash_equals(hash_hmac('sha256', (string) intdiv($n, 2), 'k'), $token)) {
+        throw new RpcError('bad token', 400);
+    }
+    return ['sum' => $n + 1, 'at' => date('H:i:s')];
+}
+
+function price_of(int $qty): string
+{
+    // server-only (Session + date): markup asks the server for it
+    usleep(20000);
+    return number_format($qty * 1.25, 2) . ' @' . (Session::get('chain') ?? 0);
+}
+
+function burst_one(int $i): int
+{
+    return $i * $i;
+}
+
+function file_inc(): int
+{
+    $f = sys_get_temp_dir() . '/lyn-doc-challenge-counter.txt';
+    $h = fopen($f, 'c+');
+    flock($h, LOCK_EX);
+    $v = (int) stream_get_contents($h) + 1;
+    ftruncate($h, 0);
+    rewind($h);
+    fwrite($h, (string) $v);
+    flock($h, LOCK_UN);
+    fclose($h);
+    return $v;
+}
+
+function slow_echo(int $i, int $ms): int
+{
+    usleep($ms * 1000);
+    return $i;
+}
+
+function Chain(): mixed
+{
+    $n = state(5);
+    $status = state('idle');
+    $result = state(null);
+    $rows = state([1, 2, 3]);
+    $burstMs = state('');
+    $burstSum = state(0);
+    $clicks = state(0);
+    $last = state(0);
+    $order = state([]);
+
+    return (
+        <main>
+            <input id="n" value={$n} onInput={(e) => $n = intval(e.target.value)} />
+            <button id="run" onClick={() => {
+                $status = 'calling a';
+                $a = step_a($n);
+                $status = 'calling b with ' . $a['n'];
+                $b = step_b($a['token'], $a['n']);
+                $result = ['a' => $a['count'], 'sum' => $b['sum']];
+                $status = 'done';
+                $rows = [...$rows, $b['sum']];
+            }}>run chain</button>
+            <p id="status">{$status}</p>
+            <p id="result">{$result === null ? 'none' : $result['a'] . '/' . $result['sum']}</p>
+            <ul id="prices">{array_map(fn($r) => <li key={$r}>{$r}: {price_of($r)}</li>, $rows)}</ul>
+            <button id="many" onClick={() => $rows = range(1, 200)}>200 rows</button>
+            <button id="burst" onClick={() => {
+                $t0 = time();
+                $sum = 0;
+                for ($i = 0; $i < 200; $i++) {
+                    $sum += burst_one($i);
+                }
+                $burstSum = $sum;
+                $burstMs = 'done';
+            }}>burst</button>
+            <p id="burst-out">{$burstSum} {$burstMs}</p>
+            <button id="inc" onClick={() => { $clicks++; $last = file_inc(); }}>inc</button>
+            <p id="inc-out">{$clicks} clicks, server counter {$last}</p>
+            <button id="race" onClick={() => { $i = count($order); $v = slow_echo($i, $i % 2 === 0 ? 400 : 50); $order = [...$order, $v]; }}>race</button>
+            <p id="race-out">{implode(',', $order)}</p>
+        </main>
+    );
+}

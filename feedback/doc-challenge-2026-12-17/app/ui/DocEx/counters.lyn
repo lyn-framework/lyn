@@ -1,0 +1,47 @@
+<?php
+
+namespace App\Ui\DocEx;
+
+function DocCounter(int $step = 1): mixed
+{
+    $current = state(0);
+    $double = $current * 2;
+    $increase = () => $current += $step;
+
+    // Named local function (can even call other local handlers!)
+    function inc(): void
+    {
+        $increase();
+    }
+
+    $reset = fn () => $current = 0;
+
+    return (
+        <section>
+            <p>Current: <strong>{$current}</strong> · Double: {$double}</p>
+            <button onClick={inc}>+{$step}</button>
+            <button onClick={$reset}>Reset</button>
+        </section>
+    );
+}
+
+function SnipCounter(int $step = 1): mixed
+{
+    $count = state(0);
+    $double = $count * 2;
+
+    function increment2(): void
+    {
+        $count += $step;
+    }
+
+    $reset = fn () => $count = 0;
+
+    return (
+        <div>
+            <p>Count: <strong>{$count}</strong> (Double: {$double})</p>
+            <button onClick={increment2}>+{$step}</button>
+            <button onClick={$reset}>Reset</button>
+        </div>
+    );
+}

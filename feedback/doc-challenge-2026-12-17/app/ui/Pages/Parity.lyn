@@ -1,0 +1,65 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+use function App\Ui\Lib\{dump, cases_str, cases_num, cases_json, cases_arr, cases_depr, csv_parse, ex_eval, md_render};
+
+function parity_server(array $in): array
+{
+    return [
+        'str' => array_map(fn($v) => dump($v), cases_str($in)),
+        'num' => array_map(fn($v) => dump($v), cases_num($in)),
+        'json' => array_map(fn($v) => dump($v), cases_json($in)),
+        'arr' => array_map(fn($v) => dump($v), cases_arr($in)),
+        'csv' => dump(csv_parse($in['csv'])),
+        'expr' => dump(ex_eval($in['expr'])),
+        'md' => md_render($in['md']),
+    ];
+}
+
+function Parity(): mixed
+{
+    Page::title('Parity');
+    $in = state([
+        'tick' => 0,
+        'uni' => "héllo wörld 👨‍👩‍👧 مرحبا e\u{0301}!",
+        'num' => 1234567.891,
+        'half' => 2.5,
+        'neg' => -2.5,
+        'big' => 9007199254740993,
+        'nullv' => null,
+        'csv' => "name,quote,n\n\"Smith, J\",\"He said \"\"hi\"\"\nthen left\",3\n,\"\",-0\n\"é😀\",x,1e3",
+        'expr' => '2^3^2 - -4 * (1.5 + 2) % 3 / 2',
+        'md' => "# Title <script>\n- **bold** item\n- `<b>code</b>` here\n\nplain *text* & more",
+    ]);
+    $s = cases_str($in);
+    $n = cases_num($in);
+    $j = cases_json($in);
+    $a = cases_arr($in);
+    $dp = cases_depr($in);
+    $csv = csv_parse($in['csv']);
+    $ex = ex_eval($in['expr']);
+    $md = md_render($in['md']);
+    $server = state([]);
+
+    return (
+        <main>
+            <button id="tick" onClick={() => $in = [...$in, 'tick' => $in['tick'] + 1]}>recompute ({$in['tick']})</button>
+            <button id="srv" onClick={() => $server = parity_server($in)}>ask server</button>
+            <textarea id="csv-in" onInput={(e) => $in = [...$in, 'csv' => e.target.value]}>{$in['csv']}</textarea>
+            <input id="expr-in" value={$in['expr']} onInput={(e) => $in = [...$in, 'expr' => e.target.value]} />
+            <textarea id="md-in" onInput={(e) => $in = [...$in, 'md' => e.target.value]}>{$in['md']}</textarea>
+            <ul id="str">{array_map(fn($k) => <li key={$k} data-k={$k}>{dump($s[$k])}</li>, array_keys($s))}</ul>
+            <ul id="num">{array_map(fn($k) => <li key={$k} data-k={$k}>{dump($n[$k])}</li>, array_keys($n))}</ul>
+            <ul id="json">{array_map(fn($k) => <li key={$k} data-k={$k}>{dump($j[$k])}</li>, array_keys($j))}</ul>
+            <ul id="arr">{array_map(fn($k) => <li key={$k} data-k={$k}>{dump($a[$k])}</li>, array_keys($a))}</ul>
+            <ul id="depr">{array_map(fn($k) => <li key={$k} data-k={$k}>{dump($dp[$k])}</li>, array_keys($dp))}</ul>
+            <pre id="csv">{dump($csv)}</pre>
+            <pre id="expr">{dump($ex)}</pre>
+            <div id="md" html={$md}></div>
+            <pre id="md-src">{$md}</pre>
+            <pre id="server">{json_encode($server)}</pre>
+        </main>
+    );
+}

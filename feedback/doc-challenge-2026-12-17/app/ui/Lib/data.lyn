@@ -1,0 +1,44 @@
+<?php
+
+namespace App\Ui\Lib;
+
+function make_rows(int $n): array
+{
+    $cities = ['Zürich', 'Montréal', 'القاهرة', '東京', 'São Paulo', 'Ōsaka', 'Reykjavík', 'NYC'];
+    $rows = [];
+    mt_srand(42);
+    for ($i = 1; $i <= $n; $i++) {
+        $rows[] = [
+            'id' => $i,
+            'name' => 'User ' . str_pad((string) (($i * 7919) % $n), 5, '0', STR_PAD_LEFT),
+            'city' => $cities[$i % count($cities)],
+            'score' => round(($i * 37 % 1000) / 7, 3),
+            'debt' => ($i % 5 === 0) ? -($i * 13 % 997) : ($i * 13 % 997),
+            'active' => $i % 3 !== 0,
+        ];
+    }
+    return $rows;
+}
+
+function filter_sort_page(array $rows, string $q, string $sort, string $dir, int $page, int $per): array
+{
+    if ($q !== '') {
+        $needle = mb_strtolower($q);
+        $rows = array_values(array_filter($rows, fn($r) => str_contains(mb_strtolower($r['name'] . ' ' . $r['city']), $needle)));
+    }
+    if (!in_array($sort, ['id', 'name', 'city', 'score', 'debt'], true)) {
+        $sort = 'id';
+    }
+    usort($rows, function ($a, $b) use ($sort, $dir) {
+        $c = $a[$sort] <=> $b[$sort];
+        if ($c === 0) {
+            $c = $a['id'] <=> $b['id'];
+        }
+        return $dir === 'desc' ? -$c : $c;
+    });
+    $total = count($rows);
+    $per = max(1, min(10000, $per));
+    $pages = max(1, (int) ceil($total / $per));
+    $page = max(1, min($pages, $page));
+    return ['rows' => array_slice($rows, ($page - 1) * $per, $per), 'total' => $total, 'pages' => $pages, 'page' => $page];
+}

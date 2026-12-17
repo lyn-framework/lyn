@@ -1,0 +1,35 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Page;
+
+function echo_len(string $s): array
+{
+    return ['bytes' => strlen($s), 'chars' => mb_strlen($s), 'nul' => str_contains($s, "\0"), 'head' => mb_substr($s, 0, 12)];
+}
+
+function Mirror(string $s = '', int $n = 7, float $f = 1.5, bool $b = false, array $tags = []): mixed
+{
+    Page::title('Echo: ' . $s);
+    Page::meta('description', $s);
+    $mirror = state($s);
+    $srv = state('');
+    return (
+        <main>
+            <p id="types">{var_export([$s, $n, $f, $b, $tags], true)}</p>
+            <p id="text">{$s}</p>
+            <a id="link" href={$s}>link</a>
+            <img id="img" src={$s} alt={$s} />
+            <div id="attr" title={$s} data-x={$s} class={['a', $s => true]} style={['color' => $s]}></div>
+            <textarea id="ta">{$s}</textarea>
+            <p id="len">{strlen($s)} bytes, {mb_strlen($s)} chars</p>
+            <input id="mirror-in" value={$mirror} onInput={(e) => $mirror = e.target.value} />
+            <p id="mirror">{$mirror}</p>
+            <button id="send" onClick={() => { try { $srv = json_encode(echo_len($mirror)); } catch (\Throwable $e) { $srv = 'ERR ' . $e->getMessage(); } }}>send</button>
+            <p id="srv">{$srv}</p>
+            <a id="mirror-link" href={$mirror}>m</a>
+            <div id="mirror-attr" title={$mirror} style={['color' => $mirror]}></div>
+        </main>
+    );
+}

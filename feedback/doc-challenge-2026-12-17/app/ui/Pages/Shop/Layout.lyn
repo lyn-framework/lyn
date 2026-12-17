@@ -1,0 +1,8 @@
+<?php
+namespace App\Ui\Pages\Shop;
+function Layout(mixed $children = null): mixed
+{
+    $cart = context('cart', []);
+    $count = array_sum($cart);
+    return <div><header><a id="la" href="/shop/a">A</a> <a id="lb" href="/shop/b">B</a> <span id="badge">Cart ({$count}) {implode(',', array_keys($cart))}</span></header><main>{$children}</main></div>;
+}

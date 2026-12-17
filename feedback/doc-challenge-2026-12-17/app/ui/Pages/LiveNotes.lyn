@@ -1,0 +1,46 @@
+<?php
+
+namespace App\Ui\Pages;
+
+use Lyn\Db\Db;
+use Lyn\Live\Live;
+use Lyn\Runtime\RpcError;
+
+function list_notes(): array
+{
+    return Db::table('notes')->orderBy('id', 'desc')->limit(10)->get();
+}
+
+function add_note(string $body): int
+{
+    $body = trim($body);
+    if ($body === '' || mb_strlen($body) > 200) {
+        throw new RpcError('Note must be 1-200 characters', 422);
+    }
+    return (int) Db::table('notes')->insertGetId(['body' => $body]);
+}
+
+function tick(int $n): int
+{
+    Live::publish('ticker', ['n' => $n, 'msg' => "tick <{$n}>"]);
+    return $n;
+}
+
+function LiveNotes(): mixed
+{
+    $notes = live(list_notes());
+    $ticker = live('ticker', ['n' => 0, 'msg' => 'none']);
+    $draft = state('');
+    $err = state('');
+    return (
+        <main>
+            <p id="count">{count($notes)} notes</p>
+            <p id="ticker">{$ticker['n']}: {$ticker['msg']}</p>
+            <input id="draft" value={$draft} onInput={(e) => $draft = e.target.value} />
+            <button id="add" onClick={() => { $err = ''; try { add_note($draft); $draft = ''; } catch (\Throwable $e) { $err = $e->getMessage(); } }}>add</button>
+            <button id="tick" onClick={() => tick($ticker['n'] + 1)}>tick</button>
+            <p id="err">{$err}</p>
+            <ul id="notes">{array_map(fn($n) => <li key={$n['id']}>{$n['body']}</li>, $notes)}</ul>
+        </main>
+    );
+}
