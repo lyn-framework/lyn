@@ -287,6 +287,7 @@ final class Attributes
      */
     private static function bucketKey(RateLimit $rl, string $scope, ReflectionFunction $ref, string $ip, ?array $args, ?Request $req, bool $several): string
     {
+        $ip = RateLimiter::addressKey($ip);
         $base = ($rl->key ?? $scope . ':' . strtolower($ref->getName())) . ($several ? ":{$rl->decaySeconds}s" : '');
         if ($rl->by === 'ip' || $rl->by === '') {
             return $base . ':' . $ip;

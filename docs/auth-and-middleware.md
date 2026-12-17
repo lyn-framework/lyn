@@ -234,7 +234,7 @@ Protect any page, JSON endpoint, or server function with `#[RateLimit]`:
 ```php
 use Lyn\RateLimit;
 
-#[RateLimit(max: 5, decaySeconds: 60)]                  // 5 a minute from each address
+#[RateLimit(max: 5, decaySeconds: 60)]                  // 5 a minute from each address (an IPv6 /64 network is one)
 #[RateLimit(max: 10, decaySeconds: 3600, by: 'email')]  // and 10 an hour for each email, from any address
 function sign_in(string $email, string $password): string { ... }
 ```

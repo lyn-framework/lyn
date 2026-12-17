@@ -51,8 +51,14 @@ final class AdminPanel
     public const HOSTS_ENV = 'LYN_ADMIN_HOSTS';
     private const SESSION_KEY = '_lyn_admin_auth';
 
-    /** The ability (a gate or a permission) that allows every change under Access Control */
-    private const MANAGE_ABILITY = 'rbac.manage';
+    /** Which password the session signed in with (see currentMark()) */
+    private const MARK_KEY = self::SESSION_KEY . '_mark';
+
+    /** Lets someone who isn't an administrator use Access Control, to hand out what they hold themselves */
+    private const RBAC_ABILITY = 'admin.rbac';
+
+    /** Values of the users table's `role` column that make an administrator */
+    private const ADMIN_ROLES = ['admin', 'super', 'superadmin', 'super_admin', 'owner'];
 
     /** Sign-in attempts at one account from all new addresses together, per window of seconds */
     private const ACCOUNT_ATTEMPTS = 20;
@@ -640,6 +646,10 @@ final class AdminPanel
 
     private function handleApi(string $action, Request $request): Response
     {
+        if (($action === 'rbac' || str_starts_with($action, 'rbac/')) && !$this->mayUseRbac()) {
+            return Response::json(['ok' => false, 'error' => "Access Control is for administrators and accounts with the '"
+                . self::RBAC_ABILITY . "' permission."], 403);
+        }
         try {
             return match ($action) {
                 'schema' => $this->apiSchema($request),
@@ -692,24 +702,42 @@ final class AdminPanel
     }
 
     /**
-     * Access Control changes need more than being let into the console: someone who holds only some permissions may
-     * hand out only those, and may not change roles and groups that hold others. Otherwise a role that was given the
-     * console's ability could give itself `*`.
-     *
-     * Without limits: whoever holds `*` or `rbac.manage`, or passes a gate of that name (Auth::defineGate). When the
-     * app's own code decides who gets in (a gate for the ability, a guard, an authenticator or LYN_ADMIN_PASSWORD)
-     * and there is no `rbac.manage` gate, everyone it lets in.
+     * Whether the Access Control pages are open to this user: administrators, and whoever holds `admin.rbac`. Being let
+     * into the console isn't enough: a role with only the console's ability could otherwise give itself `*`.
+     */
+    private function mayUseRbac(): bool
+    {
+        return $this->isUnlimited() || Auth::can(self::RBAC_ABILITY);
+    }
+
+    /** Whether this user may change every role and group, rather than only hand out what they hold. */
+    private function isUnlimited(): bool
+    {
+        if ($this->ability === null && $this->guard === null) {
+            return true; // LYN_ADMIN_PASSWORD, an authenticator, an administrator of the users table, or localhost
+        }
+        $user = Auth::user();
+        return $user === null ? $this->guard !== null : self::isAdministrator($user);
+    }
+
+    /** The current user, if their role is one for administrators, or they hold `*` or pass the `admin` ability. */
+    private static function isAdministrator(mixed $user): bool
+    {
+        $role = is_array($user) ? ($user['role'] ?? null) : ($user->role ?? null);
+        return (is_string($role) && in_array(strtolower(trim($role)), self::ADMIN_ROLES, true))
+            || Permissions::allowed('*', $user) || Auth::can('admin');
+    }
+
+    /**
+     * Someone who isn't an administrator may hand out only the permissions they hold, and may not change roles and
+     * groups that hold others.
      *
      * @param list<string> $permissions what the change gives, changes or takes away
      * @throws \Lyn\Runtime\RpcError 403
      */
     private function requireGrantable(array $permissions): void
     {
-        if (Auth::hasGate(self::MANAGE_ABILITY)) {
-            if (Auth::can(self::MANAGE_ABILITY)) {
-                return;
-            }
-        } elseif ($this->ability === null || Auth::hasGate($this->ability) || Permissions::allowed(self::MANAGE_ABILITY)) {
+        if ($this->isUnlimited()) {
             return;
         }
         $held = Permissions::effectivePermissions();
@@ -719,8 +747,7 @@ final class AdminPanel
                 $covered = $covered || Permissions::matches($grant, $permission);
             }
             if (!$covered) {
-                throw new \Lyn\Runtime\RpcError("This needs the '{$permission}' permission, which your account doesn't have"
-                    . " ('" . self::MANAGE_ABILITY . "' or '*' allows every Access Control change).", 403);
+                throw new \Lyn\Runtime\RpcError("This needs the '{$permission}' permission, which your account doesn't have.", 403);
             }
         }
     }
@@ -1143,6 +1170,13 @@ final class AdminPanel
         return $this->hasDbUsersTable();
     }
 
+    /** Signing in with the users table alone, without an ability: any of the app's users would do, so ask for a role. */
+    private function needsAdministrator(): bool
+    {
+        return $this->guard === null && $this->ability === null && $this->authenticate === null
+            && !self::hasEnvCredentials() && $this->hasDbUsersTable();
+    }
+
     private function hasAuthBackend(): bool
     {
         return $this->authenticate !== null || self::hasEnvCredentials() || $this->hasDbUsersTable();
@@ -1155,6 +1189,24 @@ final class AdminPanel
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * What a session that signed in with $user's password holds to tell that it still is their password, or null when
+     * the account is gone or (signing in with the users table alone) no administrator's any more.
+     *
+     * @param array<string, mixed> $user
+     */
+    private function currentMark(array $user): ?string
+    {
+        if (($user['id'] ?? null) === 'env-admin') {
+            return self::envMark();
+        }
+        $row = $this->hasDbUsersTable() ? Db::table(Auth::tableName())->find($user['id'] ?? 0, Auth::idColumn()) : null;
+        if ($row === null || ($this->needsAdministrator() && !self::isAdministrator($row))) {
+            return null;
+        }
+        return substr(hash('sha256', 'lyn-admin|' . ($row[Auth::passwordColumn()] ?? '')), 0, 32);
     }
 
     /** Tells one set of LYN_ADMIN_* credentials from another, without keeping them in the session. */
@@ -1172,11 +1224,11 @@ final class AdminPanel
         if (!is_array($val)) {
             return null;
         }
-        $mark = Session::get(self::SESSION_KEY . '_env');
-        if (is_string($mark) && !hash_equals($mark, self::envMark())) {
-            // LYN_ADMIN_PASSWORD (or the user name) was changed, or removed, since this session signed in with it
+        $mark = Session::get(self::MARK_KEY);
+        if (is_string($mark) && !hash_equals($mark, $this->currentMark($val) ?? '')) {
+            // The password (or the user name in LYN_ADMIN_*, or the account's role) was changed since it signed in
             Session::forget(self::SESSION_KEY);
-            Session::forget(self::SESSION_KEY . '_env');
+            Session::forget(self::MARK_KEY);
             return null;
         }
         return $val;
@@ -1221,7 +1273,8 @@ final class AdminPanel
             return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST']);
         }
 
-        $bucket = 'lyn_admin_login:' . $request->ip;
+        $address = RateLimiter::addressKey($request->ip);
+        $bucket = 'lyn_admin_login:' . $address;
         if (!RateLimiter::attempt($bucket, 10, 60)) {
             $retry = RateLimiter::availableIn($bucket);
             return Response::json(
@@ -1242,7 +1295,7 @@ final class AdminPanel
         // that has signed in to the account isn't held up by the others, so they can't lock its owner out
         $account = hash('sha256', strtolower($identity));
         $accountBucket = 'lyn_admin_login_account:' . $account;
-        $knownBucket = 'lyn_admin_login_known:' . $account . ':' . $request->ip;
+        $knownBucket = 'lyn_admin_login_known:' . $account . ':' . $address;
         if (!RateLimiter::tooManyAttempts($knownBucket, 1) && !RateLimiter::attempt($accountBucket, self::ACCOUNT_ATTEMPTS, self::ACCOUNT_WINDOW)) {
             $retry = RateLimiter::availableIn($accountBucket);
             return Response::json(
@@ -1315,6 +1368,12 @@ final class AdminPanel
         }
 
         Auth::clearCache();
+        if ($this->needsAdministrator() && !self::isAdministrator($row ?? null)) {
+            Auth::logout();
+            Session::forget(self::SESSION_KEY);
+            return Response::json(['ok' => false, 'error' => "This account isn't an administrator's (a `role` of "
+                . implode(', ', self::ADMIN_ROLES) . "). To let others in, pass ability: to \$app->admin()."], 403);
+        }
         if ($this->ability !== null && !Auth::can($this->ability)) {
             Auth::logout();
             Session::forget(self::SESSION_KEY);
@@ -1323,10 +1382,11 @@ final class AdminPanel
 
         Session::regenerate();
         Session::put(self::SESSION_KEY, $user);
-        if ($user['id'] === 'env-admin' && $this->authenticate === null) {
-            Session::put(self::SESSION_KEY . '_env', self::envMark());
+        $mark = $this->authenticate === null ? $this->currentMark($user) : null;
+        if ($mark !== null) {
+            Session::put(self::MARK_KEY, $mark);
         } else {
-            Session::forget(self::SESSION_KEY . '_env');
+            Session::forget(self::MARK_KEY);
         }
         // (the address's count stays: signing in to an account of your own must not buy more guesses at another)
         RateLimiter::clear($accountBucket);
@@ -1381,6 +1441,7 @@ final class AdminPanel
         Auth::clearCache();
         Session::regenerate();
         Session::put(self::SESSION_KEY, $user);
+        Session::forget(self::MARK_KEY);
 
         return Response::json(['ok' => true, 'user' => $user]);
     }
@@ -1418,7 +1479,7 @@ final class AdminPanel
                 continue;
             }
             $role = strtolower(trim((string) ($acc['role'] ?? '')));
-            if (!in_array($role, ['admin', 'super', 'superadmin', 'super_admin', 'owner'], true)) {
+            if (!in_array($role, self::ADMIN_ROLES, true)) {
                 continue;
             }
             unset($acc['password'], $acc['password_hash']);

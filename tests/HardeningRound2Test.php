@@ -270,6 +270,89 @@ final class HardeningRound2Test
         Assert::true($guesses <= 10, "{$guesses} guesses within the minute, by signing in to an account of one's own in between");
     }
 
+    /** H-45: with a users table and no ability, the console isn't open to every user of the app */
+    private function ordinaryUsersStayOutOfTheConsole(): void
+    {
+        $this->users();
+        Db::table('users')->where('id', 1)->update(['role' => 'admin']);
+        $panel = $this->admin();
+        $headers = ['host' => 'localhost', 'x-lyn-admin' => '1', 'content-type' => 'application/json'];
+        $login = static fn (string $name): int => $panel->handle(new Request('POST', '/_lyn/admin/api/login', [], $headers,
+            json_encode(['email' => "{$name}@example.test", 'password' => 'secret']), [], '127.0.0.1'), '127.0.0.1')->status;
+        $schema = static fn (): int => $panel->handle(new Request('GET', '/_lyn/admin/api/schema', [], $headers, '', [], '127.0.0.1'), '127.0.0.1')->status;
+        Assert::same(403, $login('b'), 'an ordinary account');
+        Assert::same(401, $schema());
+        Assert::same(200, $login('a'), 'an administrator');
+        Assert::same(200, $schema());
+        Db::table('users')->where('id', 1)->update(['role' => '']);
+        Assert::same(401, $schema(), 'no administrator any more');
+        Db::table('users')->where('id', 1)->update(['role' => 'admin']);
+        Assert::same(200, $login('a'));
+        Db::table('users')->where('id', 1)->update(['password' => password_hash('new', PASSWORD_BCRYPT, ['cost' => 4])]);
+        Assert::same(401, $schema(), 'a changed password');
+    }
+
+    /** H-45: an IPv6 network, 2^64 addresses of one visitor, counts as one address */
+    private function ipv6NetworksCountOnce(): void
+    {
+        $panel = $this->admin(authenticate: static fn (): bool => false);
+        $status = 0;
+        for ($i = 0; $i < 11; $i++) {
+            $ip = "2001:db8:1:2:{$i}::1";
+            $status = $panel->handle(new Request('POST', '/_lyn/admin/api/login', [], ['host' => 'localhost', 'x-lyn-admin' => '1',
+                'content-type' => 'application/json'], json_encode(['email' => "user{$i}", 'password' => 'x']), [], $ip), $ip)->status;
+        }
+        Assert::same(429, $status);
+        Assert::same(['2001:db8:1:2::/64', '1.2.3.4', '1.2.3.4', '::1'],
+            array_map(RateLimiter::addressKey(...), ['2001:db8:1:2:3::4', '1.2.3.4', '::ffff:1.2.3.4', '::1']));
+    }
+
+    /** H-37: behind lyn-hmr, X_Forwarded_For can't make a client on the network look local (which opens Studio) */
+    private function underscoreHeadersDontChangeTheAddress(): void
+    {
+        file_put_contents($this->dir . '/router.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true)
+            . '; \Lyn\Autoloader::register(); \Lyn\Dev\HmrBinary::trustProxiedClient(); echo $_SERVER["REMOTE_ADDR"];');
+        putenv(HmrBinary::PROXY_ENV . '=1');
+        try {
+            [$server, $port] = self::serve($this->dir . '/router.php');
+        } finally {
+            putenv(HmrBinary::PROXY_ENV);
+        }
+        try {
+            $ask = static fn (string $headers): string => (string) file_get_contents("http://127.0.0.1:{$port}/", false,
+                stream_context_create(['http' => ['header' => $headers]]));
+            Assert::same('192.168.1.9', $ask("X-Forwarded-For: 192.168.1.9\r\n"));
+            Assert::same('', $ask("X-Forwarded-For: 192.168.1.9\r\nX_Forwarded_For: 127.0.0.1\r\n"));
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+    }
+
+    /** H-53: in a process that answers many requests, the visitor before isn't still signed in */
+    private function eachRequestAsksWhoTheVisitorIs(): void
+    {
+        file_put_contents($this->dir . '/lyn.json', json_encode(['sources' => ['ui' => 'Hr2\\Who'], 'cache' => '.lyn-cache', 'pages' => 'ui/Pages']));
+        mkdir($this->dir . '/ui/Pages', 0777, true);
+        file_put_contents($this->dir . '/ui/Pages/Who.lyn', "<?php\nnamespace Hr2\\Who\\Pages;\nfunction Who(): mixed { \$u = \\Lyn\\Auth::user(); return <p>{\$u['name'] ?? 'guest'}</p>; }\n");
+        $app = App::fromConfig($this->dir . '/lyn.json');
+        $visitor = ['id' => 1, 'name' => 'Ann'];
+        Auth::configure(currentUserResolver: static function () use (&$visitor): ?array {
+            return $visitor;
+        });
+        Assert::contains('Ann', $app->handle('GET', '/who')->body);
+        $visitor = null;
+        Assert::contains('guest', $app->handle('GET', '/who')->body, 'the next visitor');
+    }
+
+    /** H-45: a token with fewer permissions doesn't get those of the user's other one */
+    private function permissionsOfATokenAreItsOwn(): void
+    {
+        $wide = ['id' => 7, 'permissions' => ['*']];
+        Assert::true(Permissions::allowed('billing.refund', $wide));
+        Assert::true(!Permissions::allowed('billing.refund', ['id' => 7, 'permissions' => ['tasks.view']] ), 'the narrower one');
+    }
+
     /** H-45: someone let into the console by a role can't give themselves more */
     private function delegatesCantEscalate(): void
     {
@@ -279,11 +362,16 @@ final class HardeningRound2Test
             return $panel->handle(new Request($method, "/_lyn/admin/api/rbac/{$what}", [],
                 ['host' => 'localhost', 'x-lyn-admin' => '1', 'content-type' => 'application/json'], json_encode($body), [], '127.0.0.1'), '127.0.0.1')->status;
         };
-        $staff = Permissions::createRole('Staff', permissions: ['console.access', 'tasks.*']);
+        $staff = Permissions::createRole('Staff', permissions: ['console.access', 'admin.rbac', 'tasks.*']);
+        $viewer = Permissions::createRole('Viewer', permissions: ['console.access']);
+        Permissions::createUserGroup('Viewers', roleIds: [$viewer['id']], memberIds: [3]);
         $owner = Permissions::createRole('Owner', permissions: ['*']);
         $staffGroup = Permissions::createUserGroup('Staff', roleIds: [$staff['id']], memberIds: [2]);
         $owners = Permissions::createUserGroup('Owners', roleIds: [$owner['id']], memberIds: [1]);
 
+        Auth::login(3);
+        Assert::same(403, $call('GET', 'inspect', []), 'the console alone opens nothing of Access Control');
+        Assert::same(403, $call('POST', 'roles', ['name' => 'Mine', 'permissions' => ['console.access']]));
         Auth::login(2);
         Assert::same(403, $call('POST', 'roles', ['id' => $staff['id'], 'name' => 'Staff', 'permissions' => ['console.access', '*']]), 'more for their own role');
         Assert::same(403, $call('POST', 'groups', ['id' => $owners['id'], 'name' => 'Owners', 'roleIds' => [$owner['id']], 'memberIds' => ['1', '2']]), 'joining a stronger group');
@@ -433,7 +521,7 @@ final class HardeningRound2Test
     {
         Db::connect('sqlite::memory:');
         Db::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password TEXT, totp TEXT)');
-        foreach ([1 => 'a', 2 => 'b'] as $id => $name) {
+        foreach ([1 => 'a', 2 => 'b', 3 => 'c'] as $id => $name) {
             Db::table('users')->insert(['id' => $id, 'name' => $name, 'email' => "{$name}@example.test", 'role' => '',
                 'password' => password_hash('secret', PASSWORD_BCRYPT, ['cost' => 4]), 'totp' => 'TOTP-SECRET']);
         }

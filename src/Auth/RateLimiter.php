@@ -67,6 +67,22 @@ final class RateLimiter
     }
 
     /**
+     * The part of an address to count by: an IPv6 visitor has a /64 network, 2^64 addresses to send each request
+     * from, so it counts as one. An IPv4 address, also written as ::ffff:1.2.3.4, as it is.
+     */
+    public static function addressKey(string $ip): string
+    {
+        $bytes = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? inet_pton($ip) : false;
+        if ($bytes === false) {
+            return $ip;
+        }
+        if (str_starts_with($bytes, str_repeat("\0", 10) . "\xFF\xFF")) {
+            return (string) inet_ntop(substr($bytes, 12));
+        }
+        return $bytes === inet_pton('::1') ? '::1' : inet_ntop(substr($bytes, 0, 8) . str_repeat("\0", 8)) . '/64';
+    }
+
+    /**
      * Records a hit for $key and returns the new hit count (atomic under flock when file-backed).
      */
     public static function hit(string $key, int $decaySeconds = 60, ?int $now = null): int

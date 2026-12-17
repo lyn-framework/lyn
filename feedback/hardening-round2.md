@@ -13,7 +13,13 @@ P = `tests/HardeningRound2Test.php`, G = `hmr/main_test.go`.
 | H-48 | High | SPA navigation parsed and ran whatever a same-origin link returned as HTML: an uploaded file served as an attachment or with a `sandbox` CSP ran its scripts in the app. | Such responses are full page loads. Scripts without a valid nonce of the fetched page's own CSP don't run. | R `navigationSwapsInOnlyPages` |
 | H-48 | Medium | Markup inside `html={...}` could carry `data-pe-*` attributes or form controls named like DOM properties, and so call row handlers with arguments of its choice, hang the tab, or stop hydration. | Content inside `html={...}` is never looked at for handlers, islands or slots; the walks use the native getters. | R `htmlContentCannotReachRowHandlers`, `clobberingFormsLeaveIslandsAlone`, `clobberedZIndexState` |
 | H-48 | Medium | `<object data={$url}>` accepted `javascript:` URLs, on the server and in the browser. | `data` is a URL attribute. | R `urlsInObjectData` |
-| H-45 | High | A role that was given the console's ability could give itself `*`, join a stronger group, or delete roles. | Changes need the permissions involved, `*` or `rbac.manage`. | P `delegatesCantEscalate` |
+| H-53 | High (Octane) | `Lyn\Auth` kept the signed-in user, and a sign-in made with it, in static state: in a long-running worker the next visitor was signed in as the one before. | Forgotten after each request (Laravel middleware); `App` asks a `currentUserResolver` again for each request. | `LaravelInProcessTest`, P `eachRequestAsksWhoTheVisitorIs` |
+| H-37 | High (dev, `--host`) | Behind lyn-hmr, a client on the network that sent `X_Forwarded_For: 127.0.0.1` counted as local, which opens Studio (SQL, impersonation). Confirmed against the real binary and `php -S`. | The binary drops such headers; PHP refuses them too, so older binaries are covered. | P `underscoreHeadersDontChangeTheAddress`, G `TestProxyDropsUnderscoreForwardingHeaders` |
+| H-45 | High | Anyone let into the console could use Access Control: give their own role `*`, join a stronger group, delete roles. | It needs an administrator or `admin.rbac`, whose holders can only hand out and change what they hold. | P `delegatesCantEscalate` |
+| H-45 | Medium (not production) | With a users table and no ability, guard or authenticator, every user of the app could sign in to the console. Production refuses that setup. | Only administrators' accounts. | P `ordinaryUsersStayOutOfTheConsole` |
+| H-45 | Low | Effective permissions were cached by user id and role, so a token with fewer permissions got those of the user's other one within a request (or a worker's life). | They are part of the key. | P `permissionsOfATokenAreItsOwn` |
+| H-45 | Medium | Every address of an IPv6 network had limits of its own, for sign-ins and `#[RateLimit]`. | Counted per `/64`. | P `ipv6NetworksCountOnce` |
+| H-40 | Medium | `job_progress()` and the job channel sent the text of any exception to the page, in production too. | "The job failed", unless it is an `RpcError` or debug mode. | `QueueTest` |
 | H-45 | Medium | Admin sign-in was limited only per address, and signing in to an account of one's own reset the count (48 guesses a minute instead of 10). | Also per account, and a successful sign-in no longer clears the address's count. Addresses that signed in before are exempt from the account limit, so nobody can lock the owner out. | P `adminLoginIsLimitedPerAccount` |
 | H-45 | Low | `rbac/inspect` returned the whole users row minus the password (two-factor secrets, reset tokens). | Id, name, email and role only. | P `inspectorHidesOtherColumns` |
 | H-53 | Medium | Changing a password, or `LYN_ADMIN_PASSWORD`, left every existing session signed in. | Sessions remember which password they were made with. | P `newPasswordEndsOldSessions`, `newAdminPasswordEndsOldSessions` |
@@ -39,13 +45,27 @@ Commit "Browser runtime: swap in only pages, ...". `runtime/dist` was rebuilt.
 - `php.js`: `zState`.
 - On the server: the list of URL attributes needs `data` too (`Html::URL_ATTRS`).
 
+## Checked because of the Rails audit, and not a problem here
+
+- Helpers only server code calls aren't in the browser bundle: only those the markup or other sent helpers use.
+- Queue: 80 jobs and six workers on one SQLite file gave 80 runs. Each PHP process has its own connection, so no request
+  can join another's transaction.
+- JSON, form and query numbers of a million digits take 2 to 3 ms.
+- The development quick sign-in refuses a Host that isn't local (403, already in round 1).
+- Database exceptions hold no SQL text. MySQL's and PostgreSQL's own messages can name the duplicate value.
+
 ## Upgrade notes
 
 - **Password changes sign the user out**, in the session that made the change too. Call `Auth::login($id)` after it. Code
   that re-hashes a password itself after `Auth::login()` ends that session once. `Auth::id()` may now run the query that
   `Auth::user()` runs. Custom resolvers are unaffected.
-- **Access Control** in the console: when `ability:` is a permission given by roles, users without `*` or `rbac.manage` can
-  only hand out what they hold. Give administrators `*` or `rbac.manage` before upgrading if they have neither.
+- **Access Control** in the console needs an administrator (a `role` of `admin`, `super`, `superadmin`, `super_admin` or
+  `owner`, `*`, or the `admin` ability) or the new `admin.rbac` permission. If yours are called something else, define the
+  gate: `Auth::defineGate('admin', ...)`. `LYN_ADMIN_PASSWORD` and `authenticate:` sign-ins aren't affected.
+- **The console with a users table and no ability** (development) lets in only administrators' accounts.
+- **Rate limits** count an IPv6 `/64` network as one address.
+- **Job errors**: outside debug mode `job_progress()['error']` is "The job failed". Throw an `RpcError` for a message
+  visitors should see; `Queue::failed()` and `Queue::recentProgress()` keep the exception.
 - **Admin sign-in** allows 20 attempts in 5 minutes per account from new addresses. Changing `LYN_ADMIN_PASSWORD` ends
   sessions made from now on; those from before the upgrade run out on their own.
 - **Temp files moved** to `/tmp/lyn-<uid>/`. Compiled files are made again; limits kept in the temp folder start over.
@@ -64,8 +84,8 @@ Commit "Browser runtime: swap in only pages, ...". `runtime/dist` was rebuilt.
 ## Left open
 
 - Released versions still download from the organisation's old name: upgrade.
-- A gate, guard or authenticator that lets staff into the console lets them change Access Control unless an `rbac.manage`
-  gate is defined (kept for compatibility; documented in `docs/admin.md`).
+- In a long-running worker that calls `App::handle()` itself (not Laravel), sessions aren't kept apart: PHP has none on the
+  command line, and the stand-in is one for the whole process. `App` doesn't claim to support that.
 - User HTML with `<img name="querySelector">` and similar can still break the page it is on (no code runs).
 - `lyn serve` on a single file answers `/_lyn/hmr` without a Host check; it holds only a hash.
 - The dev profiler stores request URLs with their query, tokens included (development only).
