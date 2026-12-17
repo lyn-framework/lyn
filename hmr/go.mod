@@ -1,3 +1,3 @@
-module github.com/lyn-framework/lyn/hmr
+module github.com/lynjsx/lyn-php/hmr
 
 go 1.24

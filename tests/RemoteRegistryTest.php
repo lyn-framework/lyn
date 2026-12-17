@@ -33,7 +33,7 @@ PHP;
         $fetchedUrls = [];
         $fetcher = static function (string $url) use ($badgeSrc, $sha, &$fetchedUrls): array {
             $fetchedUrls[] = $url;
-            if ($url === 'https://api.github.com/repos/lyn-framework/components/commits/main') {
+            if ($url === 'https://api.github.com/repos/lynjsx/php-components/commits/main') {
                 return ['status' => 200, 'body' => json_encode(['sha' => $sha, 'commit' => ['message' => 'Add StatusBadge']])];
             }
             if (str_ends_with($url, '/registry.json')) {
@@ -78,7 +78,7 @@ PHP;
         };
         RemoteRegistry::setFetcher($fetcher);
 
-        $list = RemoteRegistry::list('lyn-framework/components', 'main');
+        $list = RemoteRegistry::list('lynjsx/php-components', 'main');
         Assert::same('registry.json', $list['source'], 'discovered via registry.json');
         Assert::same(false, $list['empty'], 'not empty');
         Assert::same(2, count($list['items']), 'filtered out path-traversal entry');
@@ -89,13 +89,13 @@ PHP;
         Assert::same(null, $list['items'][1]['website'], 'rejected javascript: website URL');
         Assert::same($sha, $list['commit'], 'the listing says which commit it was read at');
         Assert::same('main', $list['branch']);
-        Assert::same("https://raw.githubusercontent.com/lyn-framework/components/{$sha}/registry.json", $fetchedUrls[1], 'registry.json is fetched by commit, not branch');
-        Assert::same("https://raw.githubusercontent.com/lyn-framework/components/{$sha}/components/StatusBadge.png", $list['items'][0]['imageUrl'], 'images by commit too');
+        Assert::same("https://raw.githubusercontent.com/lynjsx/php-components/{$sha}/registry.json", $fetchedUrls[1], 'registry.json is fetched by commit, not branch');
+        Assert::same("https://raw.githubusercontent.com/lynjsx/php-components/{$sha}/components/StatusBadge.png", $list['items'][0]['imageUrl'], 'images by commit too');
 
         $preview = RemoteRegistry::preview('components/StatusBadge.lyn');
         Assert::same($sha, $preview['commit'], 'a preview says its commit');
         Assert::same(hash('sha256', $badgeSrc), $preview['sha256'], 'and the hash of what it fetched');
-        Assert::same("https://raw.githubusercontent.com/lyn-framework/components/{$sha}/components/StatusBadge.lyn", $preview['url']);
+        Assert::same("https://raw.githubusercontent.com/lynjsx/php-components/{$sha}/components/StatusBadge.lyn", $preview['url']);
         Assert::same(1, count(array_filter($fetchedUrls, static fn (string $u): bool => str_contains($u, '/commits/'))), 'the branch is resolved once for a listing and the previews right after it');
 
         // 2. Preview & Install via Studio endpoints
@@ -111,7 +111,7 @@ PHP;
             $demoQuery = [
                 'file' => 'components/StatusBadge.lyn',
                 'demo' => 'components/StatusBadgeDemo.lyn',
-                'repo' => 'lyn-framework/components',
+                'repo' => 'lynjsx/php-components',
             ];
 
             // Another site can't make Studio fetch remote code, or run it: an <img> or <script> on any page
@@ -155,7 +155,7 @@ PHP;
             Assert::true(!is_dir($project->cacheDir() . '/studio-demos'), 'refused demo requests write and run nothing');
             RemoteRegistry::setFetcher($fetcher);
 
-            $remResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote', ['repo' => 'lyn-framework/components'], $studioCall, '', [], '127.0.0.1'));
+            $remResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote', ['repo' => 'lynjsx/php-components'], $studioCall, '', [], '127.0.0.1'));
             Assert::same(200, $remResp->status, 'Studio ui/remote 200');
             $remData = json_decode($remResp->body, true);
             Assert::same(2, count($remData['items']), 'Studio lists 2 remote components');
@@ -174,7 +174,7 @@ PHP;
             $instResp = $studio->handle(new Request('POST', Studio::PREFIX . '/api/ui/remote/install', [], [
                 'x-lyn-studio' => '1',
                 'content-type' => 'application/json',
-            ], json_encode(['file' => 'components/StatusBadge.lyn', 'repo' => 'lyn-framework/components']), [], '127.0.0.1'));
+            ], json_encode(['file' => 'components/StatusBadge.lyn', 'repo' => 'lynjsx/php-components']), [], '127.0.0.1'));
             Assert::same(200, $instResp->status, 'Studio ui/remote/install 200');
             $installedPath = $dir . '/ui/Components/StatusBadge.lyn';
             Assert::true(is_file($installedPath), 'StatusBadge.lyn installed');
@@ -191,7 +191,7 @@ PHP;
             $pinResp = $studio->handle(new Request('POST', Studio::PREFIX . '/api/ui/remote/install', [], [
                 'x-lyn-studio' => '1',
                 'content-type' => 'application/json',
-            ], json_encode(['file' => 'components/StatusBadge.lyn', 'repo' => 'lyn-framework/components', 'branch' => 'main', 'commit' => $sha, 'force' => true]), [], '127.0.0.1'));
+            ], json_encode(['file' => 'components/StatusBadge.lyn', 'repo' => 'lynjsx/php-components', 'branch' => 'main', 'commit' => $sha, 'force' => true]), [], '127.0.0.1'));
             Assert::same(200, $pinResp->status, 'pinned Studio install 200');
             Assert::same($sha, json_decode($pinResp->body, true)['commit'] ?? null);
             Assert::same([], array_values(array_filter($asked, static fn (string $u): bool => str_contains($u, '/commits/'))), 'no branch lookup for a pinned install');
@@ -229,7 +229,7 @@ PHP;
                 }
                 return ['status' => 404, 'body' => ''];
             });
-            $treeList = RemoteRegistry::list('lyn-framework/components', 'main', null, true);
+            $treeList = RemoteRegistry::list('lynjsx/php-components', 'main', null, true);
             Assert::same('github-tree', $treeList['source'], 'fell back to github-tree');
             Assert::same(1, count($treeList['items']), 'grouped Modal component package into 1 entry');
             Assert::same('Modal', $treeList['items'][0]['name'], 'extracted Modal name');
@@ -247,20 +247,20 @@ PHP;
 
             // 4. Graceful empty repository (404/409)
             RemoteRegistry::setFetcher(static fn (): array => ['status' => 404, 'body' => '{"message":"This repository is empty."}']);
-            $emptyList = RemoteRegistry::list('lyn-framework/components', 'main', null, true);
+            $emptyList = RemoteRegistry::list('lynjsx/php-components', 'main', null, true);
             Assert::true($emptyList['empty'], 'empty repo handled gracefully');
             Assert::same([], $emptyList['items'], 'empty items list');
             Assert::same(null, $emptyList['commit'], 'no commit to show');
 
             // The branch can't be resolved (rate limit, outage): an error, never the unpinned branch
             RemoteRegistry::setFetcher(static fn (string $url): array => ['status' => 403, 'body' => '{"message":"API rate limit exceeded"}']);
-            Assert::throws(static fn () => RemoteRegistry::list('lyn-framework/components', 'main', null, true), 'Could not resolve lyn-framework/components@main to a commit (HTTP 403)');
+            Assert::throws(static fn () => RemoteRegistry::list('lynjsx/php-components', 'main', null, true), 'Could not resolve lynjsx/php-components@main to a commit (HTTP 403)');
             Assert::throws(static fn () => RemoteRegistry::preview('components/StatusBadge.lyn'), 'HTTP 403');
             RemoteRegistry::setFetcher(static fn (string $url): array => ['status' => 200, 'body' => '{"sha":"main"}']);
-            Assert::throws(static fn () => RemoteRegistry::resolveCommit('lyn-framework/components', 'main'), 'Could not resolve', 'a reply that is not a SHA');
+            Assert::throws(static fn () => RemoteRegistry::resolveCommit('lynjsx/php-components', 'main'), 'Could not resolve', 'a reply that is not a SHA');
             RemoteRegistry::setFetcher(static fn (string $url): array => ['status' => 404, 'body' => '']);
-            Assert::same(null, RemoteRegistry::resolveCommit('lyn-framework/components', 'gone'), 'a missing branch is null');
-            Assert::throws(static fn () => RemoteRegistry::preview('components/StatusBadge.lyn', 'lyn-framework/components', 'gone'), "no branch or commit 'gone'");
+            Assert::same(null, RemoteRegistry::resolveCommit('lynjsx/php-components', 'gone'), 'a missing branch is null');
+            Assert::throws(static fn () => RemoteRegistry::preview('components/StatusBadge.lyn', 'lynjsx/php-components', 'gone'), "no branch or commit 'gone'");
 
             // 5. Security: rejects invalid repo format
             $badRepo = false;
@@ -289,7 +289,7 @@ PHP;
         $entry = $lock['components']['ui/Components/StatusBadge.lyn'] ?? null;
         Assert::true(is_array($entry), 'keyed by the installed path, relative to the project');
         Assert::same(1, $lock['lockfileVersion']);
-        Assert::same('lyn-framework/components', $entry['repo']);
+        Assert::same('lynjsx/php-components', $entry['repo']);
         Assert::same('main', $entry['branch']);
         Assert::same($sha, $entry['commit'], 'the commit it came from');
         Assert::same('components/StatusBadge.lyn', $entry['file']);
@@ -304,7 +304,7 @@ PHP;
             return $fetcher($url);
         });
         $pinned = RemoteRegistry::installPinned('components/StatusBadge.lyn', $dir . '/ui/Components', 'App\\Ui\\Components', branch: strtoupper($sha), overwrite: true);
-        Assert::same(["https://raw.githubusercontent.com/lyn-framework/components/{$sha}/components/StatusBadge.lyn"], $calls, 'a SHA is fetched by, not resolved');
+        Assert::same(["https://raw.githubusercontent.com/lynjsx/php-components/{$sha}/components/StatusBadge.lyn"], $calls, 'a SHA is fetched by, not resolved');
         Assert::same($sha, $pinned['commit']);
         Assert::same($lockFile, $pinned['lockFile']);
         Assert::same($dir . '/ui/Components/StatusBadge.lyn', $pinned['path']);

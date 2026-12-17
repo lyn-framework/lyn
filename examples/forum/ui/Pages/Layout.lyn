@@ -26,7 +26,7 @@ function Layout(mixed $children = null): mixed
             <SiteHeader viewer={$viewer} />
             <main id="main" class="page">{$children}</main>
             <footer class="site-footer">
-                <span>Agora · a forum built with <a href="https://github.com/lyn-framework/lyn">Lyn</a></span>
+                <span>Agora · a forum built with <a href="https://github.com/lynjsx/lyn-php">Lyn</a></span>
                 <span><a href="/feed.xml">RSS</a> · <a href="/api/v1/threads">JSON API</a> · <a href="/t/1">How this forum works</a></span>
             </footer>
         </>

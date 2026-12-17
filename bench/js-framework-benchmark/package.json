@@ -4,7 +4,7 @@
   "description": "Lyn: PHP components with JSX, rendered on the server and updated in the browser",
   "js-framework-benchmark": {
     "frameworkVersion": "0.3.2",
-    "frameworkHomeURL": "https://github.com/lyn-framework/lyn"
+    "frameworkHomeURL": "https://github.com/lynjsx/lyn-php"
   },
   "scripts": {
     "dev": "exit 0",

@@ -16,9 +16,12 @@ use RuntimeException;
  */
 final class HmrBinary
 {
-    public const RELEASES = 'https://github.com/lyn-framework/lyn/releases';
+    public const RELEASES = 'https://github.com/lynjsx/lyn-php/releases';
 
     public const CHECKSUMS = 'lyn-hmr-checksums.txt';
+
+    /** The most bytes `lyn hmr install` reads of one file (a build is about 10 MB) */
+    private const MAX_DOWNLOAD = 104_857_600;
 
     /** @var list<string> */
     public const PLATFORMS = ['darwin-arm64', 'darwin-amd64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64'];
@@ -270,10 +273,15 @@ final class HmrBinary
 
     private static function download(string $url): string
     {
+        // GitHub answers a release's download with a redirect to where the file is stored
         $context = stream_context_create([
             'http' => ['follow_location' => 1, 'max_redirects' => 5, 'timeout' => 60, 'user_agent' => 'lyn-hmr-installer', 'ignore_errors' => true],
+            'ssl' => ['verify_peer' => true, 'verify_peer_name' => true, 'allow_self_signed' => false],
         ]);
-        $body = @file_get_contents($url, false, $context);
+        $body = @file_get_contents($url, false, $context, 0, self::MAX_DOWNLOAD + 1);
+        if (is_string($body) && strlen($body) > self::MAX_DOWNLOAD) {
+            throw new RuntimeException("Download failed ({$url}: larger than " . self::MAX_DOWNLOAD . ' bytes)');
+        }
         $status = 0;
         $headers = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? []);
         foreach ($headers ?? [] as $header) {

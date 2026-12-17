@@ -9,7 +9,7 @@ use Lyn\Lyn;
 use RuntimeException;
 
 /**
- * Online Component Explorer for GitHub-hosted Lyn UI libraries (default: `lyn-framework/components`).
+ * Online Component Explorer for GitHub-hosted Lyn UI libraries (default: `lynjsx/php-components`).
  *
  * Standard per-component folder convention:
  *
@@ -34,8 +34,11 @@ use RuntimeException;
  */
 final class RemoteRegistry
 {
-    public const DEFAULT_REPO = 'lyn-framework/components';
+    public const DEFAULT_REPO = 'lynjsx/php-components';
     public const DEFAULT_BRANCH = 'main';
+    private const OLD_REPO = 'lyn-framework/components';
+    /** The most bytes read of one file or listing: a component is a few KB */
+    private const MAX_BYTES = 5_242_880;
     private const CACHE_TTL = 300; // 5 minutes
     public const LOCK_FILE = 'lyn-ui.lock.json';
     /** How long a branch's resolved commit is reused: one Studio action (a demo fetches two files) sees one commit */
@@ -154,7 +157,7 @@ final class RemoteRegistry
                         'docs' => $docs,
                         'faq' => $faq,
                         'image' => $image,
-                        'imageUrl' => $image !== null ? "https://raw.githubusercontent.com/{$repo}/{$commit}/{$image}" : null,
+                        'imageUrl' => $image !== null ? self::rawUrl($repo, $commit, $image) : null,
                         'kind' => str_ends_with($file, '.lyn-ui.json') ? 'bundle' : 'lyn',
                     ];
                 }
@@ -262,7 +265,7 @@ final class RemoteRegistry
                 'docs' => $g['docs'],
                 'faq' => $g['faq'],
                 'image' => $g['image'],
-                'imageUrl' => $g['image'] !== null ? "https://raw.githubusercontent.com/{$repo}/{$commit}/{$g['image']}" : null,
+                'imageUrl' => $g['image'] !== null ? self::rawUrl($repo, $commit, $g['image']) : null,
                 'kind' => $isBundle ? 'bundle' : 'lyn',
             ];
         }
@@ -351,11 +354,11 @@ final class RemoteRegistry
             throw new RuntimeException("{$repo} has no branch or commit '{$branch}'");
         }
 
-        $url = "https://raw.githubusercontent.com/{$repo}/{$commit}/{$file}";
+        $url = self::rawUrl($repo, $commit, $file);
         $resp = self::fetch($url);
         if ($resp['status'] >= 500) {
             // Fallback to GitHub Contents API when raw.githubusercontent.com CDN returns a transient 5xx
-            $apiUrl = "https://api.github.com/repos/{$repo}/contents/{$file}?ref=" . rawurlencode($commit);
+            $apiUrl = "https://api.github.com/repos/{$repo}/contents/" . implode('/', array_map('rawurlencode', explode('/', $file))) . '?ref=' . rawurlencode($commit);
             $apiResp = self::fetch($apiUrl);
             if ($apiResp['status'] === 200) {
                 $decoded = json_decode($apiResp['body'], true);
@@ -401,6 +404,9 @@ final class RemoteRegistry
         // 404: no such repository or branch; 409: an empty repository; 422: no commit for that name
         if (in_array($resp['status'], [404, 409, 422], true)) {
             return null;
+        }
+        if (in_array($resp['status'], [301, 302, 307, 308], true)) {
+            throw new RuntimeException("{$repo} has moved on GitHub: use its current owner/name");
         }
         $sha = $resp['status'] === 200 ? (json_decode($resp['body'], true)['sha'] ?? null) : null;
         if (!is_string($sha) || !self::isCommitSha($sha)) {
@@ -526,7 +532,7 @@ final class RemoteRegistry
             throw new RuntimeException("Invalid component filename: '{$file}'");
         }
 
-        $ns = trim($namespace, '\\');
+        $ns = UiKit::checkNamespace($namespace);
         if (preg_match('/^\s*namespace\s+[^;]+;/m', $source) === 1) {
             $rewritten = (string) preg_replace('/^\s*namespace\s+[^;]+;/m', "namespace {$ns};", $source, 1);
         } else {
@@ -536,14 +542,8 @@ final class RemoteRegistry
         // Verify the remote component compiles cleanly before writing to disk
         Lyn::compileSource($rewritten, "{$name}.lyn");
 
-        if (!is_dir($destDir)) {
-            mkdir($destDir, 0775, true);
-        }
         $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $name . '.lyn';
-        if (is_file($path) && !$overwrite) {
-            throw new RuntimeException("Component already exists: {$path} (pass force to overwrite)");
-        }
-        file_put_contents($path, $rewritten);
+        UiKit::writeNew($path, $rewritten, $overwrite, 'pass force to overwrite');
         return $path;
     }
 
@@ -610,7 +610,9 @@ final class RemoteRegistry
         if (preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $repo) !== 1) {
             throw new RuntimeException("Invalid GitHub repository format '{$repo}' (expected owner/repo)");
         }
-        return $repo;
+        // The library's old address. GitHub redirects it only until someone registers the old organisation name,
+        // and whoever does decides what these files say: settings and lock files that still have it get the new one
+        return strcasecmp($repo, self::OLD_REPO) === 0 ? self::DEFAULT_REPO : $repo;
     }
 
     private static function validateBranch(string $branch): string
@@ -658,6 +660,15 @@ final class RemoteRegistry
         return $url;
     }
 
+    /**
+     * The raw.githubusercontent.com URL of a file. Its name is encoded: a `?` or `#` in one a registry.json lists
+     * would otherwise end the path, and another file would be read than the one shown and recorded.
+     */
+    private static function rawUrl(string $repo, string $ref, string $file): string
+    {
+        return "https://raw.githubusercontent.com/{$repo}/{$ref}/" . implode('/', array_map('rawurlencode', explode('/', $file)));
+    }
+
     /** @return array{status: int, body: string} */
     private static function fetch(string $url): array
     {
@@ -666,14 +677,8 @@ final class RemoteRegistry
         }
         $last = ['status' => 503, 'body' => ''];
         for ($attempt = 1; $attempt <= 3; $attempt++) {
-            $ctx = stream_context_create([
-                'http' => [
-                    'method' => 'GET',
-                    'header' => "User-Agent: lyn-studio\r\nAccept: application/vnd.github+json\r\n",
-                    'timeout' => 8,
-                    'ignore_errors' => true,
-                ],
-            ]);
+            // No redirects: a file and its commit are read from GitHub itself or not at all
+            $ctx = \Lyn\Http\Outbound::context('GET', ['User-Agent' => 'lyn-studio', 'Accept' => 'application/vnd.github+json'], '', 8.0);
             $fp = @fopen($url, 'rb', false, $ctx);
             if ($fp === false) {
                 if ($attempt < 3) {
@@ -683,10 +688,13 @@ final class RemoteRegistry
                 throw new RuntimeException("Failed to fetch {$url}");
             }
             try {
-                $body = (string) stream_get_contents($fp);
+                $body = (string) stream_get_contents($fp, self::MAX_BYTES + 1);
                 $meta = stream_get_meta_data($fp);
             } finally {
                 fclose($fp);
+            }
+            if (strlen($body) > self::MAX_BYTES) {
+                throw new RuntimeException("{$url} is larger than " . self::MAX_BYTES . ' bytes');
             }
             $status = 200;
             foreach (($meta['wrapper_data'] ?? []) as $line) {

@@ -1726,7 +1726,7 @@ async function renderUi(sub) {
   `);
 
   if (sub === 'remote') {
-    const repo = cache.remoteRepo || 'lyn-framework/components';
+    const repo = cache.remoteRepo || 'lynjsx/php-components';
     const branch = cache.remoteBranch || 'main';
     cache.remCategory = '';
     cache.remTag = '';
@@ -1844,7 +1844,7 @@ async function renderUi(sub) {
 }
 
 window.loadRemoteCatalog = async (refresh = false) => {
-  const repo = (document.getElementById('rem-repo')?.value || 'lyn-framework/components').trim();
+  const repo = (document.getElementById('rem-repo')?.value || 'lynjsx/php-components').trim();
   const branch = (document.getElementById('rem-branch')?.value || 'main').trim();
   cache.remoteRepo = repo;
   cache.remoteBranch = branch;
@@ -2062,7 +2062,7 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
   const item = (cache.remoteData?.items || [])[idx];
   if (!item) return;
   const targetFile = item[section] || item.file;
-  const repo = cache.remoteRepo || 'lyn-framework/components';
+  const repo = cache.remoteRepo || 'lynjsx/php-components';
   // The commit the listing was read at, so the preview and demo show what the list showed
   const branch = cache.remoteData?.commit || cache.remoteBranch || 'main';
   const box = document.getElementById('rem-preview');
@@ -2115,7 +2115,7 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
 };
 
 window.installRemoteComponent = async (file, force) => {
-  const repo = cache.remoteRepo || 'lyn-framework/components';
+  const repo = cache.remoteRepo || 'lynjsx/php-components';
   const branch = cache.remoteBranch || 'main';
   const commit = cache.remoteData?.commit || null;
   const res = await api('ui/remote/install', {method:'POST', body: JSON.stringify({file, repo, branch, commit, force})});
