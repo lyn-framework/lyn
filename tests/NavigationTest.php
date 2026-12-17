@@ -86,6 +86,7 @@ final class NavigationTest
             return;
         }
         try {
+            $this->otherServers($node);
             $this->navigation($node);
             $dir = $this->hotReload($node);
             $this->hotReloadWithoutSpa($node, $dir);
@@ -214,7 +215,8 @@ final class NavigationTest
             // A page without a heading; then the whole body swapped for a page without layouts
             await window.__lyn.navigate('/about');
             assert.strictEqual(b.$('p[class="about"]').textContent, 'No heading here');
-            assert.strictEqual(document.activeElement.getAttribute('tabindex'), '-1', 'focus stays where it was');
+            // (the heading that had the focus left with its page: as in a browser, the focus is back on the body)
+            assert.strictEqual(document.activeElement, document.body, 'focus is not moved into a page without a heading');
             for (const tag of b.$$('script[data-lyn-runtime]')) tag.removeAttribute('nonce');
             await window.__lyn.navigate('/bare');
             assert.strictEqual(location.pathname, '/bare');
@@ -564,6 +566,80 @@ final class NavigationTest
             assert.deepStrictEqual(b.errors, []);
             JS, $pages);
         self::runNode($node, $script, 'hot reload without spa');
+    }
+
+    /**
+     * Pages written the way other Lyn servers write them (doc-challenge C# DC-05, Perl DC-05): runtime modules as
+     * <script src> files of their own, island state at the end of the <body> (outside the slot), and island ids that
+     * start again on every page. The new page's modules load before its components run, and its islands start from
+     * its own state, not from that of the page before's island with the same id. A component whose code throws
+     * while it registers or hydrates is reported with its name, and the others still work (decision 2).
+     */
+    private function otherServers(string $node): void
+    {
+        $page = static fn (string $island, string $scripts, string $state): string => '<!DOCTYPE html><html><head>'
+            . '<meta name="lyn-navigation" content="spa"><meta name="lyn-layouts" content=""><meta name="lyn-version" content="1"><title>T</title></head>'
+            . '<body><a href="/">A</a> <a href="/b">B</a> <a href="/c">C</a><lyn-slot data-pe-slot="">' . $island . '</lyn-slot>'
+            . '<script data-lyn-runtime src="/lyn.js"></script><script data-lyn-runtime src="/lyn.js?part=nav"></script>'
+            . $scripts . $state . '</body></html>';
+        $html = ['status' => 200, 'headers' => ['Content-Type' => 'text/html; charset=utf-8']];
+        $pages = [
+            '/' => $html + ['body' => $page(
+                '<div data-pe-id="i1" data-pe-comp="A"><p>a</p></div>',
+                '<script data-lyn-components>__lyn.register("A", { texts: {} });</script>',
+                '<script type="application/json" data-pe-state="i1">{"state":{"count":1},"props":{}}</script>',
+            )],
+            '/b' => $html + ['body' => $page(
+                '<div data-pe-id="i1" data-pe-comp="B"><p>b</p></div>',
+                '<script src="/assets/context.js?v=1"></script><script data-lyn-components>__lyn.register("B", { texts: {}, context: {"cart": "cart"} });</script>',
+                '<script type="application/json" data-pe-state="i1">{"state":{"items":["x","y"],"cart":[]},"props":{}}</script>',
+            )],
+            // Three islands; the first one's code throws while it registers, the second one's while it hydrates
+            '/c' => $html + ['body' => $page(
+                '<div data-pe-id="i1" data-pe-comp="Bad"><p>bad</p></div><div data-pe-id="i2" data-pe-comp="Worse"><p>worse</p></div>'
+                . '<div data-pe-id="i3" data-pe-comp="Good"><button>0</button></div>',
+                '<script data-lyn-components>'
+                . '__lyn.guard("Bad", () => { __pe.fn.badHelper = null; __pe.fn.badHelper(); __lyn.register("Bad", {}); });'
+                . '__lyn.guard("Worse", () => { __lyn.register("Worse", { get events() { throw new Error("worse"); } }); });'
+                . '__lyn.guard("Good", () => { __lyn.register("Good", { events: [{ el: 0, event: "click", fn: (s) => { s.n++; } }], texts: {} }); });'
+                . '</script>',
+                '<script type="application/json" data-pe-state="i1">{"state":{},"props":{}}</script>'
+                . '<script type="application/json" data-pe-state="i2">{"state":{},"props":{}}</script>'
+                . '<script type="application/json" data-pe-state="i3">{"state":{"n":0},"props":{}}</script>',
+            )],
+        ];
+        $pages['/c']['body'] = str_replace('<button>0</button>', '<button data-pe-e="0">0</button>', $pages['/c']['body']);
+        $context = json_encode(dirname(\Lyn\Runtime\BrowserRuntime::path()) . '/context.js');
+        $script = $this->scenario(<<<JS
+            const loaded = [];
+            __lyn.loadScript = (src) => { loaded.push(new URL(src).pathname); require({$context}); };
+            assert.strictEqual(b.\$('[data-pe-comp="A"]').__peState.count, 1);
+            link('B').dispatchEvent({ type: 'click' });
+            await settle(30);
+            assert.deepStrictEqual(b.fullLoads, [], 'swapped in place');
+            assert.deepStrictEqual(loaded, ['/assets/context.js'], "the new page's runtime module is loaded");
+            assert.deepStrictEqual(b.errors.map((e) => String(e.error)), [], 'nothing is missing');
+            const island = b.\$('[data-pe-comp="B"]');
+            assert.deepStrictEqual(JSON.parse(__pe.php.json(island.__peState.items)), ['x', 'y'], "the new island starts from its own state");
+            assert.strictEqual(island.__peState.count, undefined, "not from the state of the page before's island i1");
+            assert.strictEqual(b.\$\$('script[data-pe-state="i1"]').length, 1, 'one state for each island id');
+            // Back and forth: the module is loaded once
+            link('A').dispatchEvent({ type: 'click' });
+            await settle(30);
+            assert.strictEqual(b.\$('[data-pe-comp="A"]').__peState.count, 1);
+            link('B').dispatchEvent({ type: 'click' });
+            await settle(30);
+            assert.deepStrictEqual(loaded, ['/assets/context.js']);
+            // One broken island never takes down the others
+            link('C').dispatchEvent({ type: 'click' });
+            await settle(30);
+            const named = b.errors.map((e) => e.component + ': ' + e.where);
+            assert.deepStrictEqual(named, ['Bad: registering', 'Worse: hydrating'], 'each failure is reported with its component');
+            const good = b.\$('[data-pe-comp="Good"]');
+            good.querySelector('button').dispatchEvent({ type: 'click' });
+            assert.strictEqual(good.__peState.n, 1, 'the island after them works');
+            JS, $pages);
+        self::runNode($node, $script, 'other servers');
     }
 
     /** A Node script showing $pages['/'] in the fake browser, then running $body (with await) on it. */

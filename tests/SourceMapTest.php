@@ -151,7 +151,7 @@ final class SourceMapTest
             Assert::contains('window.__lyn.islands = ', $prelude, 'the islands inspector');
             Assert::matches('/__lyn\.extend\(["\']server["\']/', $prelude, 'the runtime modules the components use');
             Assert::notContains('rpcUrl', $counter);
-            Assert::contains("      s.n++;\n      debugger;\n", $counter, 'readable, with debugger;');
+            Assert::contains("      s.n = __pe.php.inc(s.n);\n      debugger;\n", $counter, 'readable, with debugger;');
             Assert::contains('//# sourceURL=lyn:///ui/Counter.lyn.Counter.js', $counter);
             Assert::contains('//# sourceURL=lyn:///ui/Plain.lyn.Plain.js', $plain);
 
@@ -174,7 +174,7 @@ final class SourceMapTest
                     $where[trim(substr($lines[$i], $col))] = [$map['sources'][$source], $line + 1];
                 }
             }
-            Assert::same([$counterUrl, 10], $where['s.n++;']);
+            Assert::same([$counterUrl, 10], $where['s.n = __pe.php.inc(s.n);']);
             Assert::same([$counterUrl, 11], $where['debugger;']);
             Assert::same([$utilUrl, 6], $where['return ($n * 2);'], 'a function from another file maps to it');
             Assert::same([$counterUrl, 8], $where['s.n),'], 'markup bindings map to their place');

@@ -116,9 +116,13 @@ final class JsEmitter
         }
         $entries = implode(",\n", $parts) . ($parts === [] ? ltrim($handlersPart, ",\n") : $handlersPart);
 
-        return $prelude . <<<JS
-window.__lyn && window.__lyn.register({$compName}, {
+        // In lyn.guard(): an exception in this component's code (its helpers, its registration) is reported with its
+        // name, and the components after it on the page still register and hydrate
+        return <<<JS
+window.__lyn && window.__lyn.guard({$compName}, () => {
+{$prelude}window.__lyn.register({$compName}, {
 {$entries}
+});
 });
 JS;
     }

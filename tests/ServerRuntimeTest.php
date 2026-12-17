@@ -390,7 +390,7 @@ PHP;
             $html = Lyn::renderPage($file, 'SrtInlinePage', title: 'A & B', inlineRuntime: true, runtimeParts: ['nav']);
             Assert::contains('<title>A &amp; B</title>', $html);
             Assert::contains("<script data-lyn-runtime>\n" . \Lyn\Runtime\BrowserRuntime::source() . "\n" . \Lyn\Runtime\BrowserRuntime::source('nav'), $html, 'the core and its parts, inline');
-            Assert::contains("<script data-lyn-components>\nwindow.__lyn&&window.__lyn.register(\"SrtInlinePage\"", $html, 'the components that rendered, inline');
+            Assert::contains("<script data-lyn-components>\nwindow.__lyn&&window.__lyn.guard(\"SrtInlinePage\",()=>{window.__lyn.register(\"SrtInlinePage\"", $html, 'the components that rendered, inline, each in lyn.guard()');
 
             $html = Lyn::renderPage($file, 'SrtInlinePage', runtimePath: '/lyn.js?v=1', runtimeParts: ['nav']);
             Assert::contains('<script data-lyn-runtime src="/lyn.js?v=1&amp;part=nav"></script>', $html);

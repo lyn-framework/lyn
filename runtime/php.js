@@ -5,6 +5,26 @@
 // `function name(...)` blocks, then one `name(...) { ... },` entry per function in the returned object, at the
 // indentation used here.
 (({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, setKey, toNumber, typeName, utf8Length, valuesOf, ownKeys, delKey, nextIndex, castKey, toJson, parseJson, isIntNumber, ORDER, NEXT }) => {
+  // The characters trim() takes away: the default ones, or those given, where 'a..f' is a range as in PHP
+  function trimSet(chars) {
+    if (chars === undefined) return ' \n\r\t\v\0';
+    const given = php.strval(chars);
+    return given.replace(/([^])\.\.([^])/g, (m, from, to) => {
+      const a = from.charCodeAt(0);
+      const b = to.charCodeAt(0);
+      if (b < a) return m; // (PHP warns and keeps the characters as they are)
+      let out = '';
+      for (let c = a; c <= b; c++) out += String.fromCharCode(c);
+      return out;
+    });
+  }
+
+  // Whether a string is in the Basic Multilingual Plane, where a UTF-16 unit is a character: the mb_ functions
+  // then index it directly, instead of splitting it into code points on every call
+  function astral(s) {
+    return /[\uD800-\uDFFF]/.test(s);
+  }
+
   function phpRound(value, precision) {
     const p = precision || 0;
     const m = Math.pow(10, p);
@@ -94,17 +114,20 @@
   return {
     // --- strings
     strlen(s) { return utf8Length(php.strval(s)); },
-    mb_strlen(s) { return [...php.strval(s)].length; },
+    mb_strlen(s) {
+      const str = php.strval(s);
+      return astral(str) ? [...str].length : str.length;
+    },
     trim(s, chars) { return php.rtrim(php.ltrim(s, chars), chars); },
     ltrim(s, chars) {
-      const set = chars === undefined ? ' \n\r\t\v\0' : php.strval(chars);
+      const set = trimSet(chars);
       const str = php.strval(s);
       let i = 0;
       while (i < str.length && set.includes(str[i])) i++;
       return str.slice(i);
     },
     rtrim(s, chars) {
-      const set = chars === undefined ? ' \n\r\t\v\0' : php.strval(chars);
+      const set = trimSet(chars);
       const str = php.strval(s);
       let i = str.length;
       while (i > 0 && set.includes(str[i - 1])) i--;
@@ -165,11 +188,23 @@
     str_pad(s, length, padStr, type) {
       const str = php.strval(s);
       const pad = padStr === undefined ? ' ' : php.strval(padStr);
-      const total = php.intval(length) - str.length;
+      // PHP counts bytes (str_pad('日本', 8, '*') adds two): a multibyte pad is cut at the last whole character
+      const total = php.intval(length) - utf8Length(str);
       if (pad === '') throw new Error('str_pad(): Argument #3 ($pad_string) must not be empty');
       if (total <= 0) return str;
       const mode = type === undefined ? 1 : type;
-      const make = (n) => pad.repeat(Math.ceil(n / pad.length)).slice(0, n);
+      const padChars = [...pad];
+      const make = (n) => {
+        let out = '';
+        let bytes = 0;
+        for (let i = 0; ; i++) {
+          const ch = padChars[i % padChars.length];
+          const size = utf8Length(ch);
+          if (bytes + size > n) return out;
+          out += ch;
+          bytes += size;
+        }
+      };
       if (mode === 0) return make(total) + str;
       if (mode === 2) return make(Math.floor(total / 2)) + str + make(Math.ceil(total / 2));
       return str + make(total);
@@ -193,13 +228,23 @@
       return end <= st ? '' : str.slice(st, end);
     },
     mb_substr(s, start, length) {
-      const chars = [...php.strval(s)];
+      const str = php.strval(s);
+      const chars = astral(str) ? [...str] : str;
       let st = php.intval(start);
       if (st < 0) st = Math.max(0, chars.length + st);
-      if (length === undefined || length === null) return chars.slice(st).join('');
+      const join = (part) => (typeof part === 'string' ? part : part.join(''));
+      if (length === undefined || length === null) return join(chars.slice(st));
       const len = php.intval(length);
       const end = len < 0 ? chars.length + len : st + len;
-      return end <= st ? '' : chars.slice(st, end).join('');
+      return end <= st ? '' : join(chars.slice(st, end));
+    },
+    mb_str_split(s, n) {
+      const size = n === undefined ? 1 : php.intval(n);
+      if (size < 1) throw new Error('mb_str_split(): Argument #2 ($length) must be greater than 0');
+      const chars = [...php.strval(s)];
+      const out = [];
+      for (let i = 0; i < chars.length; i += size) out.push(chars.slice(i, i + size).join(''));
+      return out;
     },
     strpos(h, n, offset) {
       const str = php.strval(h);
@@ -343,7 +388,9 @@
       return s;
     },
     json_decode(s) {
-      try { return parseJson(php.strval(s)); } catch (_) { return null; }
+      // -0 without a fraction is the integer 0 in PHP (-0.0 stays a float)
+      const text = php.strval(s).replace(/"(?:[^"\\]|\\.)*"|-0(?![.\deE])/g, (m) => (m === '-0' ? '0' : m));
+      try { return parseJson(text); } catch (_) { return null; }
     },
     is_numeric(v) { return typeof v === 'number' || isNumericString(v); },
     is_string(v) { return typeof v === 'string'; },
@@ -412,7 +459,10 @@
       const r = raw(arr);
       return Array.isArray(r) ? r.slice() : valuesOf(r);
     },
-    array_keys(arr) { return keysOf(arr); },
+    array_keys(arr, search, strict) {
+      if (search === undefined) return keysOf(arr);
+      return entriesOf(arr).filter(([, v]) => (strict ? php.same(v, search) : php.eq(v, search))).map(([k]) => k);
+    },
     array_merge(...arrays) {
       if (arrays.every((a) => Array.isArray(raw(a)))) return [].concat(...arrays.map(valuesOf));
       const out = {};

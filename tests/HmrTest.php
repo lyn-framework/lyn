@@ -236,7 +236,8 @@ final class HmrTest
             const b = installBrowser(pages, '/');
             console.error = () => {};
             class FakeEventSource {
-              constructor(url) { this.url = url; this.readyState = 1; FakeEventSource.all.push(this); }
+              constructor(url) { this.url = url; this.readyState = 1; this.listeners = {}; FakeEventSource.all.push(this); }
+              addEventListener(type, fn) { this.listeners[type] = fn; }
               push(stage, changed) {
                 const fp = JSON.parse(stage['/_lyn/hmr'].body);
                 if (changed) fp.changed = changed;
@@ -281,9 +282,15 @@ final class HmrTest
               assert.strictEqual(b.\$('div[data-lyn-hmr-overlay]'), null);
               assert.strictEqual(text('button[class="inc"]'), 'Clicks: 2');
 
-              // A server without the binary answers with JSON: the stream closes, and the page polls instead
-              es.readyState = 2;
+              // The stream drops (the server restarts): the browser reconnects by itself, the page waits for it
+              es.readyState = 0;
               es.onerror();
+              assert.strictEqual(window.__lyn.hmrMode(), 'push');
+              // A server without the binary answers with a "poll" event (an older one with JSON, which closes the
+              // stream: onerror, the same way): the page closes the stream and polls instead
+              es.readyState = 1;
+              es.listeners.poll({ data: stages[0]['/_lyn/hmr'].body });
+              assert.strictEqual(es.readyState, 2, 'the page closes the stream');
               assert.strictEqual(window.__lyn.hmrMode(), 'poll');
               await settle(10);
               Object.assign(pages, stages[4]);

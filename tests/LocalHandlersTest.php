@@ -44,7 +44,7 @@ function Counter(): mixed
 }
 PHP;
         $out1 = $fc->compile($src1, 'counter.lyn');
-        Assert::contains('s.count++', $out1->jsCode, 'JS arrow handler compiled');
+        Assert::contains('s.count = __pe.php.inc(s.count)', $out1->jsCode, 'JS arrow handler compiled');
         Assert::contains('s.label = $e.target.value', $out1->jsCode, 'event arg handler compiled');
         Assert::contains('s.count = 0', $out1->jsCode, 'block handler compiled');
         Assert::notContains('$inc =', $out1->phpCode, 'handler declaration stripped from PHP body');
@@ -81,7 +81,7 @@ function Panel(string $title = 'Hi'): mixed
 }
 PHP;
         $out2 = $fc->compile($src2, 'panel.lyn');
-        Assert::contains('s.n++', $out2->jsCode, 'PHP fn() handler compiled');
+        Assert::contains('s.n = __pe.php.inc(s.n)', $out2->jsCode, 'PHP fn() handler compiled');
         Assert::contains('async', $out2->jsCode, 'PHP closure calling server fn auto-compiles to async JS');
         Assert::contains('saveItem', $out2->jsCode, 'RPC call inside local handler compiled');
         Assert::contains('$fmt = fn(int $x)', $out2->phpCode, 'pure helper closure left untouched in PHP');
@@ -113,7 +113,7 @@ function ParentComp(): mixed
 }
 PHP;
         $out3 = $fc->compile($src3, 'child.lyn');
-        Assert::contains('s.c++', $out3->jsCode, 'child component handler prop inlined');
+        Assert::contains('s.c = __pe.php.inc(s.c)', $out3->jsCode, 'child component handler prop inlined');
         Assert::contains('s.c = 10', $out3->jsCode, 'nested JSX inside attribute expression rewritten');
 
         // 4. Named local function inside a component calling a server function (auto-awaited without async/await)
@@ -163,7 +163,7 @@ function NamedHandlerApp(): mixed
 }
 PHP;
         $out4 = $fc->compile($src4, 'named.lyn');
-        Assert::contains('s.count++', $out4->jsCode, 'named local function compiled');
+        Assert::contains('s.count = __pe.php.inc(s.count)', $out4->jsCode, 'named local function compiled');
         Assert::contains('s.label = $e.target.value', $out4->jsCode, 'named local function with event param compiled');
         Assert::contains('async', $out4->jsCode, 'named local function calling server fn auto-compiles to async JS');
         Assert::contains('(await $save_count())', $out4->jsCode, 'transitive local handler call auto-awaited');
@@ -213,7 +213,7 @@ function ChainedHandlers(): mixed
 }
 PHP;
         $out6 = $fc->compile($src6, 'chained.lyn');
-        Assert::contains('$increase = () => ((s.current++))', $out6->jsCode, 'transitive $increase helper bound inside handler');
+        Assert::contains('$increase = () => (__pe.php.post(s.current, s.current = __pe.php.inc(s.current)))', $out6->jsCode, 'transitive $increase helper bound inside handler');
         Assert::contains('$step_by_two()', $out6->jsCode, 'named local callee rewritten to $step_by_two()');
         $phpBody6 = explode('ComponentRegistry::register', $out6->phpCode)[0];
         Assert::notContains('$increase =', $phpBody6, 'transitive $increase stripped from PHP body');

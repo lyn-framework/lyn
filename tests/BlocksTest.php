@@ -142,6 +142,28 @@ function BlocksStale(): mixed
     </div>;
 }
 
+// A focused row that moves keeps its focus and caret (doc-challenge DC-07): rows of a compiled template, and rows
+// the browser matches as elements (here, after another child of the list)
+function BlocksFocusMove(): mixed
+{
+    $rows = state([['id' => 1, 'n' => 'a'], ['id' => 2, 'n' => 'b'], ['id' => 3, 'n' => 'c'], ['id' => 4, 'n' => 'd']]);
+    $on = state(true);
+    return <div>
+        <ul class="tl">{array_map(fn($r) => <li key={$r['id']}><input value={$r['n']} /></li>, $rows)}</ul>
+        <div class="vn">{$on ? <ol><input class="head" />{array_map(fn($r) => <li key={$r['id']}><input value={$r['n']} /></li>, $rows)}</ol> : null}</div>
+    </div>;
+}
+
+function BlocksNumbers(): mixed
+{
+    $big = state(9007199254740993);
+    $rows = state([['id' => 1, 'v' => 9007199254740993], ['id' => 2, 'v' => 5]]);
+    return <div>
+        <p class="big">{$big}</p>
+        <ul class="nums">{array_map(fn($r) => <li key={$r['id']}><b>{$r['v']}</b></li>, $rows)}</ul>
+    </div>;
+}
+
 function blocksFmt(string $s): string
 {
     return '<' . $s . '>';
@@ -313,6 +335,8 @@ PHP;
                     JS,
                 'js' => self::STALE,
             ],
+            'server text kept on hydration' => ['component' => 'BlocksNumbers', 'js' => self::NUMBERS],
+            'focus kept when a keyed row moves' => ['component' => 'BlocksFocusMove', 'js' => self::FOCUS_MOVE],
             'focus kept' => [
                 'component' => 'BlocksStale',
                 'before' => <<<'JS'
@@ -340,7 +364,7 @@ PHP;
                     JS,
                 'js' => <<<'JS'
                     assert.strictEqual($('ul[class="rows"]').querySelectorAll('button').length, 2);
-                    assert.ok(!document.body.contains(document.activeElement), 'no other row takes the focus');
+                    assert.ok(document.activeElement === document.body || !document.body.contains(document.activeElement), 'no other row takes the focus');
                     JS,
             ],
             // The server wrote an element (focused before the script ran) where the state has text
@@ -373,7 +397,7 @@ PHP;
                     $('button[class="go"]').focus();
                     JS,
                 'js' => <<<'JS'
-                    assert.ok(!document.body.contains(document.activeElement), 'the copy has no element where the focused one was');
+                    assert.ok(document.activeElement === document.body || !document.body.contains(document.activeElement), 'the copy has no element where the focused one was');
                     assert.strictEqual($('div[class="card"]').querySelector('span'), null);
                     JS,
             ],
@@ -421,6 +445,46 @@ PHP;
         await settle();
         assert.strictEqual($('div[class="icon"]').querySelector('svg'), null);
         assert.strictEqual(errors.length, 0, JSON.stringify(errors));
+        JS;
+
+    // Integers past 2^53 the browser holds rounded: the page keeps what the server wrote until the value changes
+    private const NUMBERS = <<<'JS'
+        const text = (sel) => $(sel).textContent;
+        assert.strictEqual(text('p[class="big"]'), '9007199254740993', 'a block keeps the text the server wrote');
+        assert.deepStrictEqual($('ul[class="nums"]').querySelectorAll('b').map((b) => b.textContent), ['9007199254740993', '5'], 'so do keyed rows');
+        S.big = 7;
+        S.rows = [{ id: 1, v: 8 }, { id: 2, v: 5 }];
+        await settle();
+        assert.strictEqual(text('p[class="big"]'), '7');
+        assert.deepStrictEqual($('ul[class="nums"]').querySelectorAll('b').map((b) => b.textContent), ['8', '5']);
+        assert.strictEqual(errors.length, 0);
+        JS;
+
+    private const FOCUS_MOVE = <<<'JS'
+        const R = (...ids) => ids.map((id) => ({ id, n: 'abcd'[id - 1] }));
+        const tl = () => $('ul[class="tl"]').querySelectorAll('input');
+        const vn = () => $('div[class="vn"]').querySelector('ol').children.slice(1).map((li) => li.querySelector('input'));
+        for (const [rows, why] of [[R(4, 3, 2, 1), 'reversed'], [R(3, 2, 1, 4), 'moved up'], [R(2, 1, 4, 3), 'rotated']]) {
+          for (const [inputs, which] of [[tl, 'template rows'], [vn, 'element rows']]) {
+            const before = inputs().find((el) => el.value === 'c');
+            before.focus();
+            before.selectionStart = 1;
+            before.selectionEnd = 1;
+            S.rows = rows;
+            await settle();
+            assert.deepStrictEqual(inputs().map((el) => el.value), rows.map((r) => r.n), which + ' ' + why);
+            assert.ok(inputs().includes(before), which + ': the row keeps its element');
+            assert.strictEqual(document.activeElement, before, which + ': the focused row keeps the focus when ' + why);
+            S.rows = R(1, 2, 3, 4);
+            await settle();
+          }
+        }
+        // A focused row that goes away gives the focus to no other row
+        tl()[2].focus();
+        S.rows = R(1, 2, 4);
+        await settle();
+        assert.ok(!tl().includes(document.activeElement), 'no other row takes the focus');
+        assert.deepStrictEqual(errors, []);
         JS;
 
     private const LISTS = <<<'JS'

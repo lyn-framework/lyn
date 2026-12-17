@@ -73,7 +73,10 @@ final class ClientEnv
             if (preg_match('/Undefined variable \$|Function \S+\(\) is not defined/', $e->getMessage())) {
                 throw $e;
             }
-            $this->session->serverOnly[$key] = true;
+            // What the browser lacks, for `lyn list`: "PHP's serialize() is not available in the browser", without
+            // the advice for code that calls it from markup
+            $why = preg_replace('/^.*?, but: /s', '', $e->getMessage()) ?? $e->getMessage();
+            $this->session->serverOnly[$key] = preg_replace('/(?<=\.) [A-Z].*$/s', '', $why) ?? $why;
             return false;
         }
     }

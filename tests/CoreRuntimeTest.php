@@ -749,6 +749,11 @@ PHP;
         assert.deepStrictEqual(php.keys(parsed.l[0]), [3, 1]);
         assert.strictEqual(parsed.s, '"5": no');
         assert.strictEqual(php.json(parsed), text);
+        // Half of a surrogate pair on its own (substr() cut an emoji) goes out as U+FFFD, so the server can read it;
+        // whole pairs and keys stay as they are (DC-06)
+        const cut = '\uD83D\uDE00'.slice(0, 1);
+        assert.strictEqual(php.json([cut, 'a' + '\uDE00' + 'b', '\uD83D\uDE00', { [cut]: cut }]), '["\uFFFD","a\uFFFDb","\uD83D\uDE00",{"\\ud83d":"\uFFFD"}]');
+        assert.strictEqual(php.json({ n: NaN, i: -Infinity }), '{"n":null,"i":null}', 'NAN and INF are null');
         assert.deepStrictEqual(php.parseJson('{"a":1,"b":[1,2]}'), { a: 1, b: [1, 2] });
         assert.deepStrictEqual(php.keys(php.parseJson('{"__proto__":1,"5":2,"x":3}')), ['__proto__', 5, 'x']);
         assert.strictEqual(Object.prototype.hasOwnProperty.call(php.parseJson('{"__proto__":{"5":1,"1":2}}'), '__proto__'), true);
