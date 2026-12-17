@@ -29,11 +29,18 @@ Unified language support for the entire **LynJSx ecosystem** across all **9 lang
   - `Lyn: Restart Language Servers (LSP)`
   - PHP extras: `Lyn: Debug in Chrome`, `Lyn: Install lyn-hmr`, `Lyn: Show Hot Reloading Status`, Laravel `artisan lyn:serve` integration.
 
-## Local Installation (Symlink or VSIX)
+## Installation
+
+Download `lyn-vscode-<version>.vsix` from a [lyn-php release](https://github.com/lynjsx/lyn-php/releases) and install it:
 
 ```bash
-# Symlink directly into VS Code / Cursor / Antigravity extensions
-ln -s /path/to/phpeir/editors/vscode ~/.vscode/extensions/lyn-vscode
+code --install-extension lyn-vscode-0.8.2.vsix     # VS Code; Cursor: cursor --install-extension ...
+```
+
+Or, from a checkout, link the folder into your editor's extensions:
+
+```bash
+ln -s /path/to/lyn-php/editors/vscode ~/.vscode/extensions/lyn-vscode
 ```
 
 Override any CLI binary path in settings (`lyn.go.binPath`, `lyn.rails.binPath`, `lyn.perl.binPath`, `lyn.python.binPath`, `lyn.java.binPath`, `lyn.cs.binPath`, `lyn.zig.binPath`, or `lyn.phpPath`) if it is not in your project directory or on `PATH`.

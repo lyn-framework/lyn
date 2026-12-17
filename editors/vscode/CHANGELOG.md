@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2
+- The extension's repository and issue links point to `github.com/lynjsx/lyn-php`.
+- The `.vsix` is attached to lyn-php's GitHub releases, so it can be installed without building it.
+
 ## 0.8.1
 - Added full **Lyn Lua (`.lynl`)** support: Lua+JSX TextMate grammar (`-- @route`, `-- @admin`, `-- @permission`, `-- @param`), Lua comment/bracket configuration, light & dark SVG file icons, snippets (`luacomp`, `luascomp`, `lualive`, `luacall`, `luaroute`, `luaadmin`, `luaperm`), auto-closing JSX tags, and automatic `lynlua lsp` stdio attachment (total **9 languages** supported).
 
