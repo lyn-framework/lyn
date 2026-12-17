@@ -29,7 +29,7 @@ vendor/bin/lyn serve
 
 ### 4. Database, Migrations & Queue Monitor
 - **Table Browser**: lists every table, row count, and column schema; click any table in the sidebar to browse paginated rows.
-- **SQL Query Runner**: executes read-only `SELECT` / `PRAGMA` / `EXPLAIN` queries by default; write statements (`INSERT`/`UPDATE`/`DELETE`/`DROP`) are blocked unless you explicitly check **Allow write queries**.
+- **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**.
 - **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
 - **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).
 

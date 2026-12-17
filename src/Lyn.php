@@ -30,7 +30,8 @@ final class Lyn
     }
 
     /**
-     * Compiles a .lyn file to PHP (cached by source path, modification time and compiler version).
+     * Compiles a .lyn file to PHP (cached by source path, modification time and compiler version, in $cacheDir or a
+     * folder of this user's in the system's temp folder).
      *
      * @return string path of the compiled PHP file
      * @throws CompileError with the file name, line and column
@@ -41,7 +42,8 @@ final class Lyn
             throw new RuntimeException("Lyn source file not found: {$sourcePath}");
         }
 
-        $cacheDir ??= sys_get_temp_dir() . '/lyn-cache';
+        // (the compiled files are run: a folder in /tmp that another account could write to would run their code)
+        $cacheDir ??= Runtime\PrivateDir::temp('compiled');
         if (!is_dir($cacheDir) && !@mkdir($cacheDir, 0775, true) && !is_dir($cacheDir)) {
             throw new RuntimeException("Cannot create the Lyn cache directory {$cacheDir}");
         }

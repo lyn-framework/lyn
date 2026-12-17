@@ -514,13 +514,19 @@ final class Queue
         $conn = $connection ?? self::$connection;
         self::ensureTables($conn);
 
-        return Db::transaction(static function () use ($conn, $failedId, $now): int {
+        return self::requeue($failedId, $conn, $now) ?? throw new RuntimeException("Failed job #{$failedId} not found");
+    }
+
+    /** The new job's id, or null when the failed job is gone: deleting it comes first, so of two retries one finds it. */
+    private static function requeue(int $failedId, ?string $conn, ?int $now): ?int
+    {
+        return Db::transaction(static function () use ($conn, $failedId, $now): ?int {
             $row = Db::table(self::FAILED_TABLE, $conn)->where('id', $failedId)->first();
-            if ($row === null) {
-                throw new RuntimeException("Failed job #{$failedId} not found");
+            if ($row === null || Db::table(self::FAILED_TABLE, $conn)->where('id', $failedId)->delete() < 1) {
+                return null;
             }
             $payload = json_decode((string) ($row['payload'] ?? '{}'), true);
-            $newId = self::dispatch(
+            return self::dispatch(
                 (string) $row['name'],
                 is_array($payload) ? $payload : [],
                 (string) ($row['queue'] ?? 'default'),
@@ -529,8 +535,6 @@ final class Queue
                 connection: $conn,
                 now: $now,
             );
-            Db::table(self::FAILED_TABLE, $conn)->where('id', $failedId)->delete();
-            return $newId;
         }, $conn);
     }
 
@@ -542,8 +546,7 @@ final class Queue
         $rows = Db::table(self::FAILED_TABLE, $conn)->orderBy('id', 'asc')->get();
         $count = 0;
         foreach ($rows as $row) {
-            self::retry((int) $row['id'], $conn, $now);
-            $count++;
+            $count += self::requeue((int) $row['id'], $conn, $now) !== null ? 1 : 0;
         }
         return $count;
     }
@@ -641,6 +644,9 @@ final class Queue
      * Returns live progress & status for a job ID, or `null` if unknown/expired.
      * Works even before the worker starts (falls back to `_lyn_jobs` for `'pending'` / `'running'`).
      *
+     * Pages show this, so outside debug mode `error` is "The job failed" unless the job threw an RpcError, whose
+     * message is written for visitors. The exception itself is in Queue::failed() and Queue::recentProgress().
+     *
      * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}|null
      */
     public static function progress(int $jobId, ?string $connection = null): ?array
@@ -650,7 +656,7 @@ final class Queue
 
         $row = Db::table(self::PROGRESS_TABLE, $conn)->where('job_id', $jobId)->first();
         if ($row !== null) {
-            return self::formatProgressRow($row);
+            return ['error' => self::publicError($row['error'] ?? null)] + self::formatProgressRow($row);
         }
 
         $job = Db::table(self::JOBS_TABLE, $conn)->where('id', $jobId)->first();
@@ -663,7 +669,7 @@ final class Queue
                 'progress' => 0,
                 'message' => null,
                 'result' => null,
-                'error' => isset($job['last_error']) && $job['last_error'] !== null ? (string) $job['last_error'] : null,
+                'error' => self::publicError($job['last_error'] ?? null),
                 'updatedAt' => (int) ($job['reserved_at'] ?? $job['created_at']),
             ];
         }
@@ -736,6 +742,16 @@ final class Queue
             $userId = $user[$userKey] ?? null;
             return (is_int($userId) || is_string($userId)) && self::isOwner((int) $id, $userId, $connection);
         };
+    }
+
+    /** A stored "Class: message", or what visitors may see of it. */
+    private static function publicError(mixed $error): ?string
+    {
+        if (!is_string($error) || \Lyn\Runtime\ServerRegistry::isDebug()) {
+            return $error === null ? null : (string) $error;
+        }
+        $class = explode(': ', $error, 2)[0];
+        return is_a($class, \Lyn\Runtime\RpcError::class, true) ? $error : 'The job failed';
     }
 
     /** Resets in-memory handler registry & ensured-table cache (for tests). */
@@ -840,7 +856,7 @@ final class Queue
 
     private static function reportLostLease(Job $job, string $outcome): void
     {
-        error_log("[lyn] Queue: job #{$job->id} ({$job->name}) {$outcome} after its lease ran out and another worker "
+        \Lyn\Runtime\ErrorLog::write("[lyn] Queue: job #{$job->id} ({$job->name}) {$outcome} after its lease ran out and another worker "
             . 'took it over, so this result was not recorded. Renew the lease with $job->extendLease() (or report '
             . 'progress) during long jobs, or reserve with a longer leaseSeconds.');
     }
@@ -995,7 +1011,7 @@ final class Queue
         } catch (Throwable $e) {
             // The progress is already stored, and pages can still poll it: a Redis or Mercure outage
             // mustn't fail (and so retry) the job
-            error_log("[lyn] Queue: publishing progress for job #{$jobId} failed: " . get_class($e) . ': ' . $e->getMessage());
+            \Lyn\Runtime\ErrorLog::write("[lyn] Queue: publishing progress for job #{$jobId} failed: " . get_class($e) . ': ' . $e->getMessage());
         }
     }
 

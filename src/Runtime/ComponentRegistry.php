@@ -169,8 +169,15 @@ final class ComponentRegistry
             throw new RuntimeException("Component '{$name}' is not defined.");
         }
 
-        // Enforce #[Permission(...)] on the component before rendering
+        // Enforce #[Auth] and #[Permission(...)] on the component before rendering (a page's were checked already)
         $ref = new ReflectionFunction(\Closure::fromCallable($fn));
+        foreach ($ref->getAttributes(\Lyn\Auth::class) as $authAttr) {
+            /** @var \Lyn\Auth $auth */
+            $auth = $authAttr->newInstance();
+            if (\Lyn\Auth::guest() || ($auth->ability !== null && !\Lyn\Auth::can($auth->ability))) {
+                return new RawHtml('');
+            }
+        }
         foreach ($ref->getAttributes(\Lyn\Permission::class) as $permAttr) {
             /** @var \Lyn\Permission $perm */
             $perm = $permAttr->newInstance();

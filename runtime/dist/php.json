@@ -6,7 +6,7 @@
   "printfShortest": "function printfShortest(e,r){if(0===e)return\"0\";const[t,n]=printfNumber(e,r-1,\"e\").split(\"e\"),i=t.replace(\".\",\"\").replace(/0+$/,\"\"),l=Number(n);return l<-4||l>=r?i[0]+\".\"+(i.slice(1)||\"0\")+\"e\"+n:l<0?\"0.\"+\"0\".repeat(-l-1)+i:i.length>l+1?i.slice(0,l+1)+\".\"+i.slice(l+1):i+\"0\".repeat(l+1-i.length)}",
   "relist": "function relist(e,t,r=[]){if(Array.isArray(e))return e.length=0,void e.push(...t);for(const t of Object.keys(e))delete e[t];const o=raw(e);delete o[ORDER],delete o[NEXT];let n=0;for(;n<t.length;n++)setKey(e,n,t[n]);for(const[t,o]of r)setKey(e,\"number\"==typeof t?n++:t,o)}",
   "renumber": "function renumber(e){let n=0;return e.map(([e,r])=>[\"number\"==typeof e?n++:e,r])}",
-  "zState": "function zState(){return global.__lynZ||(global.__lynZ={layers:{base:0,sticky:100,dropdown:200,overlay:300,drawer:400,modal:500,popover:600,toast:700,tooltip:800},stacks:{}}),global.__lynZ}",
+  "zState": "function zState(){const o=global.__lynZ;return o&&Object.getPrototypeOf(o)===Object.prototype||(global.__lynZ={layers:{base:0,sticky:100,dropdown:200,overlay:300,drawer:400,modal:500,popover:600,toast:700,tooltip:800},stacks:{}}),global.__lynZ}",
   "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch{}}return[]}"
  },
  "functions": {

@@ -16,9 +16,12 @@ use RuntimeException;
  */
 final class HmrBinary
 {
-    public const RELEASES = 'https://github.com/lyn-framework/lyn/releases';
+    public const RELEASES = 'https://github.com/lynjsx/lyn-php/releases';
 
     public const CHECKSUMS = 'lyn-hmr-checksums.txt';
+
+    /** The most bytes `lyn hmr install` reads of one file (a build is about 10 MB) */
+    private const MAX_DOWNLOAD = 104_857_600;
 
     /** @var list<string> */
     public const PLATFORMS = ['darwin-arm64', 'darwin-amd64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64'];
@@ -52,6 +55,13 @@ final class HmrBinary
             return;
         }
         $client = trim($forwarded);
+        // X_Forwarded_For has the same name in $_SERVER and replaces the binary's own header, so a client could
+        // choose its address (127.0.0.1, which opens Studio). Newer binaries drop it
+        foreach (function_exists('getallheaders') ? array_keys(getallheaders()) : [] as $name) {
+            if (str_contains((string) $name, '_') && strtolower(strtr((string) $name, '_', '-')) === 'x-forwarded-for') {
+                $client = '';
+            }
+        }
         $_SERVER['REMOTE_ADDR'] = filter_var($client, FILTER_VALIDATE_IP) !== false ? $client : '';
     }
 
@@ -155,6 +165,10 @@ final class HmrBinary
      */
     public static function run(array $command): int
     {
+        $hosts = \Lyn\Config\Env::get('LYN_STUDIO_HOSTS');
+        if (is_string($hosts) && $hosts !== '' && getenv('LYN_STUDIO_HOSTS') === false) {
+            putenv('LYN_STUDIO_HOSTS=' . $hosts); // from .env: the binary refuses other Host names, and can't read it
+        }
         $process = null;
         if (function_exists('pcntl_signal') && function_exists('pcntl_async_signals')) {
             // Ctrl+C (SIGINT) already reaches the whole terminal group; a SIGTERM to this process alone (a
@@ -270,20 +284,57 @@ final class HmrBinary
 
     private static function download(string $url): string
     {
-        $context = stream_context_create([
-            'http' => ['follow_location' => 1, 'max_redirects' => 5, 'timeout' => 60, 'user_agent' => 'lyn-hmr-installer', 'ignore_errors' => true],
-        ]);
-        $body = @file_get_contents($url, false, $context);
-        $status = 0;
-        $headers = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? []);
-        foreach ($headers ?? [] as $header) {
-            if (preg_match('#^HTTP/\S+\s+(\d{3})#', $header, $m)) {
-                $status = (int) $m[1]; // the last one, after redirects
+        // GitHub answers a release's download with a redirect to the release's own address, then to where the file is
+        // stored. Any other redirect (a repository renamed or taken over, another host) is refused.
+        for ($hop = 0, $at = $url; $hop <= 5; $hop++, $at = $next) {
+            $context = stream_context_create([
+                'http' => ['follow_location' => 0, 'timeout' => 60, 'user_agent' => 'lyn-hmr-installer', 'ignore_errors' => true],
+                'ssl' => ['verify_peer' => true, 'verify_peer_name' => true, 'allow_self_signed' => false],
+            ]);
+            $body = @file_get_contents($at, false, $context, 0, self::MAX_DOWNLOAD + 1);
+            $headers = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? []);
+            $status = 0;
+            $next = null;
+            foreach ($headers ?? [] as $header) {
+                if (preg_match('#^HTTP/\S+\s+(\d{3})#', $header, $m)) {
+                    $status = (int) $m[1];
+                } elseif (preg_match('/^Location:\s*(\S+)/i', $header, $m)) {
+                    $next = $m[1];
+                }
             }
+            if ($next === null || !in_array($status, [301, 302, 303, 307, 308], true)) {
+                break;
+            }
+            if (str_starts_with($next, '/') && !str_starts_with($next, '//')) {
+                $next = substr($at, 0, strcspn($at, '/', (int) strpos($at, '://') + 3) + (int) strpos($at, '://') + 3) . $next;
+            }
+            if (!self::sameOwner($at, $next)) {
+                throw new RuntimeException("Download failed ({$url} redirects to {$next}, which belongs to someone else)");
+            }
+        }
+        if (is_string($body) && strlen($body) > self::MAX_DOWNLOAD) {
+            throw new RuntimeException("Download failed ({$url}: larger than " . self::MAX_DOWNLOAD . ' bytes)');
         }
         if ($body === false || $status !== 200) {
             throw new RuntimeException("Download failed ({$url}" . ($status ? ": HTTP {$status}" : '') . ')');
         }
         return $body;
+    }
+
+    /** Whether a redirect from $from to $to stays with the same host (on GitHub, the same owner too) or GitHub's storage. */
+    private static function sameOwner(string $from, string $to): bool
+    {
+        $parts = static function (string $url): array {
+            $p = parse_url($url) ?: [];
+            return [strtolower(($p['scheme'] ?? '') . '://' . ($p['host'] ?? '') . ':' . ($p['port'] ?? '')), isset($p['user']), explode('/', $p['path'] ?? '/')[1] ?? ''];
+        };
+        [$fromHost, , $fromOwner] = $parts($from);
+        [$toHost, $hasUser, $toOwner] = $parts($to);
+        if ($hasUser) {
+            return false;
+        }
+        $github = $fromHost === 'https://github.com:';
+        return ($fromHost === $toHost && (!$github || strcasecmp($fromOwner, $toOwner) === 0))
+            || ($github && preg_match('#^https://(?:release-assets|objects)\.githubusercontent\.com:$#', $toHost) === 1);
     }
 }

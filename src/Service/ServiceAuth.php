@@ -298,11 +298,8 @@ final class ServiceAuth
     /** The default store of preventReplay(): one empty file per used token, dated with when it can be forgotten. */
     private static function fileStore(): Closure
     {
-        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lyn-service-jti';
-        return static function (string $jti, int $until) use ($dir): bool {
-            if (!is_dir($dir)) {
-                @mkdir($dir, 0700, true);
-            }
+        return static function (string $jti, int $until): bool {
+            $dir = \Lyn\Runtime\PrivateDir::temp('service-jti');
             // Now and then, forget tokens that have expired: they are refused anyway
             if (random_int(1, 200) === 1) {
                 foreach (glob($dir . DIRECTORY_SEPARATOR . '*') ?: [] as $old) {

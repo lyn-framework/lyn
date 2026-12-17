@@ -2429,6 +2429,7 @@ final class Emitter
             $hint = $symbol === null ? $this->env->unknownHint($node->tag, Symbol::COMPONENT) : '';
             throw new CompileError("Unknown component <{$node->tag}>." . ($hint !== '' ? $hint : " Declare it with `function {$node->tag}(...)` in a .lyn file of the project."), $node->offset);
         }
+        $permissions = $this->env->componentPermissions($symbol, $node->offset);
         $this->env->requireComponent($symbol, $node->offset);
         $this->usedHelpers[$symbol->key()] = true;
         $this->rowImpure(); // (it may have state of its own)
@@ -2496,7 +2497,11 @@ final class Emitter
             $args[] = $key;
         }
         $call = '__pe.c(' . implode(', ', $args) . ')';
-        return $permJs !== null ? "(__pe.php.is_allowed({$permJs}) ? {$call} : null)" : $call;
+        if ($permJs !== null) {
+            $permissions[] = $permJs;
+        }
+        $allowed = implode(' && ', array_map(static fn (string $p): string => "__pe.php.is_allowed({$p})", $permissions));
+        return $allowed !== '' ? "({$allowed} ? {$call} : null)" : $call;
     }
 
     /** Attributes a template can't hold: they are set after the children, compared with the DOM, or run once. */

@@ -571,7 +571,7 @@ final class Live
                 // fall through to the log: a broken handler mustn't turn into a failed write
             }
         }
-        error_log("[lyn] Live: publishing to '{$channel}' failed; the database write itself went through. "
+        \Lyn\Runtime\ErrorLog::write("[lyn] Live: publishing to '{$channel}' failed; the database write itself went through. "
             . get_class($e) . ': ' . $e->getMessage());
     }
 
@@ -842,19 +842,13 @@ final class Live
     private static function notifyHub(int $id, string $channel, string $event, mixed $payload): void
     {
         $url = self::$hubUrl . '/publish';
-        $headers = ['Content-Type: application/json'];
+        $headers = ['Content-Type' => 'application/json'];
         if (self::$hubSecret !== null && self::$hubSecret !== '') {
-            $headers[] = 'X-Lyn-Live-Secret: ' . self::$hubSecret;
+            $headers['X-Lyn-Live-Secret'] = self::$hubSecret;
         }
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => 'POST',
-                'header' => implode("\r\n", $headers) . "\r\n",
-                'content' => json_encode(['id' => $id, 'channel' => $channel, 'event' => $event, 'payload' => $payload]),
-                'timeout' => 0.25,
-                'ignore_errors' => true,
-            ],
-        ]);
+        $body = (string) json_encode(['id' => $id, 'channel' => $channel, 'event' => $event, 'payload' => $payload]);
+        // Certificates checked and no redirects: one would take the hub's secret to wherever it points
+        $ctx = \Lyn\Http\Outbound::context('POST', $headers, $body, 0.25);
         @file_get_contents($url, false, $ctx);
     }
 }

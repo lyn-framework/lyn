@@ -13,10 +13,10 @@
   "homepage": "https://lynjsx.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lyn-framework/lyn.git"
+    "url": "https://github.com/lynjsx/lyn-php.git"
   },
   "bugs": {
-    "url": "https://github.com/lyn-framework/lyn/issues"
+    "url": "https://github.com/lynjsx/lyn-php/issues"
   },
   "engines": {
     "vscode": "^1.85.0"

@@ -69,7 +69,7 @@ Set these environment variables on your nodes (no `bootstrap.php` wiring needed 
   registered under on the gateway must match the worker's `LYN_SERVICE`. A gateway without a key refuses to call.
 - **One-time tokens**: a token works once, so a captured call can't be sent again within its 60 seconds (the
   gateway signs each attempt, retries included, with a new token). Used token ids are kept in the system temp
-  directory, shared by the workers of one host. Replicas on several hosts need a shared store:
+  directory (`/tmp/lyn-<uid>`), shared by the workers of one host that run as the same user. Replicas on several hosts need a shared store:
   `ServiceAuth::preventReplay(fn (string $jti, int $until): bool => $redis->set("jti:$jti", 1, ['nx', 'exat' => $until]))`.
   `ServiceAuth::allowReplay()` turns the check off.
 - **Visitor address**: the token also carries the visitor's address, as the gateway sees it (through
@@ -82,6 +82,8 @@ Set these environment variables on your nodes (no `bootstrap.php` wiring needed 
   only sign as itself, and only to the nodes that list its key.
 - **Errors**: when a worker can't be reached, the browser sees "Microservice 'billing' is unavailable"; the
   internal URL and the transport error go to the error log (and to the browser only with debug on).
+- **Attributes**: the node that owns a function checks its `#[Auth]` and `#[Permission]`. For a function with
+  `#[Auth]`, the gateway already refuses visitors who aren't signed in, without sending the call.
 - **Guards**: `ServerRegistry::configure(guard: ...)` on the gateway receives the function's declared name, not
   the caller's spelling, so a prefix check like `str_starts_with($fn, 'App\\Admin\\')` can't be bypassed in
   lowercase.

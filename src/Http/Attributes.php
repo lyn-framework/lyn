@@ -251,6 +251,19 @@ final class Attributes
         }
     }
 
+    /**
+     * Refuses a visitor who isn't signed in if the function has #[Auth], before a gateway signs and sends the call to
+     * the service that owns it. That service checks the attributes in full (a #[Permission] may be given to guests).
+     *
+     * @throws RpcError 401
+     */
+    public static function refuseGuest(ReflectionFunction $ref): void
+    {
+        if ($ref->getAttributes(Auth::class) !== [] && Auth::guest()) {
+            throw new RpcError('Unauthenticated', 401);
+        }
+    }
+
     /** @return list<string> */
     private static function middlewaresOf(ReflectionFunction $ref): array
     {
@@ -287,6 +300,7 @@ final class Attributes
      */
     private static function bucketKey(RateLimit $rl, string $scope, ReflectionFunction $ref, string $ip, ?array $args, ?Request $req, bool $several): string
     {
+        $ip = RateLimiter::addressKey($ip);
         $base = ($rl->key ?? $scope . ':' . strtolower($ref->getName())) . ($several ? ":{$rl->decaySeconds}s" : '');
         if ($rl->by === 'ip' || $rl->by === '') {
             return $base . ':' . $ip;

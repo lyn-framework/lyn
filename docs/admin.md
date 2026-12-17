@@ -299,13 +299,13 @@ Override any parameter with `fields: ['param' => [...]]` supporting `type`, `lab
 
 ### CSV Import Pairing
 
-When an `Admin::TABLE` and an `Admin::IMPORT` share the same `group`, the table toolbar automatically adds an **Import CSV** button beside **Export CSV**. Setting `columns: ['name', 'email', 'role']` on `Admin::IMPORT` generates a **Download Template CSV** button with those headers.
+When an `Admin::TABLE` and an `Admin::IMPORT` share the same `group`, the table toolbar automatically adds an **Import CSV** button beside **Export CSV**. Setting `columns: ['name', 'email', 'role']` on `Admin::IMPORT` generates a **Download Template CSV** button with those headers. In an exported file, text that a spreadsheet would run as a formula (starting with `=`, `+`, `-` or `@`) gets a `'` in front; plain numbers, negative ones too, stay as they are.
 
 ---
 
 ## 7. Built-in Login, Localhost Picker & Production Security
 
-`/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with per-IP brute-force rate limiting (`10` attempts / `60s`), session regeneration, and a Sign Out button in the topbar.
+`/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with brute-force rate limiting per address (`10` attempts / `60s`; an IPv6 `/64` network counts as one address) and per account (`20` attempts / `5 min` from addresses that haven't signed in to it in the last 30 days), session regeneration, and a Sign Out button in the topbar.
 
 Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `$app->admin(authenticate: fn (string $email, string $password, Request $req): array|bool|null => ...)`
@@ -354,6 +354,13 @@ Security guarantees enforced on every request:
 ## 8. Granular RBAC — Permission Objects, Roles & User Groups
 
 Lyn Admin includes a built-in **Access Control** tab (`/_lyn/admin#rbac/roles`) where administrators create **Roles**, assign granular **Permission Objects** via categorized checkboxes (or wildcards like `*` and `tasks.*`), create **User Groups**, assign Roles to User Groups, manage group members, and inspect any user's effective permissions live.
+
+### Who may change roles and groups
+
+Being let into the console isn't enough: the Access Control tab is for administrators and for accounts with the `admin.rbac` permission.
+
+- **Administrators** may change everything. They are accounts whose `role` is `admin`, `super`, `superadmin`, `super_admin` or `owner`, that hold `*`, or that pass the `admin` ability (`Auth::defineGate('admin', ...)` or a permission). So is whoever signs in with `LYN_ADMIN_PASSWORD` or through `authenticate:`.
+- **Holders of `admin.rbac`** may hand out only permissions they hold themselves, and may not change or delete roles and groups that hold others.
 
 ### 4 Ways Developers Define & Check Permission Objects
 

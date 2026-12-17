@@ -32,6 +32,9 @@ final class Request
     /** The most fields and files read from a raw multipart body (PHP's own max_input_vars is 1000 too) */
     public const MAX_MULTIPART_PARTS = 1000;
 
+    /** The longest header block of one multipart part; a part with a longer one is ignored */
+    private const MAX_PART_HEADER_BYTES = 16384;
+
     /** @var list<string>|null set by trustProxies(); null: LYN_TRUSTED_PROXIES from the environment */
     private static ?array $trustedProxies = null;
 
@@ -45,6 +48,8 @@ final class Request
      * be the path '//evil.com/' (and the trailing-slash redirect sent browsers to evil.com) and '//x/admin'
      * would be '/admin'. Here everything before the query is the path, as the browser sent it. Only an
      * absolute-form target ('http://host/path', which HTTP/1.1 servers must accept) has its host left out.
+     * Letters, digits and - . _ ~ that were sent percent-encoded are decoded (they mean the same, RFC 3986), so
+     * '/%61dmin' doesn't look like another path than '/admin' to a middleware while the router opens it.
      */
     public static function pathOf(string $uri): string
     {
@@ -52,6 +57,10 @@ final class Request
         if (preg_match('#^[a-z][a-z0-9+.-]*://#i', $path) === 1) {
             $parsed = parse_url($path, PHP_URL_PATH);
             $path = is_string($parsed) ? $parsed : '';
+        }
+        if (str_contains($path, '%')) {
+            $path = (string) preg_replace_callback('/%(?:2[de]|3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9ae])/i',
+                static fn (array $m): string => chr((int) hexdec(substr($m[0], 1))), $path);
         }
         return str_starts_with($path, '/') ? $path : '/' . $path;
     }
@@ -77,7 +86,9 @@ final class Request
         array $form = [],
     ) {
         $this->method = strtoupper($method);
-        $this->path = self::pathOf($uri);
+        // '/admin/' and '//admin' open what '/admin' does (or redirect to it), so that is what middleware compares
+        $path = rtrim((string) preg_replace('#/{2,}#', '/', self::pathOf($uri)), '/');
+        $this->path = $path === '' ? '/' : $path;
         $normalized = [];
         foreach ($headers as $k => $v) {
             $normalized[strtolower($k)] = $v;
@@ -208,6 +219,9 @@ final class Request
             return [[], []];
         }
         $boundary = ($bm[1] !== '' ? $bm[1] : $bm[2]);
+        if (strlen($boundary) > 200) {
+            return [[], []]; // (RFC 2046 allows 70 characters; searching for a long one can take seconds)
+        }
         $delimiter = '--' . $boundary;
         // At most MAX_MULTIPART_PARTS parts, as PHP's max_input_vars limits its own parsing: a body of many tiny
         // parts would otherwise cost far more memory and time than its size suggests. The rest is ignored.
@@ -216,7 +230,7 @@ final class Request
         if (count($parts) > self::MAX_MULTIPART_PARTS) {
             // Everything after the last part kept, unsplit: only the closing '--' unless there were more parts
             if (str_contains((string) array_pop($parts), $delimiter)) {
-                error_log('[lyn] multipart body has more than ' . self::MAX_MULTIPART_PARTS . ' parts; the rest were ignored');
+                \Lyn\Runtime\ErrorLog::write('[lyn] multipart body has more than ' . self::MAX_MULTIPART_PARTS . ' parts; the rest were ignored');
             }
         }
 
@@ -233,8 +247,8 @@ final class Request
                 $split = strpos($part, "\n\n");
                 $sepLen = 2;
             }
-            if ($split === false) {
-                continue;
+            if ($split === false || $split > self::MAX_PART_HEADER_BYTES) {
+                continue; // (headers of megabytes of line breaks would each become a string of their own)
             }
             $rawHeaders = substr($part, 0, $split);
             $content = substr($part, $split + $sepLen);

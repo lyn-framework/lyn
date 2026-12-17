@@ -272,7 +272,8 @@ final class Validator
             'slug' => (is_string($value) && preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*\z/', $value) === 1)
                 ? null
                 : "The {$field} field must be a valid slug.",
-            'date' => (is_string($value) && strtotime($value) !== false)
+            // (strtotime() takes time that grows with the square of some long texts)
+            'date' => (is_string($value) && strlen($value) <= 100 && strtotime($value) !== false)
                 ? null
                 : "The {$field} field must be a valid date.",
             'min' => self::checkMin($field, self::measure($value, $isNumeric, $isArray), (float) $param),

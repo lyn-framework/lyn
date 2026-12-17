@@ -244,6 +244,7 @@ final class App
      */
     public function handle(string $method, string $uri, array $headers = [], string $body = ''): Response
     {
+        \Lyn\Auth::startRequest();
         $path = Request::pathOf($uri);
         parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
         if ($this->studio !== null && $this->studio->handles($path)) {
@@ -261,7 +262,7 @@ final class App
         // Cookies come from the Cookie header, the address from REMOTE_ADDR (or X-Forwarded-For from a trusted
         // proxy): middleware, endpoints and #[RateLimit] all see the same request
         $request = new Request($method, $uri, $query, $headers, $body, [], Request::clientIp());
-        return $this->withSecurityHeaders($this->handleRequest($request, $path), $request);
+        return $this->withSecurityHeaders(self::keepPrivate(\Lyn\Permissions::forRequest(fn (): Response => $this->handleRequest($request, $path))), $request);
     }
 
     /**
@@ -273,6 +274,23 @@ final class App
     {
         $this->securityHeaders = false;
         return $this;
+    }
+
+    /**
+     * A response made for a signed-in visitor is theirs: without a Cache-Control of its own, a CDN or proxy set to
+     * cache pages would give it to the next visitor. (no-cache: the browser asks again, so signing out shows.)
+     */
+    private static function keepPrivate(Response $response): Response
+    {
+        if (!\Lyn\Auth::userWasUsed()) {
+            return $response;
+        }
+        foreach ([...array_keys($response->headers), ...headers_list()] as $header) {
+            if (preg_match('/^Cache-Control(:|$)/i', (string) $header) === 1) {
+                return $response; // the app's choice, or what PHP sends with a session (no-store)
+            }
+        }
+        return new Response($response->status, $response->headers + ['Cache-Control' => 'private, no-cache'], $response->body);
     }
 
     /** The default security headers, unless turned off or the app registered its own SecurityHeaders. */

@@ -45,7 +45,11 @@ box or a container. When it's missing, or with `--poll`, pages poll as before.
   `-code` takes source folders (their `.lyn` files) or single files, `-views` template folders (`.php`), and
   `-css` stylesheet folders. A command after `--` is started as the upstream server and stopped with the
   binary. Without `-upstream` it serves only `/_lyn/hmr`, with CORS, so a page served elsewhere can point its
-  `lyn-hmr` meta tag at it.
+  `lyn-hmr` meta tag at it: a page on localhost, a `.localhost` or `.test` name or a loopback address, or one given
+  with `-origin https://dev.example.com` (repeatable).
+- **Who can read the stream:** only requests whose Host is an IP address, localhost, a `.localhost` or `.test` name,
+  the `-listen` name or one in the `LYN_STUDIO_HOSTS` environment variable, and not from other websites. It names the
+  files you edit.
 - **Check what a page uses:** `window.__lyn.hmrMode()` in the browser console returns `'push'` or `'poll'`.
 
 ## How fast it is

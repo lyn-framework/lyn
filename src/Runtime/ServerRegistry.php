@@ -87,6 +87,20 @@ final class ServerRegistry
         }
     }
 
+    /**
+     * Asks the guard of configure() whether $function may be called with $args.
+     *
+     * @internal
+     * @param array<int|string, mixed> $args
+     * @throws RpcError 403 when it may not
+     */
+    public static function checkGuard(string $function, array $args): void
+    {
+        if (self::$guard !== null && (self::$guard)($function, $args) === false) {
+            throw new RpcError('Forbidden', 403);
+        }
+    }
+
     public static function maxBodyBytes(): int
     {
         return self::$maxBodyBytes;
@@ -225,7 +239,7 @@ final class ServerRegistry
             } catch (RpcError $e) {
                 \Lyn\Service\Mesh::setCurrentHop($prevHop);
                 if ($e->status === 500) {
-                    error_log('[lyn] Service node \'' . \Lyn\Service\Mesh::selfName() . '\' refuses every call: ' . $e->getMessage());
+                    ErrorLog::write('[lyn] Service node \'' . \Lyn\Service\Mesh::selfName() . '\' refuses every call: ' . $e->getMessage());
                 }
                 return $refuse($e->status, $e->getMessage());
             }
@@ -322,8 +336,9 @@ final class ServerRegistry
             // any case, so a guard checking for Admin\ must not be passed admin\...)
             $declared = self::$names[strtolower($name)] ?? \Lyn\Service\Mesh::canonicalName($name);
             try {
-                if (self::$guard !== null && (self::$guard)($declared, $args) === false) {
-                    return self::error(403, 'Forbidden');
+                self::checkGuard($declared, $args);
+                if (self::has($name)) {
+                    \Lyn\Http\Attributes::refuseGuest(new ReflectionFunction(self::$functions[strtolower($name)]));
                 }
                 $result = \Lyn\Service\Mesh::call($remoteService, $declared, $args);
                 return ['status' => 200, 'body' => ['ok' => true, 'result' => $result]];
@@ -345,9 +360,7 @@ final class ServerRegistry
         }
 
         try {
-            if (self::$guard !== null && (self::$guard)(self::$names[strtolower($name)], $args) === false) {
-                return self::error(403, 'Forbidden');
-            }
+            self::checkGuard(self::$names[strtolower($name)], $args);
             $result = self::invoke($name, $args);
         } catch (RpcError $e) {
             return self::rpcErrorResponse($e);
@@ -424,7 +437,7 @@ final class ServerRegistry
             (self::$logger)($e, $function);
             return;
         }
-        error_log("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        ErrorLog::write("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
     }
 
     /**
@@ -460,7 +473,7 @@ final class ServerRegistry
             (self::$logger)($e, $name);
             return;
         }
-        error_log("[lyn] Server function {$name}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        ErrorLog::write("[lyn] Server function {$name}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
     }
 
     private static function hostOf(string $origin): ?string
