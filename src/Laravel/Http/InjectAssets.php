@@ -6,6 +6,8 @@ namespace Lyn\Laravel\Http;
 
 use Closure;
 use Illuminate\Http\Request;
+use Lyn\Auth;
+use Lyn\Auth\Session;
 use Lyn\Context;
 use Lyn\Integration\Islands;
 use Symfony\Component\HttpFoundation\Response;
@@ -24,10 +26,15 @@ final class InjectAssets
     public function handle(Request $request, Closure $next): mixed
     {
         $this->islands->reset();
+        Auth::clearCache();
         try {
             $response = $next($request);
         } finally {
-            Context::reset(); // values are per request; long-running workers (Octane) keep the class
+            // Values are per request; long-running workers (Octane) keep the classes, and the next visitor must not
+            // be taken for this one
+            Context::reset();
+            Auth::clearCache();
+            Session::endRequest();
         }
 
         if (!config('lyn.assets.inject', true) || !$response instanceof Response || !$this->islands->needsScripts()) {

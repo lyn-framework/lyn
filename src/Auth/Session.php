@@ -24,6 +24,9 @@ final class Session
 
     private static bool $started = false;
 
+    /** Memory mode because this process has no PHP sessions (the command line), not because useMemory() asked */
+    private static bool $fallback = false;
+
     /** Where output had already started when a web request tried to start the session, or null */
     private static ?string $tooLate = null;
 
@@ -43,6 +46,7 @@ final class Session
     public static function useMemory(bool $enabled = true): void
     {
         self::$memoryMode = $enabled;
+        self::$fallback = false;
         if ($enabled) {
             self::$started = true;
         }
@@ -61,6 +65,7 @@ final class Session
         if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
             // No cookies on the command line: keep the session in memory (tests, CLI scripts, phpdbg coverage runs)
             self::$memoryMode = true;
+            self::$fallback = true;
             self::$started = true;
             return;
         }
@@ -69,6 +74,7 @@ final class Session
             // login that can't be saved fails instead of looking successful
             self::$tooLate = $file !== '' ? "{$file}:{$line}" : 'unknown location';
             self::$memoryMode = true;
+            self::$fallback = true;
             self::$started = true;
             \Lyn\Runtime\ErrorLog::write('[lyn] Session started after output was sent (at ' . self::$tooLate . '): the session is not loaded or saved');
             return;
@@ -219,9 +225,28 @@ final class Session
         return self::store();
     }
 
+    /**
+     * Ends a request in a process that answers more of them (Octane): the memory that stands in for a session there
+     * has no cookie telling visitors apart, so what it holds, a sign-in above all, would be the next visitor's too.
+     *
+     * @internal
+     */
+    public static function endRequest(): void
+    {
+        if (self::$memoryMode && !self::$fallback) {
+            return; // useMemory(): a test's session
+        }
+        self::$memoryMode = false;
+        self::$fallback = false;
+        self::$memoryStore = [];
+        self::$started = false;
+        self::$tooLate = null;
+    }
+
     public static function reset(): void
     {
         self::$memoryMode = false;
+        self::$fallback = false;
         self::$memoryStore = [];
         self::$started = false;
         self::$tooLate = null;

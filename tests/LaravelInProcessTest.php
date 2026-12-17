@@ -362,6 +362,30 @@ final class LaravelInProcessTest
         // InjectAssets middleware: no islands, streamed, binary file, non-HTML, inject=false, and HTML with island
         $middleware = new Http\InjectAssets($islands);
         $plain = '<html><body>Plain</body></html>';
+        // Octane: one process, many visitors. Nobody is signed in because the visitor before was
+        $visitor = ['id' => 1];
+        \Lyn\Auth\Session::reset();
+        \Lyn\Auth::reset();
+        \Lyn\Auth::configure(currentUserResolver: static function () use (&$visitor): ?array {
+            return $visitor;
+        });
+        $seen = [];
+        $who = static function () use (&$seen, $plain): LaravelResponse {
+            $seen[] = \Lyn\Auth::user()['id'] ?? null;
+            return new LaravelResponse($plain, 200, ['Content-Type' => 'text/html']);
+        };
+        $middleware->handle(new LaravelRequest('GET'), $who);
+        $visitor = null;
+        $middleware->handle(new LaravelRequest('GET'), $who);
+        \Lyn\Auth::reset();
+        $middleware->handle(new LaravelRequest('GET'), static function () use ($who): LaravelResponse {
+            \Lyn\Auth::login(['id' => 2]);
+            return $who();
+        });
+        $middleware->handle(new LaravelRequest('GET'), $who);
+        \Lyn\Auth::reset();
+        Assert::same([1, null, 2, null], $seen, 'who each request was signed in as');
+
         $res = $middleware->handle(new LaravelRequest('GET'), static fn () => new LaravelResponse($plain, 200, ['Content-Type' => 'text/html']));
         Assert::same($plain, $res->content);
 

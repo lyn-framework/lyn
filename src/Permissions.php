@@ -1036,7 +1036,8 @@ final class Permissions
             $uid = $user[$idCol] ?? $user['id'] ?? $user['sub'] ?? null;
             $role = $user['role'] ?? '';
             if ($uid !== null && (is_int($uid) || is_string($uid))) {
-                return 'u:' . $uid . '|r:' . (string) $role;
+                // (and the permissions it carries: a token may have fewer than the user's other one)
+                return 'u:' . $uid . '|r:' . (string) $role . '|p:' . json_encode($user['permissions'] ?? null, JSON_PARTIAL_OUTPUT_ON_ERROR);
             }
         }
         return null;

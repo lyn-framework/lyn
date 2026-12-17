@@ -244,6 +244,7 @@ final class App
      */
     public function handle(string $method, string $uri, array $headers = [], string $body = ''): Response
     {
+        \Lyn\Auth::startRequest();
         $path = Request::pathOf($uri);
         parse_str((string) (parse_url($uri, PHP_URL_QUERY) ?? ''), $query);
         if ($this->studio !== null && $this->studio->handles($path)) {

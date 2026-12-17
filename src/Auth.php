@@ -530,11 +530,6 @@ final class Auth
         self::$gates[$ability] = Closure::fromCallable($callback);
     }
 
-    /** Whether defineGate() was called for $ability. */
-    public static function hasGate(string $ability): bool
-    {
-        return isset(self::$gates[$ability]);
-    }
 
     public static function can(string $ability, mixed ...$args): bool
     {
@@ -812,6 +807,19 @@ final class Auth
         }
 
         return [];
+    }
+
+    /**
+     * Asks a currentUserResolver (tokens, another framework) again for each request App handles: in a process that
+     * answers more than one, the visitor before would otherwise stay signed in for the next.
+     *
+     * @internal
+     */
+    public static function startRequest(): void
+    {
+        if (self::$currentUserResolver !== null && self::$propagatedUser === null) {
+            self::clearCache();
+        }
     }
 
     /** Clears cached user (call between requests in long-lived workers or tests). */
