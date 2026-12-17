@@ -451,8 +451,11 @@ final class ServiceKeysAndRevocationTest
         $store = new FileTokenRevocations($dir);
         $store->put('jti:live', 1, time() + 60);
         $store->put('sub:5', 1234, time() + 60);
-        $store->put('jti:old', 1, time() - 1);
-        $store->put('jti:older', 1, time() - 100);
+        // Written while still valid and dated back afterwards: put() prunes expired entries now and then, at random
+        $store->put('jti:old', 1, time() + 60);
+        $store->put('jti:older', 1, time() + 60);
+        touch($dir . '/' . hash('sha256', 'jti:old'), time() - 1);
+        touch($dir . '/' . hash('sha256', 'jti:older'), time() - 100);
         Assert::same([1, 1234], [$store->get('jti:live'), $store->get('sub:5')], 'entries are read back');
         Assert::same(4, count(glob($dir . '/*') ?: []));
         Assert::same(null, $store->get('jti:old'), 'an expired entry is gone');
