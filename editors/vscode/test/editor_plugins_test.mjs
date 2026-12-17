@@ -32,7 +32,7 @@ console.log('=== Lyn Multi-Language Editor Plugins Verification ===');
 // 1. package.json manifest & all referenced files
 await test('phpeir/editors/vscode/package.json registers all 9 languages, grammars, snippets, icons, breakpoints, settings', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(extDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.8.1');
+  assert.equal(pkg.version, '0.8.2');
 
   const langIds = pkg.contributes.languages.map((l) => l.id);
   assert.deepEqual(langIds, EXPECTED_LANGS);
