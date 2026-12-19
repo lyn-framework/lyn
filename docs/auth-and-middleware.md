@@ -407,7 +407,7 @@ function refund_invoice(int $invoiceId): array
 
 ### Granular RBAC & Permission Objects (`#[Permission]`, `isAllowed()`, `<div permission="...">`)
 
-Beyond coarse gates, Lyn provides full **Granular RBAC** backed by auto-discovered **Permission Objects**, admin-creatable **Roles**, and **User Groups** managed from [`/_lyn/admin`](admin.md#granular-rbac--permission-objects):
+Beyond coarse gates, Lyn provides full **Granular RBAC** backed by auto-discovered **Permission Objects**, admin-creatable **Roles**, and **User Groups** managed from [`/_lyn/admin`](admin.md#8-granular-rbac--permission-objects-roles--user-groups):
 
 - **JSX element & component gating**: `<div permission="tasks.create">...</div>` or `<DeleteButton permission="tasks.delete" />` — enforced in both SSR and reactive browser JS (`<meta name="lyn-permissions">`), never leaking `permission=` into DOM HTML.
 - **Component body & JSX flow checks**: call `isAllowed('tasks.create')` or `is_allowed('tasks.create')` in PHP or reactive JSX expressions (supports `*`, `prefix.*`, `prefix:*`, and OR `a|b`).
