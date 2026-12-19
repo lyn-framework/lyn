@@ -187,7 +187,7 @@ PHP;
             tabs[0].onmessage({ data: null });
             tabs[0].onmessage({ data: { cursor: 3 } });
             tabs[0].onmessage({ data: { cursor: 4, events: [] } });
-            tabs[0].onmessage({ data: { cursor: 20, etag: 'W/"e9"', events: [{ channel: 'orders', payload: ['t'] }] } });
+            tabs[0].onmessage({ data: { channels: ['orders'], since: 7, cursor: 20, etag: 'W/"e9"', events: [{ channel: 'orders', payload: ['t'] }] } });
             await flush();
             assert.strictEqual(texts(), 't', 'events from another tab apply');
             assert.strictEqual(tabs[0].posted.length, posted, 'and are not posted back');
@@ -272,7 +272,7 @@ PHP;
             assert.strictEqual(timers.size, 0, 'still no polling');
             await __lyn.live.refresh();
             assert.strictEqual(polls.length, 1, 'refresh() does nothing while pushed to');
-            tabs[0].onmessage({ data: { cursor: 31, events: [{ channel: 'orders', payload: ['tab'] }] } });
+            tabs[0].onmessage({ data: { channels: ['orders'], since: 30, cursor: 31, events: [{ channel: 'orders', payload: ['tab'] }] } });
             await flush();
             assert.strictEqual(timers.size, 0, "another tab's events don't restart polling");
 
