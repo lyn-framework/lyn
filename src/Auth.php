@@ -324,9 +324,16 @@ final class Auth
         Session::invalidate();
     }
 
-    /** The id of the signed-in user of this session, or null. */
+    /**
+     * The id of the signed-in user, or null: user()'s, so in a `--split` service it is the caller's user and in a
+     * test the one given to actingAs().
+     */
     public static function id(): int|string|null
     {
+        if (self::$propagatedUser !== null) {
+            $id = self::$propagatedUser[self::$idColumn] ?? null;
+            return is_int($id) || is_string($id) ? $id : null;
+        }
         if (!self::$userLoaded && self::$currentUserResolver === null && self::$userResolver === null && Session::has(self::PASSWORD_KEY)) {
             self::user(); // signs the session out if the password was changed since
         }
@@ -731,7 +738,7 @@ final class Auth
     public static function impersonate(array|int|string $user): void
     {
         if (!self::isImpersonating()) {
-            $originalId = self::id();
+            $originalId = self::$propagatedUser !== null ? self::sessionId() : self::id();
             if ($originalId !== null) {
                 Session::put(self::IMPERSONATOR_KEY, $originalId);
             } else {

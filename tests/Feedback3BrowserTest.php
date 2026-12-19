@@ -366,11 +366,11 @@ PHP;
         $this->runNode($node, $script, 'navigation');
     }
 
-    /** A Node script that renders $html into tests/js/fake-dom.js and runs $body (with await) on it. */
+    /** A Node script that renders $html into src/Testing/js/fake-dom.js and runs $body (with await) on it. */
     private function runScenario(string $node, string $dir, string $name, string $html, string $body): void
     {
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
-        $fakeBrowser = json_encode(__DIR__ . '/js/fake-browser.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
+        $fakeBrowser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $components = json_encode("{$dir}/components.js");
         $script = <<<JS
@@ -388,12 +388,12 @@ PHP;
         $this->runNode($node, $script, $name);
     }
 
-    /** A Node script showing $pages['/'] in tests/js/fake-browser.js, then running $body (with await) on it. */
+    /** A Node script showing $pages['/'] in src/Testing/js/fake-browser.js, then running $body (with await) on it. */
     private function scenario(string $body, array $pages): string
     {
         $dir = $this->tempDir();
         file_put_contents("{$dir}/pages.json", json_encode($pages));
-        $browser = json_encode(__DIR__ . '/js/fake-browser.js');
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $pagesJson = json_encode("{$dir}/pages.json");
         return <<<JS

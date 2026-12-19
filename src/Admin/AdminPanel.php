@@ -4623,7 +4623,7 @@ function renderStats(it, data) {
     return `<div class="stat"><div class="label">${esc(humanize(k))}</div><div class="val" style="${col}">${esc(valStr)}</div></div>`;
   }).join('')}</div>`;
   for (const [k, rows] of nestedArrays) {
-    const cols = Object.keys(rows[0]);
+    const cols = shownCols(null, rows[0]);
     html += `<div class="card" style="margin-bottom:12px"><div class="card-head"><span>${esc(humanize(k))}</span><span>${rows.length}</span></div>
       <div class="tbl-wrap"><table><thead><tr>${cols.map(c => `<th>${esc(humanize(c))}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${formatCell(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
@@ -4643,6 +4643,12 @@ function jumpToGroupImport(groupSlug) {
 }
 window.jumpToGroupImport = jumpToGroupImport;
 
+// Whole rows of a users table carry secrets nobody reads here: those columns show only when `columns` names them
+function shownCols(it, row) {
+  const named = (it && it.columns) || [];
+  return Object.keys(row).filter(c => named.includes(c) || !/^(password|passwd|.*_hash|.*_secret|.*_token|remember_token|api_token|totp_secret|secret)$/i.test(c));
+}
+
 function renderTable(it, st, isLog = false) {
   const rows = extractRows(st.result);
   if (!rows) {
@@ -4656,7 +4662,7 @@ function renderTable(it, st, isLog = false) {
     return `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>Value</th></tr></thead><tbody>${rows.map((v, i) => `<tr><td>${i + 1}</td><td>${formatCell(v)}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
-  const allCols = Object.keys(sample);
+  const allCols = shownCols(it, sample);
   const cols = (it.columns && it.columns.length)
     ? it.columns.filter(c => allCols.includes(c)).concat(allCols.filter(c => !it.columns.includes(c)))
     : allCols;
@@ -4748,7 +4754,7 @@ function exportCsv(id) {
   const it = (schema.items || []).find(x => x.id === id);
   const rows = extractRows(stOf(id).result);
   if (!rows || !rows.length || typeof rows[0] !== 'object') return;
-  const cols = Object.keys(rows[0]);
+  const cols = shownCols(it, rows[0]);
   // Excel and Sheets run a cell that starts with = + - or @ as a formula, and what visitors typed ends up in cells:
   // those get a ' in front, which shows the text as it is. Plain numbers (-12.5) stay numbers
   const csvText = s => /^[\s]*[=+@-]|^[\t\r\n]/.test(s) && !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(s) ? "'" + s : s;
@@ -4793,14 +4799,14 @@ function renderChart(data) {
   }).join('')}</div></div>`;
 }
 
-function renderDetail(data) {
+function renderDetail(data, it = null) {
   if (data === null || data === undefined || typeof data !== 'object') {
     return `<div class="pad"><pre>${esc(String(data ?? 'null'))}</pre></div>`;
   }
   if (Array.isArray(data)) {
     return `<div class="pad"><pre>${esc(JSON.stringify(data, null, 2))}</pre></div>`;
   }
-  const entries = Object.entries(data);
+  const entries = it ? shownCols(it, data).map(c => [c, data[c]]) : Object.entries(data);
   if (!entries.length) return `<div class="pad muted">Empty object ({})</div>`;
   return `<div class="tbl-wrap"><table><tbody>${entries.map(([k, v]) => {
     const valHtml = (v !== null && typeof v === 'object')
@@ -4815,7 +4821,7 @@ function renderTypedResult(it, st) {
   if (it.type === 'table') return renderTable(it, st, false);
   if (it.type === 'log') return renderTable(it, st, true);
   if (it.type === 'chart') return renderChart(st.result);
-  if (it.type === 'detail') return renderDetail(st.result);
+  if (it.type === 'detail') return renderDetail(st.result, it);
   if (it.type === 'import') {
     const banner = `<div class="status-banner ok"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('check', 14)}<span>${esc(it.title)} completed</span></span><code>HTTP ${st.status} · ${st.durationMs} ms</code></div>`;
     return `<div class="pad" style="padding-bottom:0">${banner}</div>${renderStats(it, st.result)}`;

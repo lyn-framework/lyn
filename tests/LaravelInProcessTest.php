@@ -58,6 +58,7 @@ final class LaravelInProcessTest
             $this->testProviderControllersRoutesAndCommands();
         } finally {
             LynServiceProvider::setContainer(null);
+            \Lyn\Cache\Cache::reset();
             Config::reset();
             if ($savedConfig !== []) {
                 Config::merge($savedConfig);

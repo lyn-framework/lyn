@@ -11,7 +11,7 @@ use Lyn\Runtime\ComponentRegistry;
 
 /**
  * runtime/live.js in the browser: PHP renders an island that uses live(), Node hydrates it with the page's
- * scripts (tests/js/fake-dom.js for the DOM), and each scenario drives the subscription by hand: the poll timer
+ * scripts (src/Testing/js/fake-dom.js for the DOM), and each scenario drives the subscription by hand: the poll timer
  * (setTimeout is a fake clock, so backoff delays are read, not waited for), /_lyn/live and /_lyn/rpc replies,
  * a BroadcastChannel from a sibling tab, and an EventSource for a push hub (Live::useHub, Mercure).
  */
@@ -431,7 +431,7 @@ PHP;
     private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $setup, string $steps): void
     {
         $prelude = strtr(self::PRELUDE, [
-            'FAKE_DOM' => json_encode(__DIR__ . '/js/fake-dom.js'),
+            'FAKE_DOM' => json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js'),
             'HTML' => json_encode($html),
             'RUNTIME' => json_encode(BrowserRuntime::path()),
             'COMPONENTS' => json_encode("{$dir}/components.js"),

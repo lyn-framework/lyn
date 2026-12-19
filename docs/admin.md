@@ -188,7 +188,7 @@ When properties are omitted on convention-discovered items:
 | `groupOrder` | `?int` | `null` | Optional sort priority for the group tab |
 | `ability` | `?string` | `null` | Per-item `Auth::can($ability)` gate (hides from schema + 403 on direct invoke) |
 | `fields` | `array` | `[]` | Per-parameter UI overrides keyed by PHP parameter name |
-| `columns` | `list<string>` | `[]` | Preferred table column order for `TABLE`, or CSV template header columns for `IMPORT` |
+| `columns` | `list<string>` | `[]` | Preferred table column order for `TABLE` (columns such as `password`, `*_hash`, `*_token` and `*_secret` show only when named here; the browser still receives what the function returns, so select only what is needed), or CSV template header columns for `IMPORT` |
 | `confirm` | `?string` | `null` | Inline amber confirmation prompt required before executing |
 | `danger` | `bool` | `false` | Renders the action/submit button in destructive red styling |
 | `autoLoad` | `?bool` | `null` | Override automatic loading on tab open (`null` uses type default) |

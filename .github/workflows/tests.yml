@@ -50,6 +50,15 @@ jobs:
   apcu:
     name: PHP 8.4 + APCu
     runs-on: ubuntu-latest
+    # A real Redis for CacheTest; the other jobs use tests/redis-server.php
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      LYN_TEST_REDIS_DSN: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

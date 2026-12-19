@@ -6,6 +6,7 @@ namespace Lyn\Testing;
 
 use Lyn\Http\App;
 use Lyn\Runtime\BrowserRuntime;
+use Lyn\Runtime\PrivateDir;
 use RuntimeException;
 
 /**
@@ -145,13 +146,13 @@ final class BrowserSession
         if ($node === '') {
             throw new RuntimeException('BrowserSession::run() requires node in PATH');
         }
-        $browserModule = dirname(__DIR__, 2) . '/tests/js/fake-browser.js';
+        $browserModule = __DIR__ . '/js/fake-browser.js';
         if (!is_file($browserModule)) {
             throw new RuntimeException("Browser harness not found at {$browserModule}");
         }
 
-        $tmpDir = sys_get_temp_dir() . '/lyn_bsess_' . bin2hex(random_bytes(4));
-        mkdir($tmpDir, 0777, true);
+        $tmpDir = PrivateDir::temp('browser') . '/' . bin2hex(random_bytes(8));
+        mkdir($tmpDir, 0700);
         $cfgFile = $tmpDir . '/config.json';
         $scriptFile = $tmpDir . '/run.js';
 

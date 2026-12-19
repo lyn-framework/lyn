@@ -13,7 +13,7 @@ use Lyn\Runtime\Loader;
  * The browser side of navigation (runtime/nav.js) and hot reloading (runtime/hmr.js), past the main paths
  * RoutingTest and HmrTest walk: links the browser keeps, prefetching, navigations that overlap or fail, the
  * history, the <head>, CSP nonces; pushed and polled changes, error pages, state that can't be kept. Pages
- * are rendered by PHP in this process and clicked through in Node (tests/js/fake-browser.js).
+ * are rendered by PHP in this process and clicked through in Node (src/Testing/js/fake-browser.js).
  */
 final class NavigationTest
 {
@@ -782,7 +782,7 @@ final class NavigationTest
     {
         $dir = $this->tempDir();
         file_put_contents("{$dir}/pages.json", json_encode($pages));
-        $browser = json_encode(__DIR__ . '/js/fake-browser.js');
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $pagesJson = json_encode("{$dir}/pages.json");
         $eventSourceJs = $eventSource ? 'true' : 'false';

@@ -13,7 +13,7 @@ use Lyn\Runtime\Loader;
  * Components inside markup the browser re-renders: rows of a list over state, branches of a ?: or an if, what a
  * component returns when that depends on state. The browser renders them itself (Emitter::compileComponent), so the
  * server renders them as plain HTML for it to take over (ComponentContext::$plain). PHP renders, Node hydrates
- * (tests/js/fake-dom.js), and each scenario changes state and checks the page.
+ * (src/Testing/js/fake-dom.js), and each scenario changes state and checks the page.
  */
 final class NestedComponentsTest
 {
@@ -515,7 +515,7 @@ PHP;
 
     private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $scenario): void
     {
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $componentsJs = json_encode("{$dir}/components.js");
         $htmlJson = json_encode($html);

@@ -71,6 +71,7 @@ final class TestingHarnessTest
             Assert::true(Live::canSubscribe("job:{$jobId}", $manager), 'the owner may follow the job');
             Assert::same($jobId, $t->rpc('Roster\\Ui\\Actions\\process_queued_jobs', [1])->assertRpcOk()->rpcResult()['recent'][0]['jobId'] ?? null);
             $t->actingAs(['id' => 99, 'name' => 'Other Manager', 'role' => 'manager']);
+            Assert::same(99, \Lyn\Auth::id(), 'Auth::id() is the id of Auth::user()');
             $t->get("/jobs/{$jobId}")->assertNotFound();
             $t->get("/api/payroll/{$jobId}/download")->assertNotFound();
             Assert::true(!Live::canSubscribe("job:{$jobId}", ['id' => 99]), "another user can't follow it");

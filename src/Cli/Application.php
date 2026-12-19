@@ -306,13 +306,15 @@ final class Application
                 putenv('INTERNAL_SERVICE_KEY=' . $secret);
 
                 $splitMap = [];
+                $workerPorts = isset($flags['worker-ports'])
+                    ? self::portRange((string) $flags['worker-ports'], count($discovered) * $replicas) : null;
                 echo "Lyn split cluster:\n";
                 echo "  gateway    -> http://{$host}:{$port} (primary)\n";
 
                 foreach ($discovered as $svcName => $fns) {
                     $svcUrls = [];
                     for ($r = 0; $r < $replicas; $r++) {
-                        $svcPort = HmrBinary::freePort();
+                        $svcPort = $workerPorts !== null ? array_shift($workerPorts) : HmrBinary::freePort();
                         $svcAddr = "{$host}:{$svcPort}";
                         $svcUrls[] = "http://{$svcAddr}/_lyn/rpc";
 
@@ -713,7 +715,8 @@ PHP,
         foreach ($created as $rel) {
             echo "  + {$rel}\n";
         }
-        echo "\nNext steps:\n  cd {$dir}\n  lyn serve\n  Open http://127.0.0.1:8080 and http://127.0.0.1:8080/_lyn/studio\n";
+        $cd = in_array(rtrim($dir, '/\\'), ['.', ''], true) ? '' : "  cd {$dir}\n";
+        echo "\nNext steps:\n{$cd}  composer install\n  vendor/bin/lyn serve\n  Open http://127.0.0.1:8080 and http://127.0.0.1:8080/_lyn/studio\n";
         return 0;
     }
 
@@ -1027,11 +1030,12 @@ Usage:
       List pages and their URLs, components, and the server functions the browser can call with the
       handlers that call them.
 
-  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--split] [--replicas=1] [--service=name] [--root=App] [--no-hot] [--poll]
+  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--split] [--replicas=1] [--worker-ports=4610-4619] [--service=name] [--root=App] [--no-hot] [--poll]
       Development server; recompiles changed files on each request. A project with pages is served
       whole (static files from its public/ folder); otherwise the --root component is rendered at /.
       Use --split to auto-spawn isolated microservice workers for every #[Service('...')] function
-      and offload their RPCs from the primary gateway (--replicas=N for round-robin load balancing).
+      and offload their RPCs from the primary gateway (--replicas=N for round-robin load balancing;
+      --worker-ports=4610-4619 to choose their ports).
       Saving a file updates open pages in place and keeps their state (--no-hot to turn that off).
       Components' code comes readable, with source maps to the .lyn files, for DevTools.
       With the lyn-hmr binary installed, changes are pushed the moment you save (--poll: don't).
@@ -1151,6 +1155,8 @@ TEXT;
                 fwrite(STDERR, "[FAIL] {$r['name']} ({$r['durationMs']}ms): {$r['error']}\n");
             } elseif ($r['status'] === 'skipped_lock') {
                 echo "[SKIP] {$r['name']} (already running)\n";
+            } elseif ($r['status'] === 'skipped_server') {
+                echo "[SKIP] {$r['name']} (another server runs it)\n";
             } else {
                 echo "[OK]   {$r['name']} ({$r['durationMs']}ms)\n";
             }
@@ -1215,8 +1221,22 @@ TEXT;
         'queue' => true, 'release' => true, 'replicas' => true, 'root' => true,
         'service' => true, 'sleep' => true,
         'steps' => true, 'tags' => true, 'title' => true, 'to' => true,
-        'version' => true,
+        'version' => true, 'worker-ports' => true,
     ];
+
+    /** @return list<int> the ports of "4610-4619" (or of "4610": that one and those after it), at least $needed */
+    private static function portRange(string $range, int $needed): array
+    {
+        if (preg_match('/^(\d{1,5})(?:-(\d{1,5}))?$/', $range, $m) !== 1) {
+            throw new RuntimeException("--worker-ports takes ports such as 4610-4619, not '{$range}'");
+        }
+        $first = (int) $m[1];
+        $last = isset($m[2]) ? (int) $m[2] : $first + $needed - 1;
+        if ($first < 1 || $last > 65535 || $last - $first + 1 < $needed) {
+            throw new RuntimeException("--worker-ports {$range}: the services need {$needed} port" . ($needed === 1 ? '' : 's'));
+        }
+        return range($first, $last);
+    }
 
     private function parseArgs(array $args): array
     {

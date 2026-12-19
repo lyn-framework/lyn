@@ -222,7 +222,7 @@ PHP;
         $pages['/']['body'] = str_replace('<script data-lyn-runtime', '<script data-lyn-runtime nonce="here"', $pages['/']['body']);
 
         file_put_contents("{$dir}/pages.json", (string) json_encode($pages));
-        $browser = json_encode(__DIR__ . '/js/fake-browser.js');
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js');
         $runtime = json_encode(BrowserRuntime::path());
         $json = json_encode("{$dir}/pages.json");
         file_put_contents("{$dir}/nav.js", <<<JS
@@ -272,7 +272,7 @@ PHP;
         $dir = $this->tempDir();
         file_put_contents("{$dir}/components.js", BrowserRuntime::withComponents($compiled->jsCode));
         $html = json_encode((string) ComponentRegistry::render('App\\Hr2\\' . $component, $props));
-        $dom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $dom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(BrowserRuntime::path());
         file_put_contents("{$dir}/s.js", <<<JS
             const assert = require('assert');

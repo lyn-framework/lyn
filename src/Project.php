@@ -150,6 +150,9 @@ final class Project implements SymbolSource
     /** Runs the "bootstrap" file of lyn.json, once per process. App and the Laravel provider call it. */
     public function runBootstrap(): void
     {
+        // Where Cache keeps values unless the bootstrap chooses a store: pages, queue workers and the scheduler of
+        // one project share them
+        \Lyn\Cache\Cache::useDefault(fn (): \Lyn\Cache\Store => new \Lyn\Cache\FileStore($this->cacheDir . '/data'));
         static $ran = [];
         if ($this->bootstrap === null || isset($ran[$this->bootstrap])) {
             return;

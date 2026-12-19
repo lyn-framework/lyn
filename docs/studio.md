@@ -15,6 +15,7 @@ vendor/bin/lyn serve
 ### 1. Overview & Environment
 - Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
 - **Last Compile Speed**: shows the exact duration (`ms`) and file count of the most recent compile run.
+- **Cache**: the keys `Cache` keeps with their size and the time left (not the values), **Forget** for one and **Flush** for all.
 - **Environment Inspector**: displays loaded `.env` variables with sensitive keys (`SECRET`, `KEY`, `PASSWORD`, `TOKEN`, `AUTH`, `DSN`) automatically redacted.
 
 ### 2. Routes, RPC Playground & Microservices

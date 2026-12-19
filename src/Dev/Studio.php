@@ -6,6 +6,8 @@ namespace Lyn\Dev;
 
 use Closure;
 use Lyn\Auth;
+use Lyn\Cache\Cache;
+use Lyn\Cache\Listing;
 use Lyn\Cli\UiScaffold;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
@@ -121,6 +123,9 @@ final class Studio
                 'queue/work' => $this->requireMutation($request, fn (): Response => $this->apiQueueWork($request)),
                 'queue/retry' => $this->requireMutation($request, fn (): Response => $this->apiQueueRetry($request)),
                 'queue/forget' => $this->requireMutation($request, fn (): Response => $this->apiQueueForget($request)),
+                'cache' => $this->apiCache(),
+                'cache/forget' => $this->requireMutation($request, fn (): Response => $this->apiCacheForget($request)),
+                'cache/flush' => $this->requireMutation($request, static fn (): Response => Response::json(['ok' => Cache::flush()])),
                 'profiler' => Response::json(['entries' => $this->profiler->entries()]),
                 'profiler/clear' => $this->requireMutation($request, function (): Response {
                     $this->profiler->clear();
@@ -765,6 +770,34 @@ final class Studio
         return Response::json(['ok' => $deleted, 'removed' => $deleted ? 1 : 0, 'stats' => Queue::stats()]);
     }
 
+    /** The keys of the cache, not the values: those may be what one visitor saw. */
+    private function apiCache(): Response
+    {
+        $store = Cache::store();
+        $out = [
+            'store' => (new \ReflectionClass($store))->getShortName(),
+            'listed' => $store instanceof Listing,
+            'entries' => [],
+            'now' => time(),
+            'error' => null,
+        ];
+        try {
+            $out['entries'] = $store instanceof Listing ? $store->entries(200) : [];
+        } catch (Throwable $e) {
+            $out['error'] = $e->getMessage();
+        }
+        return Response::json($out);
+    }
+
+    private function apiCacheForget(Request $request): Response
+    {
+        $key = $request->json()['key'] ?? null;
+        if (!is_string($key) || $key === '') {
+            return Response::json(['error' => 'Missing key'], 422);
+        }
+        return Response::json(['ok' => Cache::forget($key)]);
+    }
+
     private function apiDiagnostics(): Response
     {
         $problems = $this->project->check();
@@ -1252,6 +1285,7 @@ async function renderOverview(sub) {
     <div class="side-group">Overview</div>
     <button class="nav ${sub === 'summary' ? 'active' : ''}" onclick="renderOverview('summary')"><span>Health &amp; Summary</span></button>
     <button class="nav ${sub === 'env' ? 'active' : ''}" onclick="renderOverview('env')"><span>Environment (.env)</span><span class="nav-count">${envEntries.length}</span></button>
+    <button class="nav ${sub === 'cache' ? 'active' : ''}" onclick="renderOverview('cache')"><span>Cache</span></button>
     <div class="side-group">Quick Jump</div>
     <button class="nav" onclick="switchTab('routes','pages')"><span>Pages</span><span class="nav-count">${d.pagesCount}</span></button>
     <button class="nav" onclick="switchTab('routes','endpoints')"><span>JSON Endpoints</span><span class="nav-count">${d.endpointsCount}</span></button>
@@ -1266,6 +1300,17 @@ async function renderOverview(sub) {
       <h1>Environment (.env — secrets redacted) <button class="btn sec" onclick="renderOverview('env')">Refresh</button></h1>
       <div class="card"><table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>${envRows}</tbody></table></div>
     `);
+    return;
+  }
+
+  if (sub === 'cache') {
+    const c = await api('cache');
+    const left = e => e.expiresAt === null ? 'until forgotten' : Math.max(0, e.expiresAt - c.now) + ' s';
+    const rows = (c.entries || []).map(e => `<tr><td><code>${esc(e.key)}</code></td><td>${e.bytes} B</td><td>${esc(left(e))}</td><td style="text-align:right"><button class="btn sec" data-k="${esc(e.key)}" onclick="cacheForget(this.dataset.k)">Forget</button></td></tr>`).join('')
+      || `<tr><td colspan="4" class="muted">${c.error ? esc(c.error) : (c.listed ? 'Nothing is cached. Keep a slow result with <code>Cache::remember(key, seconds, fn)</code>.' : 'This store can\'t list its keys.')}</td></tr>`;
+    setMain(`
+      <h1>Cache (${esc(c.store)}) <div class="row"><button class="btn sec" onclick="cacheFlush()">Flush</button><button class="btn sec" onclick="renderOverview('cache')">Refresh</button></div></h1>
+      <div class="card"><div style="overflow:auto"><table><thead><tr><th>Key</th><th>Size</th><th>Time left</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`);
     return;
   }
 
@@ -1296,6 +1341,9 @@ async function renderOverview(sub) {
       </tbody></table>
     </div>`);
 }
+
+window.cacheForget = async (key) => { await api('cache/forget', {method:'POST', body: JSON.stringify({key})}); renderOverview('cache'); };
+window.cacheFlush = async () => { await api('cache/flush', {method:'POST'}); renderOverview('cache'); };
 
 // --- 2. ROUTES & RPC ---
 async function renderRoutes(sub) {

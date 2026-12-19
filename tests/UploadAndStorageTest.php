@@ -284,7 +284,7 @@ PHP);
         Assert::contains('"progress":0', $page->body);
 
         $pagesJson = json_encode(['/' => ['status' => 200, 'headers' => $page->headers, 'body' => $page->body]], JSON_UNESCAPED_SLASHES);
-        $browser = json_encode(__DIR__ . '/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
         $runtime = json_encode(BrowserRuntime::path(), JSON_UNESCAPED_SLASHES);
 
         $js = <<<JS

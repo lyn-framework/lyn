@@ -257,7 +257,7 @@ PHP;
             echo "  (ServerDecidesTest: browser scenarios skipped, node not found)\n";
             return;
         }
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $componentsJs = json_encode("{$dir}/components.js");
         foreach ($pages as $i => $page) {
