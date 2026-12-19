@@ -30,6 +30,29 @@ function Orders(): mixed {
 }
 PHP;
 
+    $ifCode = <<<'PHP'
+function Salaries(bool $isAdmin): mixed {
+    $open = state(false);
+
+    // Reads no state: the server decides it once
+    if (!$isAdmin) return <p>Not for you</p>;
+
+    $rows = Db::select('SELECT name, salary FROM staff');
+
+    // Reads state: it also runs in the browser
+    $label = 'Show';
+    if ($open) {
+        $label = 'Hide';
+    }
+    return (
+        <section>
+            <button onClick={() => $open = !$open}>{$label}</button>
+            {$open ? <SalaryList rows={$rows} /> : null}
+        </section>
+    );
+}
+PHP;
+
     return (
         <div>
             <section class="hero">
@@ -121,6 +144,34 @@ PHP;
                 <div class="card">
                     <h3>Lyn Studio, LSP 3.17 &amp; E2E Testing</h3>
                     <p>Inspect SQL, RPC, queues, and auth in <code>/_lyn/studio</code>, get full IDE support via <code>lyn lsp</code> + VS Code ext, and ship with <code>AppTester</code> HTTP assertions &amp; headless Chrome <code>BrowserSession</code> tests.</p>
+                </div>
+            </section>
+
+            <h2 class="sec-title">New in the Latest Releases</h2>
+            <section class="grid-2" style="margin-bottom:16px">
+                <div class="card">
+                    <h3>Plain <code>if</code>/<code>else</code> Is Reactive</h3>
+                    <p>When an <code>if</code> in the component body reads <code>state()</code>, the values it sets, the markup it returns, and the page title all follow the state in the browser. If a condition can't be kept up to date, <code>lyn check</code> reports it with the file and line.</p>
+                    <h3 style="margin-top:18px">The Server Decides Who Sees What</h3>
+                    <p>A condition that reads no state, such as a role or a permission, is decided on the server, and data that only the hidden branch reads is never sent. The code and text of every branch are still in the page's script, so keep secrets in variables. Conditions inside the markup run in the browser: put the role check in an <code>if</code> above it. <a href="/docs/components">Read about conditions →</a></p>
+                </div>
+                <div class="card">
+                    <h3>One Component, Both Kinds of <code>if</code></h3>
+                    <pre class="demo-code">{new RawHtml(highlightCode($ifCode, 'php'))}</pre>
+                </div>
+            </section>
+            <section class="grid-3">
+                <div class="card">
+                    <h3>The Browser Matches PHP</h3>
+                    <p>Numbers, strings, sorting, and formatting give the same result in the browser as on the server, and arrays keep their key order.</p>
+                </div>
+                <div class="card">
+                    <h3>Form Errors From <code>call()</code></h3>
+                    <p>A failed <code>call()</code> can also give you the response's data, such as the error for each field, and its HTTP status code.</p>
+                </div>
+                <div class="card">
+                    <h3>Two Rounds of Security Hardening</h3>
+                    <p>Sessions, guards, the Admin Console, uploads, request limits, and what a page reveals were reviewed and tightened. The <a href="https://github.com/lynjsx/lyn-php/releases" target="_blank" rel="noopener noreferrer">release notes</a> list the fixes.</p>
                 </div>
             </section>
 
