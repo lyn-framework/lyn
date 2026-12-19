@@ -4,7 +4,7 @@
 
 Write reactive UI components as typed PHP functions with JSX-style markup (`.lyn`), zero `async`/`await` (server RPCs auto-await and `call()` tracks external requests & file upload `$progress`), realtime `live()` database subscriptions (DB, APCu, Redis Streams/PubSub, Mercure, SSE), durable background job queues with live progress tracking, multipart uploads & S3/R2 storage, Mailer, Cron Scheduler, OAuth 2.0 PKCE, `--split` microservices, ActiveRecord ORM, a built-in LSP 3.17 server (`lyn lsp`), headless E2E testing (`AppTester` & `BrowserSession`), an auto-discovered Application Admin Console (`/_lyn/admin`) with CSV Import & Granular RBAC Permission Objects, and **Lyn Studio**.
 
-- **LynJSX Ecosystem Umbrella**: https://lynjsx.com (Lyn PHP, Lyn Rails, Lyn Go, Lyn Perl, Lyn Python, Lyn Java)
+- **LynJSX Ecosystem Umbrella**: https://lynjsx.com (Lyn PHP, Lyn Ruby, Lyn Go, Lyn Perl, Lyn Python, Lyn Java)
 - **Website & Docs**: https://lynjsx.com/php · https://lynjsx.com/php/docs · https://lynjsx.com/php/docs/snippets · [llms.txt](llms.txt) (https://lynjsx.com/php/llms.txt)
 - **Packagist**: `composer require lynjsx/lyn-php`
 - **VS Code Extension**: [lyn-framework.lyn-vscode](https://marketplace.visualstudio.com/items?itemName=lyn-framework.lyn-vscode)

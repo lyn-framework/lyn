@@ -4,7 +4,7 @@ The editor plugins in `editors/` support the **entire 9-language Lyn ecosystem**
 
 - **Lyn PHP** (`.lyn`) — `php vendor/bin/lyn lsp`
 - **Lyn Go** (`.lyng`) — `lyn lsp`
-- **Lyn Rails** (`.lynr`) — `lynr lsp`
+- **Lyn Ruby** (`.lynr`) — `lynr lsp`
 - **Lyn Perl** (`.lynp`) — `lynp lsp`
 - **Lyn Python** (`.lynpy`) — `lynpy lsp`
 - **Lyn Java** (`.lynj`) — `lynj lsp`
