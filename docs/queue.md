@@ -160,7 +160,7 @@ function get_export_progress(int $jobId): ?array
 
 Owned jobs always get a progress row, so their final `completed` or `failed` status stays readable after the job has finished (for `setProgressTtl()` seconds).
 
-Or pair it with [`live()`](/docs/live) for automatic realtime UI updates, guarded with `Live::channel('job:{id}', Queue::jobGuard())`:
+Or pair it with [`live()`](live.md) for automatic realtime UI updates, guarded with `Live::channel('job:{id}', Queue::jobGuard())`:
 
 ```php
 function ExportStatus(int $jobId): mixed
