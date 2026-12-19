@@ -385,7 +385,7 @@ final class RoutingTest
 
         $dir = $this->tempDir();
         file_put_contents("{$dir}/pages.json", json_encode($pages));
-        $browser = json_encode(__DIR__ . '/js/fake-browser.js');
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $pagesJson = json_encode("{$dir}/pages.json");
         $script = <<<JS

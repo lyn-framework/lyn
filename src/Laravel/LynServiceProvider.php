@@ -76,6 +76,9 @@ final class LynServiceProvider extends ServiceProvider
             return $islands->hmr(self::hmrEnabled() ? \Lyn\Dev\Hmr::PATH : null);
         });
 
+        // Cache::remember() and the rest use the app's own cache; a bootstrap file may choose another store
+        \Lyn\Cache\Cache::useStore(new \Lyn\Cache\LaravelStore(static fn (): mixed => self::container('cache')->store()));
+
         require_once __DIR__ . '/helpers.php';
     }
 

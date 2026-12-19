@@ -14,6 +14,9 @@ final class AppScaffold
     /** @var list<string> */
     public const PRESETS = ['default', 'minimal', 'api', 'saas'];
 
+    /** What may be in the folder of a new app already */
+    private const KEPT = ['composer.json', 'composer.lock', 'vendor', '.git', '.gitignore', 'README.md', 'LICENSE'];
+
     /**
      * Scaffolds a ready-to-run Lyn app using one of the built-in presets:
      * - `default`: Full-stack app (.env, SQLite DB, migrations, Auth, Validation, SecurityHeaders, Pages, Studio)
@@ -31,7 +34,11 @@ final class AppScaffold
         }
 
         $targetDir = rtrim($targetDir, '/\\');
-        if (is_dir($targetDir) && count(scandir($targetDir) ?: []) > 2) {
+        if ($targetDir === '') {
+            throw new RuntimeException('Name a directory for the app.');
+        }
+        // A folder where `composer require` or `git init` ran first is fine: their files stay as they are
+        if (is_dir($targetDir) && array_diff(scandir($targetDir) ?: [], ['.', '..', ...self::KEPT]) !== []) {
             throw new RuntimeException("Directory '{$targetDir}' already exists and is not empty.");
         }
 
@@ -259,8 +266,21 @@ PHP,
     private static function writeFiles(string $targetDir, array $files): array
     {
         $created = [];
+        $files = ['composer.json' => self::composerJson($targetDir)] + $files;
         foreach ($files as $rel => $content) {
             $full = $targetDir . DIRECTORY_SEPARATOR . $rel;
+            if ($rel === '.gitignore' && is_file($full)) {
+                // .env holds the app's key: it must be ignored in a repository that was there first, too
+                $has = preg_split('/\R/', (string) file_get_contents($full)) ?: [];
+                $missing = array_diff(explode("\n", trim($content)), array_map('trim', $has));
+                if ($missing !== []) {
+                    file_put_contents($full, "\n" . implode("\n", $missing) . "\n", FILE_APPEND);
+                }
+                continue;
+            }
+            if (is_file($full)) {
+                continue;
+            }
             $dir = dirname($full);
             if (!is_dir($dir)) {
                 mkdir($dir, 0775, true);
@@ -269,6 +289,19 @@ PHP,
             $created[] = $rel;
         }
         return $created;
+    }
+
+    private static function composerJson(string $targetDir): string
+    {
+        $name = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower(basename((string) (realpath($targetDir) ?: $targetDir)))) ?? '', '-');
+        $version = preg_match('/^v?(\d+\.\d+)\.\d+/', \Lyn\Lyn::version(), $m) === 1 ? "^{$m[1]}" : '*';
+        return json_encode([
+            'name' => 'app/' . ($name !== '' ? $name : 'lyn-app'),
+            'type' => 'project',
+            'require' => ['php' => '>=8.2', 'lynjsx/lyn-php' => $version],
+            'autoload' => ['psr-4' => ['App\\' => 'app/']],
+            'config' => ['sort-packages' => true],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
     }
 
     /** @return array<string, string> */

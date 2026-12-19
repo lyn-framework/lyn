@@ -11,7 +11,7 @@ use Lyn\Runtime\ComponentRegistry;
 
 /**
  * runtime/live.js in the browser: PHP renders an island that uses live(), Node hydrates it with the page's
- * scripts (tests/js/fake-dom.js for the DOM), and each scenario drives the subscription by hand: the poll timer
+ * scripts (src/Testing/js/fake-dom.js for the DOM), and each scenario drives the subscription by hand: the poll timer
  * (setTimeout is a fake clock, so backoff delays are read, not waited for), /_lyn/live and /_lyn/rpc replies,
  * a BroadcastChannel from a sibling tab, and an EventSource for a push hub (Live::useHub, Mercure).
  */
@@ -187,7 +187,7 @@ PHP;
             tabs[0].onmessage({ data: null });
             tabs[0].onmessage({ data: { cursor: 3 } });
             tabs[0].onmessage({ data: { cursor: 4, events: [] } });
-            tabs[0].onmessage({ data: { cursor: 20, etag: 'W/"e9"', events: [{ channel: 'orders', payload: ['t'] }] } });
+            tabs[0].onmessage({ data: { channels: ['orders'], since: 7, cursor: 20, etag: 'W/"e9"', events: [{ channel: 'orders', payload: ['t'] }] } });
             await flush();
             assert.strictEqual(texts(), 't', 'events from another tab apply');
             assert.strictEqual(tabs[0].posted.length, posted, 'and are not posted back');
@@ -272,7 +272,7 @@ PHP;
             assert.strictEqual(timers.size, 0, 'still no polling');
             await __lyn.live.refresh();
             assert.strictEqual(polls.length, 1, 'refresh() does nothing while pushed to');
-            tabs[0].onmessage({ data: { cursor: 31, events: [{ channel: 'orders', payload: ['tab'] }] } });
+            tabs[0].onmessage({ data: { channels: ['orders'], since: 30, cursor: 31, events: [{ channel: 'orders', payload: ['tab'] }] } });
             await flush();
             assert.strictEqual(timers.size, 0, "another tab's events don't restart polling");
 
@@ -431,7 +431,7 @@ PHP;
     private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $setup, string $steps): void
     {
         $prelude = strtr(self::PRELUDE, [
-            'FAKE_DOM' => json_encode(__DIR__ . '/js/fake-dom.js'),
+            'FAKE_DOM' => json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js'),
             'HTML' => json_encode($html),
             'RUNTIME' => json_encode(BrowserRuntime::path()),
             'COMPONENTS' => json_encode("{$dir}/components.js"),

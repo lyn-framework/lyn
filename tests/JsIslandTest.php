@@ -9,7 +9,7 @@ use Lyn\Runtime\ComponentRegistry;
 
 /**
  * End to end in the browser runtime: PHP renders a component, Node hydrates that HTML with the compiled
- * JavaScript, and each scenario clicks through it (tests/js/fake-dom.js stands in for the DOM).
+ * JavaScript, and each scenario clicks through it (src/Testing/js/fake-dom.js stands in for the DOM).
  */
 final class JsIslandTest
 {
@@ -520,7 +520,7 @@ PHP;
 
     private function runScenario(string $nodeBin, string $dir, string $component, string $html, string $scenario): void
     {
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $componentsJs = json_encode("{$dir}/components.js");
         $htmlJson = json_encode($html);

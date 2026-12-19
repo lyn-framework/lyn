@@ -339,7 +339,7 @@ final class HardeningBaselineTest
         $html = (string) ComponentRegistry::render('HbGo', []);
         Assert::contains('srcset="/a.png 1x, /b.png 2x" src="data:image/png;base64,AA"', $html);
 
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $components = json_encode("{$dir}/components.js");
         $htmlJs = json_encode($html);

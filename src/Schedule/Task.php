@@ -20,6 +20,7 @@ final class Task
     public string $description = '';
     public ?string $timezone = null;
     public bool $preventOverlap = false;
+    public bool $oneServer = false;
     public int $overlapTtl = 600;
 
     /** @var list<Closure(): bool> */
@@ -127,6 +128,16 @@ final class Task
     {
         $this->preventOverlap = true;
         $this->overlapTtl = max(5, $ttlSeconds);
+        return $this;
+    }
+
+    /**
+     * Runs on one server only, when several run the scheduler: the first to claim the minute in the cache. The
+     * servers must share the cache (`Cache::useRedis(...)`) and give the task the same name.
+     */
+    public function onOneServer(): self
+    {
+        $this->oneServer = true;
         return $this;
     }
 

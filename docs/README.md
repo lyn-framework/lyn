@@ -14,6 +14,7 @@ Live site & documentation: [lynjsx.com/php](https://lynjsx.com/php/docs).
 - [Pages and navigation](pages.md): file-based URLs, `#[Route]`, nested layouts, SSR then SPA.
 - [JSON endpoints](endpoints.md): `#[Route]` on a function, for mobile apps, partners and scripts.
 - [Database, Migrations & ORM](database.md): lazy `Db::register()`, hardened `Query` builder, `BEGIN IMMEDIATE`, `Schema`, `Migrator`, and `Model` ORM with N+1-free eager loading.
+- [Cache](cache.md): `Cache::remember()`, files, APCu, Redis or Laravel's cache, counters.
 - [Durable Job Queue & Progress](queue.md): `dispatch()`, `Queue`, `$job->progress()`, `job_progress()`, CLI workers, and Studio Queue Monitor.
 - [Realtime `live()` Subscriptions](live.md): 1-arg `live(list_orders())`, row-scoped channels, APCu fast path, ETag `304`, `BroadcastChannel`, Redis/Mercure transports, and SSE Push.
 - [File Uploads, Progress & Cloud Storage](uploads-and-storage.md): `UploadedFile`, `multipart/form-data` endpoints, reactive `call()` `$progress` (0–100%), `LocalDisk`, and AWS SigV4 `S3Disk` (S3/R2/MinIO).

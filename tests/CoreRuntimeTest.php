@@ -10,7 +10,7 @@ use Lyn\Runtime\ComponentRegistry;
 
 /**
  * The browser runtime's core (runtime/lyn.js) and its context and server modules: components PHP renders,
- * hydrated in Node over tests/js/fake-dom.js, and the PHP semantics compiled code relies on, checked against
+ * hydrated in Node over src/Testing/js/fake-dom.js, and the PHP semantics compiled code relies on, checked against
  * what PHP itself does.
  */
 final class CoreRuntimeTest
@@ -624,7 +624,7 @@ PHP;
 
     private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $scenario, string $setup, bool $components = true): void
     {
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $htmlJson = json_encode($html);
         $componentsJs = json_encode("{$dir}/components.js");
         $loadComponents = $components ? 'require(COMPONENTS);' : '';

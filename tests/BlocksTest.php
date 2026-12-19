@@ -9,7 +9,7 @@ use Lyn\Runtime\ComponentRegistry;
 
 /**
  * The blocks runtime module (runtime/blocks.js): markup the browser re-renders. PHP renders a component, Node
- * hydrates that HTML with the compiled JavaScript (tests/js/fake-dom.js stands in for the DOM), and each scenario
+ * hydrates that HTML with the compiled JavaScript (src/Testing/js/fake-dom.js stands in for the DOM), and each scenario
  * changes the island's state and checks the page: keyed lists (row templates), lists of elements matched by key or
  * by position, templates, events, focus, and server HTML that is out of step with the state it came with.
  */
@@ -1345,7 +1345,7 @@ PHP;
 
     private function runScenario(string $nodeBin, string $dir, string $name, string $html, string $before, string $scenario, string $afterRuntime = ''): void
     {
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(\Lyn\Runtime\BrowserRuntime::path());
         $componentsJs = json_encode("{$dir}/components.js");
         $htmlJson = json_encode($html);

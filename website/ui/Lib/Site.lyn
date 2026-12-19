@@ -101,6 +101,7 @@ function docCatalog(): array
         'uploads-and-storage' => ['slug' => 'uploads-and-storage', 'title' => 'File Uploads & S3 Storage', 'file' => 'docs/uploads-and-storage.md', 'group' => 'Backend'],
         'mail' => ['slug' => 'mail', 'title' => 'Mail & Notifications', 'file' => 'docs/mail.md', 'group' => 'Backend'],
         'queue' => ['slug' => 'queue', 'title' => 'Durable Job Queue & Progress', 'file' => 'docs/queue.md', 'group' => 'Backend'],
+        'cache' => ['slug' => 'cache', 'title' => 'Cache', 'file' => 'docs/cache.md', 'group' => 'Backend'],
         'schedule' => ['slug' => 'schedule', 'title' => 'Scheduled Tasks & Cron', 'file' => 'docs/schedule.md', 'group' => 'Backend'],
         'live' => ['slug' => 'live', 'title' => 'Realtime live() Subscriptions', 'file' => 'docs/live.md', 'group' => 'Backend'],
         'microservices' => ['slug' => 'microservices', 'title' => 'Microservices & --split Mode', 'file' => 'docs/microservices.md', 'group' => 'Backend'],

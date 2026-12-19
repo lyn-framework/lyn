@@ -272,7 +272,7 @@ final class ReactivePageTest
         Assert::contains('<style>:root{--c:blue}</style>', $pages['/']['body']);
 
         $jsonPages = json_encode($pages, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        $browser = json_encode(__DIR__ . '/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
         $runtime = json_encode(BrowserRuntime::path(), JSON_UNESCAPED_SLASHES);
 
         $script = <<<JS

@@ -97,6 +97,21 @@ final class CliCommandsCoverageTest
         Assert::same(0, $code);
         Assert::contains('(minimal preset)', $out);
 
+        // composer.json makes `composer install` enough
+        $composer = json_decode((string) file_get_contents("{$root}/app-saas/composer.json"), true);
+        Assert::true(preg_match('/^(\^\d+\.\d+|\*)$/', $composer['require']['lynjsx/lyn-php']) === 1);
+        Assert::same(['App\\' => 'app/'], $composer['autoload']['psr-4']);
+
+        // A folder where composer or git ran first: their files stay, and .env is ignored there too
+        mkdir("{$root}/after/vendor", 0777, true);
+        file_put_contents("{$root}/after/composer.json", '{"name":"mine/app"}');
+        file_put_contents("{$root}/after/.gitignore", "node_modules/\nvendor/\n");
+        AppScaffold::createApp("{$root}/after");
+        Assert::same('{"name":"mine/app"}', file_get_contents("{$root}/after/composer.json"));
+        $ignored = file("{$root}/after/.gitignore", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        Assert::true(in_array('node_modules/', $ignored, true) && in_array('.env', $ignored, true));
+        Assert::same(1, count(array_keys($ignored, 'vendor/', true)));
+
         // AppScaffold errors: unknown preset, non-empty target, invalid migration/model names, existing model
         Assert::throws(fn () => AppScaffold::createApp("{$root}/bad", 'nope'), 'Unknown starter preset');
         Assert::throws(fn () => AppScaffold::createApp("{$root}/app-min", 'minimal'), 'already exists and is not empty');

@@ -28,7 +28,9 @@ $t->live(['shifts'], since: 0, stream: true)
     ->assertHeader('Content-Type', 'text/event-stream');
 ```
 
-## Headless Browser Hydration & UI Tests
+## Browser Tests
+
+They need `node` in `PATH` and nothing else. The page runs in a small DOM written for Lyn's runtime, not in Chrome: it checks state, text, URLs and errors, not layout or CSS.
 
 `AppTester::browser()` renders SSR HTML, boots Lyn's real browser runtime (`runtime/dist/lyn.js` + extensions) in Node.js, replays user interactions, and asserts DOM state, reactive `Page::title()`, shallow URLs, and zero console errors:
 

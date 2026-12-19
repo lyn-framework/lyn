@@ -546,7 +546,7 @@ final class ClientCompilerTest
     /** Runs $body (async; has $, settle, parseHtml, FakeElement) on the page $html, hydrated in Node. */
     private function runScenario(string $dir, string $name, string $html, string $body): void
     {
-        $fakeDom = json_encode(__DIR__ . '/js/fake-dom.js');
+        $fakeDom = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-dom.js');
         $runtime = json_encode(BrowserRuntime::path());
         $componentsJs = json_encode("{$dir}/components.js");
         $htmlJson = json_encode($html);

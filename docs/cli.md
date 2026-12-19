@@ -7,7 +7,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | Command | Description |
 | --- | --- |
 | `lyn new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn application with chosen starter preset |
-| `lyn serve [target] [--port 8080] [--split] [--replicas N] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
+| `lyn serve [target] [--port 8080] [--split] [--replicas N] [--worker-ports 4610-4619] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
 | `lyn check [target] [--format=text\|github\|json]` | Static-check every `.lyn` file for compile, type, and route problems (CI-ready) |
 | `lyn list [target] [--json]` | List pages, JSON endpoints, components, and server functions (with why a function runs on the server, when markup calls it) |
 | `lyn version` (or `--version`, `-V`) | Show the version of Lyn |
@@ -38,6 +38,12 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 ## Starter Presets (`lyn new`)
 
 Pick the right starting point for your project:
+
+```bash
+vendor/bin/lyn new my-app && cd my-app && composer install && vendor/bin/lyn serve
+# or in a folder where `composer require lynjsx/lyn-php` ran first:
+vendor/bin/lyn new . && vendor/bin/lyn serve
+```
 
 ```bash
 # Default full-stack app (SQLite, migrations, Auth, Validation, Dashboard, Lyn Studio)

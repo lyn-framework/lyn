@@ -229,6 +229,7 @@ final class HardeningRound2Test
         }
         $html = $this->admin()->handle(new Request('GET', '/_lyn/admin', [], ['host' => 'localhost'], '', [], '127.0.0.1'), '127.0.0.1')->body;
         Assert::true(preg_match('/^function exportCsv\(id\) \{.*?^\}/ms', $html, $m) === 1, 'the function in the page');
+        Assert::true(preg_match('/^function shownCols\(it, row\) \{.*?^\}/ms', $html, $cols) === 1, 'and the one it calls');
         file_put_contents($this->dir . '/csv.js', <<<JS
             let out = '';
             const rows = [{ name: '=HYPERLINK("http://evil.test")', '@h': '+1+1', a: -12.5, b: '-3', c: ' =1+1', d: '\\t=1', e: 'a-b', f: '-2+3', g: '+49 30 1', h: '1e5' }];
@@ -237,6 +238,7 @@ final class HardeningRound2Test
             const URL = { createObjectURL: () => '', revokeObjectURL() {} };
             class Blob { constructor(parts) { out = parts.join(''); } }
             const setTimeout = () => {};
+            {$cols[0]}
             {$m[0]}
             exportCsv('x');
             process.stdout.write(out);

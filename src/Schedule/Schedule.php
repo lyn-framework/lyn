@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Schedule;
 
 use DateTimeInterface;
+use Lyn\Cache\Cache;
 use Lyn\Queue\Queue;
 use RuntimeException;
 use Throwable;
@@ -73,7 +74,7 @@ final class Schedule
      * stop overlaps between schedulers on the same host sharing that directory: with several hosts, run the
      * scheduler on one of them, or point `$lockDir` at a shared filesystem whose `flock()` works across hosts.
      *
-     * @return list<array{name: string, expression: string, status: 'ran'|'skipped_lock'|'failed', durationMs: float, error: ?string}>
+     * @return list<array{name: string, expression: string, status: 'ran'|'skipped_lock'|'skipped_server'|'failed', durationMs: float, error: ?string}>
      */
     public static function runDue(?DateTimeInterface $at = null, ?string $lockDir = null): array
     {
@@ -110,6 +111,16 @@ final class Schedule
 
             $start = hrtime(true);
             try {
+                if ($task->oneServer && !self::claimMinute($task, $at)) {
+                    $results[] = [
+                        'name' => $task->name,
+                        'expression' => $task->expression,
+                        'status' => 'skipped_server',
+                        'durationMs' => 0.0,
+                        'error' => null,
+                    ];
+                    continue;
+                }
                 $task->execute();
                 $results[] = [
                     'name' => $task->name,
@@ -137,6 +148,13 @@ final class Schedule
         }
 
         return $results;
+    }
+
+    /** Whether this server is the first to run $task in the minute of $at. A cache that can't be reached throws. */
+    private static function claimMinute(Task $task, ?DateTimeInterface $at): bool
+    {
+        $minute = intdiv(($at ?? new \DateTimeImmutable())->getTimestamp(), 60);
+        return Cache::increment('lyn:schedule:' . sha1($task->name . "\n" . $task->expression) . ":{$minute}", 1, 3600) === 1;
     }
 
     public static function reset(): void
